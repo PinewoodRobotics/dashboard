@@ -14,6 +14,10 @@ pub const INSET: f32 = 16.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
 /// The driver station touchscreen.
 pub const KIOSK_VIEW_PX: (f32, f32) = (1920.0, 515.0);
+#[cfg(windows)]
+const MONOSPACE_FONT: &str = "Consolas";
+#[cfg(not(windows))]
+const MONOSPACE_FONT: &str = "Menlo";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -288,7 +292,7 @@ impl Render for Shell {
             .bg(rgba(0x000000b0))
             .text_color(rgb(0x9fe870))
             .text_size(px(12.))
-            .font_family("Menlo")
+            .font_family(MONOSPACE_FONT)
             .flex()
             .flex_col()
             .children(overlay_lines);

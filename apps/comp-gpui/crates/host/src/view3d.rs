@@ -77,6 +77,7 @@ pub struct View3d {
     captured: Option<u8>,
     touches: Vec<TouchId>,
     producer: FpsCounter,
+    painted: FpsCounter,
     cpu_ms: Smoothed,
     gpu_ms: Smoothed,
     tick_ms: Smoothed,
@@ -105,6 +106,7 @@ impl View3d {
             captured: None,
             touches: Vec::new(),
             producer: FpsCounter::default(),
+            painted: FpsCounter::default(),
             cpu_ms: Smoothed::default(),
             gpu_ms: Smoothed::default(),
             tick_ms: Smoothed::default(),
@@ -269,6 +271,7 @@ impl View3d {
             return;
         }
         let buffer = ring.buffers[frame.slot as usize].clone();
+        self.painted.tick();
         #[cfg(target_os = "macos")]
         present::painted(
             CFRetained::as_ptr(&buffer).as_ptr() as usize,
@@ -401,6 +404,11 @@ impl View3d {
     pub fn stats_lines(&self) -> Vec<String> {
         let present = present::stats(self.id);
         let observed = present::is_observed();
+        let shown_fps = if observed {
+            present.fps.fps
+        } else {
+            self.painted.fps
+        };
         let size = self
             .shown
             .as_ref()
@@ -424,7 +432,7 @@ impl View3d {
             ),
             format!(
                 "producer fps {:.0}  shown fps {:.0}",
-                self.producer.fps, present.fps.fps
+                self.producer.fps, shown_fps
             ),
             format!(
                 "godot cpu ms {}  tick wall ms {}",
