@@ -5,6 +5,13 @@
 //! cmd-a); `type` presses one key per character of the rest of the step,
 //! and a key nothing handles inserts its character into the focused text
 //! field, as the OS text input would.
+//!
+//! Touch steps dispatch GPUI `TouchEvent`s, the same input a touchscreen
+//! produces: `touch-down ID x,y`, `touch-move ID x,y`, `touch-up ID x,y` and
+//! `touch-cancel ID x,y` drive one finger; `touch-tap x,y` and
+//! `touch-drag a b [ms]` are one-finger gestures; `pinch x,y FROM TO [ms]`
+//! spreads two fingers on a horizontal line through x,y from FROM to TO
+//! apart, and `pan2 a b [ms]` moves two fingers 80 apart from a to b.
 
 use std::time::Duration;
 
@@ -17,6 +24,7 @@ pub enum Step {
     Up(Point<f32>),
     Wait(u64),
     Key(Keystroke),
+    Touch(u64, TouchPhase, Point<f32>),
 }
 
 fn parse_keystroke(spec: &str) -> anyhow::Result<Keystroke> {
@@ -58,8 +66,46 @@ fn parse_point(s: &str) -> anyhow::Result<Point<f32>> {
     Ok(point(x.trim().parse()?, y.trim().parse()?))
 }
 
+const GESTURE_STEPS: u64 = 12;
+
+fn lerp(a: Point<f32>, b: Point<f32>, t: f32) -> Point<f32> {
+    point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+/// Fingers that start at `from`, move together to `to` over `ms`, and lift.
+fn fingers(out: &mut Vec<Step>, ids: &[u64], from: &[Point<f32>], to: &[Point<f32>], ms: u64) {
+    for (id, p) in ids.iter().zip(from) {
+        out.push(Step::Touch(*id, TouchPhase::Started, *p));
+    }
+    for i in 1..=GESTURE_STEPS {
+        let t = i as f32 / GESTURE_STEPS as f32;
+        out.push(Step::Wait(ms / GESTURE_STEPS));
+        for ((id, a), b) in ids.iter().zip(from).zip(to) {
+            out.push(Step::Touch(*id, TouchPhase::Moved, lerp(*a, *b, t)));
+        }
+    }
+    for (id, p) in ids.iter().zip(to) {
+        out.push(Step::Touch(*id, TouchPhase::Ended, *p));
+    }
+}
+
+fn touch_phase(name: &str) -> Option<TouchPhase> {
+    Some(match name {
+        "touch-down" => TouchPhase::Started,
+        "touch-move" => TouchPhase::Moved,
+        "touch-up" => TouchPhase::Ended,
+        "touch-cancel" => TouchPhase::Cancelled,
+        _ => return None,
+    })
+}
+
 pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
     let mut out = Vec::new();
+    let mut next_id = 1000u64;
+    let mut fresh = || {
+        next_id += 1;
+        next_id
+    };
     for cmd in script.split(';').map(str::trim).filter(|c| !c.is_empty()) {
         if let Some(text) = cmd.strip_prefix("type ") {
             out.extend(text.chars().map(|c| {
@@ -79,6 +125,36 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
             ["move", p] => out.push(Step::Move(parse_point(p)?)),
             ["up", p] => out.push(Step::Up(parse_point(p)?)),
             ["key", k] => out.push(Step::Key(parse_keystroke(k)?)),
+            [name, id, p] if touch_phase(name).is_some() => {
+                let phase = touch_phase(name).unwrap();
+                out.push(Step::Touch(id.parse()?, phase, parse_point(p)?));
+            }
+            ["touch-tap", p] => {
+                let (id, p) = (fresh(), parse_point(p)?);
+                out.extend([
+                    Step::Touch(id, TouchPhase::Started, p),
+                    Step::Wait(50),
+                    Step::Touch(id, TouchPhase::Ended, p),
+                ]);
+            }
+            ["touch-drag", a, b, rest @ ..] => {
+                let (a, b) = (parse_point(a)?, parse_point(b)?);
+                let ms = rest.first().map(|s| s.parse()).transpose()?.unwrap_or(300);
+                fingers(&mut out, &[fresh()], &[a], &[b], ms);
+            }
+            ["pinch", c, from, to, rest @ ..] => {
+                let c = parse_point(c)?;
+                let (from, to): (f32, f32) = (from.parse()?, to.parse()?);
+                let ms = rest.first().map(|s| s.parse()).transpose()?.unwrap_or(400);
+                let pair = |gap: f32| [point(c.x - gap / 2.0, c.y), point(c.x + gap / 2.0, c.y)];
+                fingers(&mut out, &[fresh(), fresh()], &pair(from), &pair(to), ms);
+            }
+            ["pan2", a, b, rest @ ..] => {
+                let (a, b) = (parse_point(a)?, parse_point(b)?);
+                let ms = rest.first().map(|s| s.parse()).transpose()?.unwrap_or(400);
+                let pair = |p: Point<f32>| [point(p.x - 40.0, p.y), point(p.x + 40.0, p.y)];
+                fingers(&mut out, &[fresh(), fresh()], &pair(a), &pair(b), ms);
+            }
             ["tap", p] => {
                 let p = parse_point(p)?;
                 out.extend([Step::Down(p), Step::Wait(50), Step::Up(p)]);
@@ -157,6 +233,13 @@ pub fn run(handle: AnyWindowHandle, steps: Vec<Step>, cx: &mut App) {
                         position: at(p),
                         modifiers: Modifiers::default(),
                         click_count: 1,
+                    }),
+                    Step::Touch(id, phase, p) => PlatformInput::Touch(TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: at(p),
+                        predicted_position: None,
+                        force: None,
                     }),
                     Step::Wait(_) | Step::Key(_) => unreachable!(),
                 };

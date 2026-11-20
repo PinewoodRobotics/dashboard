@@ -7,9 +7,8 @@
 //! that reaches the HUD window is routed to the wrong window. Every press is
 //! logged. Close (bottom right) or Escape ends the test.
 //!
-//! Touches arrive as `input::Pointer`s with `Source::Touch`, which today
-//! means `--mouse-as-touch`; real touch ids replace the single id 0 once
-//! input.rs gets GPUI touch events.
+//! Real touches arrive as GPUI `TouchEvent`s and each finger gets the lowest
+//! free index, as Godot numbers them; `--mouse-as-touch` presses are index 0.
 
 use std::collections::BTreeMap;
 
@@ -45,9 +44,25 @@ pub struct WindowTest {
     pub presses: u32,
     pub drags: u32,
     pub scrolls: u32,
+    /// Index shown for each finger down, by GPUI touch id.
+    pub slots: BTreeMap<u64, u64>,
 }
 
 impl WindowTest {
+    /// The finger's index: the lowest one free when it went down.
+    pub fn slot(&mut self, touch: u64, phase: TouchPhase) -> Option<u64> {
+        if phase == TouchPhase::Started {
+            let free = (0..).find(|i| !self.slots.values().any(|s| s == i)).unwrap_or(0);
+            self.slots.insert(touch, free);
+            return Some(free);
+        }
+        let slot = self.slots.get(&touch).copied();
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.slots.remove(&touch);
+        }
+        slot
+    }
+
     /// Applies one pointer event; true when it ends the test.
     pub fn on_pointer(&mut self, kind: ScreenKind, size: Size<f32>, id: u64, p: &Pointer) -> bool {
         let on_close = kind == ScreenKind::Touch && close_rect(size).contains(&p.pos);
@@ -147,12 +162,40 @@ pub fn close_all(cx: &mut App) {
 }
 
 fn handle(kind: ScreenKind, size: Size<f32>, p: Pointer, cx: &mut App) {
+    if input::replaying_touch() {
+        return;
+    }
     let close = state(cx).update(cx, |t, cx| {
         if !t.open {
             return false;
         }
         cx.notify();
         t.window(kind).on_pointer(kind, size, 0, &p)
+    });
+    if close {
+        close_all(cx);
+    }
+}
+
+fn handle_touch(kind: ScreenKind, size: Size<f32>, e: &TouchEvent, window: &Window, cx: &mut App) {
+    let phase = match e.phase {
+        TouchPhase::Started => Phase::Down,
+        TouchPhase::Moved => Phase::Move,
+        TouchPhase::Ended => Phase::Up,
+        TouchPhase::Cancelled => Phase::Cancel,
+    };
+    let mut p = input::pointer(phase, e.position, window);
+    p.source = Source::Touch;
+    let close = state(cx).update(cx, |t, cx| {
+        if !t.open {
+            return false;
+        }
+        let w = t.window(kind);
+        let Some(slot) = w.slot(e.id.0, e.phase) else {
+            return false;
+        };
+        cx.notify();
+        w.on_pointer(kind, size, slot, &p)
     });
     if close {
         close_all(cx);
@@ -190,6 +233,11 @@ fn listeners(kind: ScreenKind, size: Size<f32>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
+            window.on_mouse_event(move |e: &TouchEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    handle_touch(kind, size, e, window, cx);
+                }
+            });
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
                     handle(kind, size, input::pointer(Phase::Down, e.position, window), cx);
@@ -433,6 +481,18 @@ mod tests {
         touch(&mut hud, ScreenKind::Hud, Phase::Down, 1800.0, 470.0);
         assert!(!touch(&mut hud, ScreenKind::Hud, Phase::Up, 1800.0, 470.0));
         assert_eq!(hud.presses, 1, "the HUD counts misrouted touches");
+    }
+
+    #[std::prelude::v1::test]
+    fn fingers_take_the_lowest_free_index_like_godot() {
+        let mut w = WindowTest::default();
+        assert_eq!(w.slot(1001, TouchPhase::Started), Some(0));
+        assert_eq!(w.slot(1002, TouchPhase::Started), Some(1));
+        assert_eq!(w.slot(1002, TouchPhase::Moved), Some(1));
+        assert_eq!(w.slot(1001, TouchPhase::Ended), Some(0));
+        assert_eq!(w.slot(1003, TouchPhase::Started), Some(0));
+        assert_eq!(w.slot(1004, TouchPhase::Started), Some(2));
+        assert_eq!(w.slot(1001, TouchPhase::Moved), None, "a lifted finger has no index");
     }
 
     #[std::prelude::v1::test]

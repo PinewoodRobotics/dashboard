@@ -328,7 +328,7 @@ impl TouchScreen {
                 if outcome == SwipeOutcome::None {
                     return;
                 }
-                let commit = outcome == SwipeOutcome::Commit;
+                let commit = outcome == SwipeOutcome::Commit && p.phase == Phase::Up;
                 match target {
                     SwipeTarget::Overlay => {
                         self.overlay_commit = commit;

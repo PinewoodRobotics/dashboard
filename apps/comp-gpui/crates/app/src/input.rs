@@ -1,13 +1,16 @@
 //! Every pointer interaction goes through this module: widgets start a
 //! capture on press, and each window's root forwards moves and releases to
 //! it, the way the web's `setPointerCapture` works. Input arrives as GPUI
-//! mouse events today. GPUI's Windows touch support is not merged upstream;
-//! when it is, touch events become `Pointer`s with `Source::Touch` next to the
-//! mouse listeners in `install_root` and nothing else changes. Until then
-//! `--mouse-as-touch` tags mouse input as touch to exercise the touch-only
-//! paths (swipe dismissal, drag scrolling).
+//! mouse events. Real touches arrive as GPUI `TouchEvent`s, from whichever
+//! platform reports them; the root claims every touch from GPUI's own gesture
+//! recognizer and replays the primary one as left-button mouse events tagged
+//! `Source::Touch`, like a browser's compatibility mouse events, so widgets
+//! see one kind of press. `--mouse-as-touch` tags mouse input as touch to
+//! exercise the touch-only paths (swipe dismissal, drag scrolling) on
+//! machines without a touchscreen.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::*;
@@ -49,16 +52,24 @@ pub type Handler = Box<dyn FnMut(&Pointer, &mut Window, &mut App)>;
 
 thread_local! {
     static MOUSE_AS_TOUCH: Cell<bool> = const { Cell::new(false) };
+    static REPLAYING_TOUCH: Cell<bool> = const { Cell::new(false) };
     static CAPTURE: RefCell<Option<(WindowId, Handler)>> = const { RefCell::new(None) };
     static PRESS: Cell<PressContext> = const { Cell::new(PressContext::NONE) };
+    static TOUCHES: RefCell<HashMap<WindowId, TouchRouter>> = RefCell::new(HashMap::new());
 }
 
 pub fn set_mouse_as_touch(on: bool) {
     MOUSE_AS_TOUCH.with(|c| c.set(on));
 }
 
+/// True while a touch's stand-in mouse event is being dispatched, for
+/// listeners that take the touch itself and must not count it twice.
+pub fn replaying_touch() -> bool {
+    REPLAYING_TOUCH.with(|c| c.get())
+}
+
 fn source() -> Source {
-    if MOUSE_AS_TOUCH.with(|c| c.get()) {
+    if MOUSE_AS_TOUCH.with(|c| c.get()) || REPLAYING_TOUCH.with(|c| c.get()) {
         Source::Touch
     } else {
         Source::Mouse
@@ -199,12 +210,130 @@ fn dispatch(p: &Pointer, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// What the primary touch of a window does next, as the mouse event that
+/// stands in for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Routed {
+    Down(Point<Pixels>),
+    Move(Point<Pixels>),
+    Up(Point<Pixels>),
+    Cancel(Point<Pixels>),
+    Ignore,
+}
+
+/// Picks one touch per window to drive the UI, as the web's `isPrimary`
+/// does: the first finger down while none are, until it lifts. Other fingers
+/// do nothing, and none becomes primary until every finger is up.
+#[derive(Default, Debug)]
+pub struct TouchRouter {
+    down: Vec<TouchId>,
+    primary: Option<TouchId>,
+}
+
+impl TouchRouter {
+    pub fn route(&mut self, e: &TouchEvent) -> Routed {
+        let is_primary = self.primary == Some(e.id);
+        match e.phase {
+            TouchPhase::Started => {
+                if self.down.contains(&e.id) {
+                    return Routed::Ignore;
+                }
+                let first = self.down.is_empty();
+                self.down.push(e.id);
+                if first {
+                    self.primary = Some(e.id);
+                    Routed::Down(e.position)
+                } else {
+                    Routed::Ignore
+                }
+            }
+            TouchPhase::Moved if is_primary => Routed::Move(e.position),
+            TouchPhase::Moved => Routed::Ignore,
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.down.retain(|id| *id != e.id);
+                if !is_primary {
+                    return Routed::Ignore;
+                }
+                self.primary = None;
+                if e.phase == TouchPhase::Ended {
+                    Routed::Up(e.position)
+                } else {
+                    Routed::Cancel(e.position)
+                }
+            }
+        }
+    }
+}
+
+/// GPUI hands raw touches to listeners while it is dispatching, when no
+/// other event can be dispatched, so the stand-in mouse event goes out right
+/// after, still ahead of the next platform event.
+fn replay_touch(routed: Routed, observer: Observer, window: &mut Window, cx: &mut App) {
+    REPLAYING_TOUCH.with(|c| c.set(true));
+    let left = MouseButton::Left;
+    match routed {
+        Routed::Down(position) => {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        }
+        Routed::Move(position) => {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(left),
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        }
+        Routed::Up(position) => {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        }
+        Routed::Cancel(position) => {
+            let p = pointer(Phase::Cancel, position, window);
+            dispatch(&p, window, cx);
+            observer(&p, window, cx);
+        }
+        Routed::Ignore => {}
+    }
+    REPLAYING_TOUCH.with(|c| c.set(false));
+}
+
 /// Window-wide listeners, so overlays that occlude the root cannot hide a
 /// press from the swipe recognizer.
 fn hub_listener(observer: Observer) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
+            let touch = observer.clone();
+            window.on_mouse_event(move |e: &TouchEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                window.prevent_default();
+                let id = window.window_handle().window_id();
+                let routed = TOUCHES.with(|t| t.borrow_mut().entry(id).or_default().route(e));
+                if routed != Routed::Ignore {
+                    let observer = touch.clone();
+                    window.defer(cx, move |window, cx| replay_touch(routed, observer, window, cx));
+                }
+            });
             let down = observer.clone();
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
@@ -401,5 +530,65 @@ impl SwipeRecognizer {
 
     pub fn is_active(&self) -> bool {
         matches!(self.state, SwipeState::Pending | SwipeState::Tracking)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Routed, TouchRouter};
+    use gpui_kit::{Pixels, Point, TouchEvent, TouchId, TouchPhase, point, px};
+
+    fn touch(id: u64, phase: TouchPhase, x: f32) -> TouchEvent {
+        TouchEvent {
+            id: TouchId(id),
+            phase,
+            position: point(px(x), px(10.)),
+            predicted_position: None,
+            force: None,
+        }
+    }
+
+    fn at(x: f32) -> Point<Pixels> {
+        point(px(x), px(10.))
+    }
+
+    #[test]
+    fn one_finger_becomes_down_move_up() {
+        let mut r = TouchRouter::default();
+        assert_eq!(r.route(&touch(1, TouchPhase::Started, 1.)), Routed::Down(at(1.)));
+        assert_eq!(r.route(&touch(1, TouchPhase::Moved, 2.)), Routed::Move(at(2.)));
+        assert_eq!(r.route(&touch(1, TouchPhase::Ended, 3.)), Routed::Up(at(3.)));
+        assert_eq!(r.route(&touch(1, TouchPhase::Moved, 4.)), Routed::Ignore);
+    }
+
+    #[test]
+    fn a_cancelled_primary_cancels() {
+        let mut r = TouchRouter::default();
+        r.route(&touch(1, TouchPhase::Started, 1.));
+        assert_eq!(r.route(&touch(1, TouchPhase::Cancelled, 2.)), Routed::Cancel(at(2.)));
+        assert_eq!(r.route(&touch(2, TouchPhase::Started, 5.)), Routed::Down(at(5.)));
+    }
+
+    #[test]
+    fn extra_fingers_are_ignored_and_none_takes_over_until_all_lift() {
+        let mut r = TouchRouter::default();
+        r.route(&touch(1, TouchPhase::Started, 1.));
+        assert_eq!(r.route(&touch(2, TouchPhase::Started, 50.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(2, TouchPhase::Moved, 60.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(1, TouchPhase::Moved, 2.)), Routed::Move(at(2.)));
+        assert_eq!(r.route(&touch(1, TouchPhase::Ended, 2.)), Routed::Up(at(2.)));
+        assert_eq!(r.route(&touch(2, TouchPhase::Moved, 70.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(3, TouchPhase::Started, 9.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(3, TouchPhase::Ended, 9.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(2, TouchPhase::Ended, 70.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(4, TouchPhase::Started, 8.)), Routed::Down(at(8.)));
+    }
+
+    #[test]
+    fn a_repeated_start_for_a_down_finger_is_ignored() {
+        let mut r = TouchRouter::default();
+        r.route(&touch(1, TouchPhase::Started, 1.));
+        assert_eq!(r.route(&touch(1, TouchPhase::Started, 1.)), Routed::Ignore);
+        assert_eq!(r.route(&touch(1, TouchPhase::Ended, 1.)), Routed::Up(at(1.)));
     }
 }
