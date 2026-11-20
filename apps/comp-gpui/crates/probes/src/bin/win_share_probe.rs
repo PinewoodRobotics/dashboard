@@ -1,5 +1,3 @@
-// UNTESTED: written on macOS and only type-checked for aarch64-pc-windows-msvc.
-
 #[cfg(not(windows))]
 fn main() {
     eprintln!("win_share_probe is Windows only");

@@ -1,5 +1,3 @@
-// UNTESTED: Windows counterpart of test_pattern.rs, only type-checked for aarch64-pc-windows-msvc.
-
 use std::cell::RefCell;
 
 use anyhow::{Context, Result};

@@ -1,5 +1,3 @@
-// UNTESTED: written on macOS and only type-checked for aarch64-pc-windows-msvc.
-
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc;

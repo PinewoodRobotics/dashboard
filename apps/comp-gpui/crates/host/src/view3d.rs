@@ -321,7 +321,7 @@ impl View3d {
             .collect()
     }
 
-    /// UNTESTED. Godot names each slot after its pid, this view, the generation and the slot
+    /// Godot names each slot after its pid, this view, the generation and the slot
     /// index, which is what `ids` carries on Windows.
     #[cfg(windows)]
     fn slot_buffers(

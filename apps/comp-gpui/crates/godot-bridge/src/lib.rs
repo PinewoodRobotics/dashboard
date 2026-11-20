@@ -255,7 +255,7 @@ impl HostBridge {
             self.views.entry(view).or_default().slots = slots;
             (handles, ids)
         };
-        // UNTESTED. Slots are named from (pid, view, generation, index), so ids carries indices.
+        // Slots are named from (pid, view, generation, index), so ids carries indices.
         #[cfg(windows)]
         let (handles, ids): (Vec<u64>, Vec<u32>) = {
             let slots = unsafe {

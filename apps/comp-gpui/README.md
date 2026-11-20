@@ -3,7 +3,7 @@
 GPUI port of the competition dashboard. `crates/app` and `crates/dash-core` hold the dashboard
 UI port; the crates below are the 3D bridge, which shows views rendered by a hidden Godot
 process inside GPUI through shared GPU textures: IOSurfaces on macOS, named D3D12 textures on
-Windows (untested, see [Windows](#windows-untested)). Integrating the 3D element into
+Windows (checked in a VM, see [Windows](#windows)). Integrating the 3D element into
 `crates/app` is a later step.
 
 SF Symbols are drawn from SVG outlines (`crates/app/assets/sf`), not as SF Pro text, so they
@@ -157,7 +157,8 @@ With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GP
   first for that reason.
 - The robot view's camera uses comp-godot's DRIVER preset, which has pan off, so a two-finger
   pan reaches Godot but only its pinch part moves the camera, as on the web driver view.
-- Windows (plan step 9) is written but has never run; see below.
+- Windows has run in a Windows 11 ARM64 VM without a GPU; see below for what still needs the
+  laptop.
 
 ## Touch input
 
@@ -231,11 +232,49 @@ on iPadOS 27 (AppKit has no public way to inject direct touches).
    on the drawer do not move the camera.
 10. Mouse and trackpad clicks, drags, scrolling and pinch behave exactly as before.
 
-## Windows (UNTESTED)
+## Windows
 
-Everything below was written on macOS and only type-checked with
-`cargo check --target aarch64-pc-windows-msvc` (and `x86_64-pc-windows-msvc`). None of it has
-run. Work through the checklist in order: each step isolates one layer.
+Written on macOS, then built and run in a Windows 11 Pro ARM64 VM (UTM on an M-series Mac, debug
+builds, D3D11 and D3D12 on Microsoft's software renderer WARP, 100% display scaling). See
+[Verified in the VM](#verified-in-the-vm) and [Still needs the laptop](#still-needs-the-laptop);
+the checklist below is for the laptop and isolates one layer per step.
+
+### Verified in the VM
+
+- **Build and tests**: `cargo build --workspace` (debug) and
+  `cargo test --workspace --exclude gpui-pre-apple` pass. A refused loopback connect takes about
+  2 s on Windows (it retries the SYN), so the ws transport test allows that.
+- **Probe**: `win_share_probe` prints `pixel=ff0000ff`, both LUIDs match, `format=28`. With
+  `--debug-layer`: no D3D11 messages; D3D12 reports two warnings, both benign: the probe's
+  clear has no optimized clear value, and `CreateCommittedResource` ignores the `RENDER_TARGET`
+  initial state because simultaneous-access resources always start in `COMMON`. So the
+  legacy-barrier path below starts in `COMMON` in practice too.
+- **Dashboard**: every HUD fixture and touch tab, `--panel=map|intake` and `--dock`, at
+  `--windowed --design-size`, matches the macOS screenshots except for glyph antialiasing
+  (DirectWrite against Core Text): layout, Inter weights, Roboto Mono, SF Symbol SVGs, lucide
+  icons, images, the minimap raster and the dock's frosted ghosts all agree. The Visual tab's
+  diagnostics read `DirectX 11, GPUI` and the adapter name. Settings fields take Windows
+  shortcuts: Ctrl+A, Home, Shift+End, Ctrl+C/X/V (through the Windows clipboard), Ctrl+Left,
+  Ctrl+Shift+Left, Ctrl+Backspace, Tab between fields. A click on an inactive dashboard window
+  acts on the first click. Borderless dashboard windows still show their titles in the taskbar.
+- **3D host**: `--test-pattern` draws through GPUI's `OpenSharedResourceByName` path, drawer
+  toggling over it works. Godot connects, its D3D12 driver reports enhanced barriers (slots start
+  in `COMMON`), frames reach GPUI through the named shared textures with correct colors and
+  orientation, the view fills its element exactly, a live resize (`--demo-resize`) settles on a
+  new generation at the element's size, and `--second-window` gets its own view. Killing Godot
+  from outside keeps the last frame up, counts a restart and resumes; closing the host (Alt+F4)
+  ends Godot too. With `GODOT_ARGS=--gpu-validation` (D3D12SDKLayers loaded in Godot) and the
+  debug host (D3D11_3SDKLayers loaded), neither layer reported anything over about 1000 frames
+  and a resize; the only debug output was Godot failing to load an Agility SDK `D3D12Core.dll`,
+  after which it uses the system one.
+- **Godot's window**: never visible and never in the taskbar, sampled every 20 ms across seven
+  launches and respawns. Hiding it only from the script left a 64x64 window with a taskbar button
+  on screen for about 1.3 s per launch in the VM, hence the hook described below.
+- **What WARP could not show**: WARP crashes (`d3d10warp.dll`, access violation) as soon as
+  Godot 4.7.2's D3D12 renderer draws any 3D mesh, Forward+ or Mobile, even a lone `BoxMesh` in an
+  empty project without the bridge. Empty scenes and 2D canvas items render, so the VM runs used
+  a VM-only 2D overlay inside each SubViewport. The robot (13.0 M triangles) and field load, but
+  their pixels, orbit input and the minimap camera were not seen on Windows.
 
 ### How it fits together
 
@@ -247,10 +286,12 @@ run. Work through the checklist in order: each step isolates one layer.
   into a free slot; the bridge signals an `ID3D12Fence` on Godot's main queue and a waiter
   thread sends the `Frame` message after `SetEventOnCompletion` fires.
 - Godot 4.7.2's D3D12 driver records an imported texture as being in `RENDER_TARGET` state. With
-  legacy barriers it transitions from there, so the slot is created in `RENDER_TARGET`. With
-  enhanced barriers (`D3D12_OPTIONS12.EnhancedBarriersSupported`) it skips barriers on
+  legacy barriers it transitions from there, so the slot asks for `RENDER_TARGET`, though D3D12
+  creates every simultaneous-access resource in `COMMON` regardless (the debug layer says so).
+  With enhanced barriers (`D3D12_OPTIONS12.EnhancedBarriersSupported`) Godot skips barriers on
   simultaneous-access textures entirely, so the slot is created in `COMMON` and relies on
-  implicit promotion. Which path ran is the first thing to check if the debug layer complains.
+  implicit promotion. The VM took the enhanced path; which path ran is the first thing to check if
+  the debug layer complains on the laptop.
 - The name carries Godot's pid (not just view/generation/slot as first planned) because a
   respawned Godot restarts generations at 1 and GPUI caches opened textures by name.
 - `vendor/gpui-pre` + `vendor/gpui-pre-windows` (`vendor/patches/gpui-pre*.diff`):
@@ -263,9 +304,12 @@ run. Work through the checklist in order: each step isolates one layer.
   the connected Godot's pid, painted with `Window::paint_shared_texture`. `host/src/win/` holds
   the test pattern (a host-owned D3D11 texture shared by name, so `--test-pattern` goes through
   the same GPUI path) and a logger that routes GPUI's `log` output to stderr.
-- Godot's window is hidden with `ShowWindow(SW_HIDE)` and marked `WS_EX_TOOLWINDOW`, so it has no
-  taskbar button. Rendering does not depend on it: the render loop is off and the script calls
-  `RenderingServer.force_draw`.
+- Godot's window never shows: the bridge initializes at the Core level and installs a
+  thread-local CBT hook that subclasses the `Engine` window as Godot creates it and strips
+  `SWP_SHOWWINDOW` from every position change, then removes the hook at the Scene level and
+  restores the window procedure before unloading. The script's `hide_window` still applies
+  `SW_HIDE` and `WS_EX_TOOLWINDOW` as a backstop. Rendering does not depend on the window: the
+  render loop is off and the script calls `RenderingServer.force_draw`.
 - Vulkan fallback: not built. If Godot's D3D12 driver turns out unusable on the laptop, the
   equivalent is a `VkImage` with `VK_KHR_external_memory_win32` exported as an NT handle,
   imported by GPUI's D3D11 with `OpenSharedResource1`, plus a `VK_KHR_external_semaphore_win32`
@@ -365,7 +409,8 @@ All commands run in PowerShell from `apps\comp-gpui`.
    `godot cpu ms` (from `GetThreadTimes`) and `gpu ms (submit to fence)`, and
    `frame age at paint ms` (there is no present observer on Windows). Drag and scroll on the
    robot view should orbit and zoom it. Look for: no Godot window and no
-   Godot taskbar button at any point (a brief flash at launch is a known risk), the host keeps
+   Godot taskbar button at any point (each launch logs
+   `bridge: Godot's window is kept hidden from creation`), the host keeps
    focus, `Get-Process godot*` shows one process, and it exits when the host closes.
 
 5. **D3D12 debug layer on the imported textures.**
@@ -380,9 +425,11 @@ All commands run in PowerShell from `apps\comp-gpui`.
    messages print in this terminal. The bridge prints
    `bridge: d3d12 enhanced_barriers=<true|false> slots start in <COMMON|RENDER_TARGET>` once per
    ring. Look for errors naming a `RESOURCE_STATE`, `BARRIER_LAYOUT`, `CopyTextureRegion` or
-   `ResourceBarrier` on the shared slots: those mean the bridge's initial state does not match
-   what Godot's driver assumed (see "How it fits together"), and switching the slot between
-   `RENDER_TARGET` and `COMMON` in `initial_state_for_godot` is the first thing to try.
+   `ResourceBarrier` on the shared slots: those mean the slot's state does not match what
+   Godot's driver assumed (see "How it fits together"). Asking for a different initial state
+   changes nothing, because D3D12 starts simultaneous-access textures in `COMMON` regardless; on
+   the legacy path the bridge would instead have to transition each new slot to `RENDER_TARGET`
+   on Godot's queue before importing it.
    Also run the debug host (`cargo run -p host`) with DebugView open to catch D3D11 messages
    from GPUI sampling the textures.
 
@@ -394,13 +441,31 @@ All commands run in PowerShell from `apps\comp-gpui`.
    Godot has loaded its models. The new process names its textures with its own pid, so GPUI
    opens fresh ones. Also try `--second-window`.
 
+### Still needs the laptop
+
+- **A real GPU**: 3D meshes through Godot's D3D12 renderer (the robot, field and minimap), orbit
+  and pinch input moving the camera, frame rates, frame age and GPU ms (VM numbers are WARP's and
+  meaningless), and the Adreno driver's own behavior: whether it offers enhanced barriers, and
+  the debug layers on real shared textures (checklist steps 1 and 5).
+- **Release builds**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
+- **Real touch**: Windows touch is not wired (see [Touch input](#touch-input)).
+- **Two physical displays**: the VM had one display, so fullscreen placement on the panel and
+  the external display, re-tiling and moving windows between displays are unverified.
+- **Startup time**: a cold Godot in the VM sometimes needed more than the 30 s connect timeout,
+  so the supervisor killed it and retried; check first-launch time on the laptop.
+
 ### Known gaps
 
-- Only `cargo check` was run for Windows targets. A cross `cargo check --release` stops in
-  `gpui-pre-windows` because its build script only compiles the HLSL with `fxc.exe` when the
-  build machine is Windows (`couldn't find file .../out/shaders_bytes.rs`); that is expected
-  and works on the laptop. The cross check also needed a stand-in for `llvm-rc`, since
-  `gpui-pre`'s build script embeds a Windows manifest; on Windows it uses the SDK's `rc.exe`.
+- Cross-compiling from macOS: a cross `cargo check --release` stops in `gpui-pre-windows`
+  because its build script only compiles the HLSL with `fxc.exe` when the build machine is
+  Windows (`couldn't find file .../out/shaders_bytes.rs`), and a cross check of `gpui-pre` needs a
+  stand-in for `llvm-rc` (on Windows it uses the SDK's `rc.exe`).
+- `comp-gpui.exe` and `host.exe` are console programs, so starting them from Explorer or a
+  shortcut also opens a console window.
+- Closing a host window logs a few `Invalid window handle` errors from GPUI's own window
+  teardown (`RevokeDragDrop` and `DestroyWindow` on a window that is already gone); harmless.
+- In the host shell, a click on the drawer button of an inactive window activated it without
+  toggling the drawer in the VM (synthesized input); the dashboard acts on the first click.
 - No present observer: frame age and input latency are measured at paint, not at present.
 - No launch hook: Godot quits when the host's socket closes, but one whose script failed to
   load, or that is still loading models, does not notice and can outlive a crashed host. A Job
