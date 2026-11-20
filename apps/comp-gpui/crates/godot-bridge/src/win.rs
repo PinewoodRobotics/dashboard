@@ -1,13 +1,14 @@
 // UNTESTED: written on macOS and only type-checked for aarch64-pc-windows-msvc.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc;
 
 use godot::classes::DisplayServer;
 use godot::classes::display_server::HandleType;
 use godot::prelude::*;
 use windows::Win32::Foundation::FILETIME;
-use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS12, D3D12_FENCE_FLAG_NONE,
     D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC,
@@ -18,11 +19,14 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, GetThreadTimes, INFINITE, WaitForSingleObject,
+    CreateEventW, GetCurrentThread, GetCurrentThreadId, GetThreadTimes, INFINITE,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, IsWindowVisible, SW_HIDE, SetWindowLongPtrW, ShowWindow,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    CBT_CREATEWNDW, CallNextHookEx, CallWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetClassNameW,
+    GetWindowLongPtrW, HCBT_CREATEWND, HHOOK, IsWindowVisible, SW_HIDE, SWP_SHOWWINDOW,
+    SetWindowLongPtrW, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_CBT, WINDOWPOS,
+    WM_WINDOWPOSCHANGING, WNDPROC, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -279,6 +283,75 @@ fn create_slot(
 unsafe fn borrow_interface<T: Interface + Clone>(handle: u64) -> Option<T> {
     let raw = handle as *mut c_void;
     unsafe { T::from_raw_borrowed(&raw) }.cloned()
+}
+
+static CBT_HOOK: AtomicIsize = AtomicIsize::new(0);
+static ENGINE_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static ENGINE_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Keeps Godot's main window from ever being shown, so it never flashes on screen or in the
+/// taskbar while Godot starts. Godot creates that window (class "Engine") on its main thread
+/// between the Core and Scene init levels, so a thread-local CBT hook installed at Core sees its
+/// creation and subclasses it to drop every request to show it.
+pub fn keep_engine_window_hidden() {
+    let hook = unsafe { SetWindowsHookExW(WH_CBT, Some(cbt_hook), None, GetCurrentThreadId()) };
+    match hook {
+        Ok(hook) => CBT_HOOK.store(hook.0 as isize, Ordering::SeqCst),
+        Err(error) => eprintln!("bridge: SetWindowsHookExW failed: {error}"),
+    }
+}
+
+/// Removes the hook if no window came (headless runs such as the import pass), so it cannot
+/// outlive the library.
+pub fn stop_watching_for_engine_window() {
+    let hook = CBT_HOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut c_void)) };
+    }
+}
+
+/// Gives the window back its own procedure before the library unloads.
+pub fn release_engine_window() {
+    stop_watching_for_engine_window();
+    let hwnd = HWND(ENGINE_HWND.swap(0, Ordering::SeqCst) as *mut c_void);
+    let previous = ENGINE_WNDPROC.load(Ordering::SeqCst);
+    if previous != 0 && !hwnd.is_invalid() {
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous) };
+    }
+}
+
+unsafe extern "system" fn cbt_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HCBT_CREATEWND as i32 {
+        let hwnd = HWND(wparam.0 as *mut c_void);
+        let create = unsafe { &*(lparam.0 as *const CBT_CREATEWNDW) };
+        let top_level = unsafe { (*create.lpcs).hwndParent.is_invalid() };
+        let mut class = [0u16; 16];
+        let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+        if top_level && String::from_utf16_lossy(&class[..len]) == "Engine" {
+            let previous = unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hidden_wndproc as *const () as isize)
+            };
+            ENGINE_WNDPROC.store(previous, Ordering::SeqCst);
+            ENGINE_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+            stop_watching_for_engine_window();
+            eprintln!("bridge: Godot's window is kept hidden from creation");
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn hidden_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_WINDOWPOSCHANGING {
+        let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+        pos.flags &= !SWP_SHOWWINDOW;
+    }
+    let previous: WNDPROC = unsafe { std::mem::transmute(ENGINE_WNDPROC.load(Ordering::SeqCst)) };
+    unsafe { CallWindowProcW(previous, hwnd, msg, wparam, lparam) }
 }
 
 /// Hides Godot's window and keeps it off the taskbar. Rendering does not depend on it: the

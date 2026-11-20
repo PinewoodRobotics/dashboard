@@ -22,7 +22,28 @@ use crate::ring::RingState;
 struct Bridge;
 
 #[gdextension]
-unsafe impl ExtensionLibrary for Bridge {}
+unsafe impl ExtensionLibrary for Bridge {
+    #[cfg(windows)]
+    fn min_level() -> InitLevel {
+        InitLevel::Core
+    }
+
+    #[cfg(windows)]
+    fn on_stage_init(stage: InitStage) {
+        match stage {
+            InitStage::Core => win::keep_engine_window_hidden(),
+            InitStage::Scene => win::stop_watching_for_engine_window(),
+            _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    fn on_stage_deinit(stage: InitStage) {
+        if stage == InitStage::Scene {
+            win::release_engine_window();
+        }
+    }
+}
 
 struct ViewRing {
     generation: u32,
