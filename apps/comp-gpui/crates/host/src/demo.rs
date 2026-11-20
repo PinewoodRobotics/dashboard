@@ -127,6 +127,91 @@ pub fn run(
     .detach();
 }
 
+fn touch(cx: &mut AsyncApp, window: AnyWindowHandle, id: u64, phase: TouchPhase, at: Point<Pixels>) {
+    send(
+        cx,
+        window,
+        PlatformInput::Touch(TouchEvent {
+            id: TouchId(id),
+            phase,
+            position: at,
+            predicted_position: None,
+            force: None,
+        }),
+    );
+}
+
+/// Fingers that start at `from` and each move by `steps` times their `step`, then lift.
+async fn fingers(
+    cx: &mut AsyncApp,
+    window: AnyWindowHandle,
+    fingers: &[(u64, Point<Pixels>, Point<Pixels>)],
+    steps: u32,
+) {
+    for &(id, from, _) in fingers {
+        touch(cx, window, id, TouchPhase::Started, from);
+    }
+    for i in 1..=steps {
+        wait(cx, STEP).await;
+        for &(id, from, step) in fingers {
+            let at = point(from.x + step.x * i as f32, from.y + step.y * i as f32);
+            touch(cx, window, id, TouchPhase::Moved, at);
+        }
+    }
+    log("fingers held");
+    wait(cx, Duration::from_millis(1500)).await;
+    for &(id, from, step) in fingers {
+        let at = point(from.x + step.x * steps as f32, from.y + step.y * steps as f32);
+        touch(cx, window, id, TouchPhase::Ended, at);
+    }
+}
+
+/// `--demo-touch`: GPUI touch events over the 3D view, as a touchscreen sends them: one finger
+/// rotates, two spreading fingers zoom in, two moving together pan.
+pub fn run_touch(window: AnyWindowHandle, view_point: Point<Pixels>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        wait(cx, Duration::from_secs(12)).await;
+        log("touch start");
+        wait(cx, Duration::from_secs(2)).await;
+
+        log("one finger");
+        fingers(cx, window, &[(1, view_point, point(px(6.), px(0.)))], 30).await;
+        log("one finger released");
+        wait(cx, Duration::from_secs(3)).await;
+
+        log("pinch");
+        let gap = point(px(60.), px(0.));
+        fingers(
+            cx,
+            window,
+            &[
+                (2, view_point - gap, point(px(-4.), px(0.))),
+                (3, view_point + gap, point(px(4.), px(0.))),
+            ],
+            30,
+        )
+        .await;
+        log("pinch released");
+        wait(cx, Duration::from_secs(3)).await;
+
+        log("pan2");
+        fingers(
+            cx,
+            window,
+            &[
+                (4, view_point - gap, point(px(0.), px(4.))),
+                (5, view_point + gap, point(px(0.), px(4.))),
+            ],
+            30,
+        )
+        .await;
+        log("pan2 released");
+        wait(cx, Duration::from_secs(3)).await;
+        log("done");
+    })
+    .detach();
+}
+
 /// Grows the window in small steps like a live resize drag, then holds still.
 pub fn resize(window: AnyWindowHandle, cx: &mut App) {
     cx.spawn(async move |cx| {

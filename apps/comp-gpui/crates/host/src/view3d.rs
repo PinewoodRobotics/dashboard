@@ -75,6 +75,7 @@ pub struct View3d {
     latest: Option<FrameInfo>,
     shown: Option<Shown>,
     captured: Option<u8>,
+    touches: Vec<TouchId>,
     producer: FpsCounter,
     cpu_ms: Smoothed,
     gpu_ms: Smoothed,
@@ -102,6 +103,7 @@ impl View3d {
             latest: None,
             shown: None,
             captured: None,
+            touches: Vec::new(),
             producer: FpsCounter::default(),
             cpu_ms: Smoothed::default(),
             gpu_ms: Smoothed::default(),
@@ -366,6 +368,36 @@ impl View3d {
         self.link.send(&ToProducer::Pointer(pointer));
     }
 
+    /// Forwards a touch this view owns; returns whether it owns it. `starts_here` is whether
+    /// a starting touch landed on the view.
+    fn on_touch(&mut self, event: &TouchEvent, starts_here: bool, origin: Point<Pixels>) -> bool {
+        let phase = match event.phase {
+            TouchPhase::Started if starts_here && !self.touches.contains(&event.id) => {
+                self.touches.push(event.id);
+                PointerPhase::Down
+            }
+            TouchPhase::Started => return false,
+            TouchPhase::Moved if self.touches.contains(&event.id) => PointerPhase::Move,
+            TouchPhase::Ended | TouchPhase::Cancelled if self.touches.contains(&event.id) => {
+                self.touches.retain(|id| *id != event.id);
+                if event.phase == TouchPhase::Ended {
+                    PointerPhase::Up
+                } else {
+                    PointerPhase::Cancel
+                }
+            }
+            _ => return false,
+        };
+        self.send_pointer(phase, event.position, origin, |p| {
+            p.kind = PointerKind::Touch;
+            p.id = event.id.0;
+            if matches!(phase, PointerPhase::Down | PointerPhase::Up) {
+                p.button = protocol::buttons::LEFT;
+            }
+        });
+        true
+    }
+
     pub fn stats_lines(&self) -> Vec<String> {
         let present = present::stats(self.id);
         let observed = present::is_observed();
@@ -534,7 +566,9 @@ fn mods_code(modifiers: &Modifiers) -> u8 {
 }
 
 /// A press that lands on the view (not on GPUI content occluding it) captures the pointer
-/// until that button is released, wherever the pointer goes meanwhile.
+/// until that button is released, wherever the pointer goes meanwhile. A touch that starts
+/// on the view is claimed from GPUI's gesture recognizer and goes to Godot finger by finger,
+/// where OrbitInput turns one finger into rotation and two into pinch zoom and pan.
 fn register_pointer_handlers(
     entity: WeakEntity<View3d>,
     bounds: Bounds<Pixels>,
@@ -542,6 +576,23 @@ fn register_pointer_handlers(
     window: &mut Window,
 ) {
     let origin = bounds.origin;
+    window.on_mouse_event({
+        let entity = entity.clone();
+        let hitbox = hitbox.clone();
+        move |event: &TouchEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let starts_here = event.phase == TouchPhase::Started
+                && hitbox.is_hovered_at(event.position, window);
+            let owned = entity
+                .update(cx, |view, _| view.on_touch(event, starts_here, origin))
+                .unwrap_or(false);
+            if owned && event.phase == TouchPhase::Started {
+                window.prevent_default();
+            }
+        }
+    });
     window.on_mouse_event({
         let entity = entity.clone();
         let hitbox = hitbox.clone();

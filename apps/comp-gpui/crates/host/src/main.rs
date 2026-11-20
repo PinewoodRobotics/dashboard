@@ -21,6 +21,7 @@ host [options]
   --no-minimap          start with the minimap view inactive
   --second-window       also open a second window with its own orbit view
   --demo-input          drive scripted pointer input (logged as `demo:` lines)
+  --demo-touch          drive scripted touches over the robot view: rotate, pinch, two-finger pan
   --demo-resize         grow the window in steps like a live resize, then hold still
   --no-idle-return      robot camera stays where it was dragged
   --log-stats SECS      print the overlay to stderr every SECS seconds
@@ -65,6 +66,7 @@ fn main() -> anyhow::Result<()> {
     let test_pattern = flag("--test-pattern");
     let second_window = flag("--second-window");
     let demo_input = flag("--demo-input");
+    let demo_touch = flag("--demo-touch");
     let demo_resize = flag("--demo-resize");
     let mut config = GodotConfig::from_env();
     if flag("--no-idle-return") {
@@ -152,13 +154,17 @@ fn main() -> anyhow::Result<()> {
         window
             .update(cx, |_, window, _| window.activate_window())
             .ok();
-        if demo_input {
+        if demo_input || demo_touch {
             let bounds = window
                 .update(cx, |_, window, _| window.viewport_size())
                 .unwrap_or(size(px(1100.), px(700.)));
             let view_point = point(bounds.width * 0.3, bounds.height * 0.4);
             let drawer_point = point(bounds.width - px(32. + DRAWER_WIDTH / 2.), px(200.));
-            demo::run(window, view_point, drawer_point, cx);
+            if demo_input {
+                demo::run(window, view_point, drawer_point, cx);
+            } else {
+                demo::run_touch(window, view_point, cx);
+            }
         }
         if demo_resize {
             demo::resize(window, cx);
