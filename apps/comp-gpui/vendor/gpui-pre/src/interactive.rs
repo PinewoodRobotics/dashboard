@@ -110,11 +110,14 @@ pub struct TouchId(pub u64);
 
 /// A raw touch event from the platform.
 ///
-///
-/// Dispatch contract (core implementation pending): a touch is hit-tested
-/// once, at [`TouchPhase::Started`], occlusion-aware; all subsequent events
-/// for the same [`TouchId`] are delivered to the elements under the starting
-/// position, even after the touch moves outside them.
+/// Every touch event first goes to listeners registered with
+/// [`Window::on_mouse_event`](crate::Window::on_mouse_event), with no hit
+/// testing: a listener compares [`TouchEvent::position`] with its own bounds
+/// and tracks touches by [`TouchId`]. A listener that calls
+/// [`Window::prevent_default`](crate::Window::prevent_default) on
+/// [`TouchPhase::Started`] claims the touch, and GPUI's gesture recognizer
+/// then never sees it, so it produces no taps, scrolls, drags or long presses.
+/// Unclaimed touches drive that recognizer.
 #[derive(Clone, Debug, Default)]
 pub struct TouchEvent {
     /// Which touch this event belongs to.
@@ -142,6 +145,7 @@ impl InputEvent for TouchEvent {
         PlatformInput::Touch(self)
     }
 }
+impl MouseEvent for TouchEvent {}
 
 /// A mouse down event from the platform
 #[derive(Clone, Debug, Default)]

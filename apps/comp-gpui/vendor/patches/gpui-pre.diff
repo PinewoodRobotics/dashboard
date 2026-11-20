@@ -57,6 +57,38 @@ index acd2932..2f701ab 100644
              #[allow(unreachable_patterns)]
              _ => {}
          }
+diff --git a/gpui-pre/src/interactive.rs b/gpui-pre/src/interactive.rs
+index cfb1410..4076319 100644
+--- a/gpui-pre/src/interactive.rs
++++ b/gpui-pre/src/interactive.rs
+@@ -110,11 +110,14 @@ pub struct TouchId(pub u64);
+ 
+ /// A raw touch event from the platform.
+ ///
+-///
+-/// Dispatch contract (core implementation pending): a touch is hit-tested
+-/// once, at [`TouchPhase::Started`], occlusion-aware; all subsequent events
+-/// for the same [`TouchId`] are delivered to the elements under the starting
+-/// position, even after the touch moves outside them.
++/// Every touch event first goes to listeners registered with
++/// [`Window::on_mouse_event`](crate::Window::on_mouse_event), with no hit
++/// testing: a listener compares [`TouchEvent::position`] with its own bounds
++/// and tracks touches by [`TouchId`]. A listener that calls
++/// [`Window::prevent_default`](crate::Window::prevent_default) on
++/// [`TouchPhase::Started`] claims the touch, and GPUI's gesture recognizer
++/// then never sees it, so it produces no taps, scrolls, drags or long presses.
++/// Unclaimed touches drive that recognizer.
+ #[derive(Clone, Debug, Default)]
+ pub struct TouchEvent {
+     /// Which touch this event belongs to.
+@@ -142,6 +145,7 @@ impl InputEvent for TouchEvent {
+         PlatformInput::Touch(self)
+     }
+ }
++impl MouseEvent for TouchEvent {}
+ 
+ /// A mouse down event from the platform
+ #[derive(Clone, Debug, Default)]
 diff --git a/gpui-pre/src/scene.rs b/gpui-pre/src/scene.rs
 index a4116aa..be67339 100644
 --- a/gpui-pre/src/scene.rs
@@ -83,10 +115,26 @@ index a4116aa..be67339 100644
  
  impl From<PaintSurface> for Primitive {
 diff --git a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
-index 4e2e1a7..d85bd44 100644
+index 4e2e1a7..fb24e9a 100644
 --- a/gpui-pre/src/window.rs
 +++ b/gpui-pre/src/window.rs
-@@ -5421,6 +5421,26 @@ impl Window {
+@@ -1284,6 +1284,7 @@ pub struct Window {
+     pub(crate) window_profiler: profiler::WindowProfiler,
+     last_input_modality: InputModality,
+     touch_gestures: TouchGestureRecognizer,
++    claimed_touches: FxHashSet<crate::TouchId>,
+     touch_prediction_enabled: bool,
+     long_press_timer: Option<Task<()>>,
+     long_press_capture: Option<EntityId>,
+@@ -2408,6 +2409,7 @@ impl Window {
+                     .gestures()
+                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
+             ),
++            claimed_touches: FxHashSet::default(),
+             touch_prediction_enabled: true,
+             long_press_timer: None,
+             long_press_capture: None,
+@@ -5421,6 +5423,26 @@ impl Window {
          });
      }
  
@@ -113,3 +161,32 @@ index 4e2e1a7..d85bd44 100644
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          for frame_index in 0..data.frame_count() {
+@@ -6081,10 +6103,26 @@ impl Window {
+         self.touch_prediction_enabled = enabled;
+     }
+ 
+-    /// Runs the portable gesture recognizer over a raw touch event and
+-    /// dispatches whatever it resolves (scroll steps, synthesized taps)
++    /// Offers a raw touch event to the window's listeners, then runs the
++    /// portable gesture recognizer over it unless a listener claimed the touch,
++    /// and dispatches whatever it resolves (scroll steps, synthesized taps)
+     /// through the ordinary mouse-event path.
+     fn dispatch_touch_event(&mut self, event: &TouchEvent, cx: &mut App) {
++        self.dispatch_mouse_event(event, cx);
++        match event.phase {
++            crate::TouchPhase::Started if self.default_prevented => {
++                self.claimed_touches.insert(event.id);
++            }
++            crate::TouchPhase::Ended | crate::TouchPhase::Cancelled
++                if self.claimed_touches.remove(&event.id) =>
++            {
++                return;
++            }
++            _ => {}
++        }
++        if self.claimed_touches.contains(&event.id) {
++            return;
++        }
+         let mut event = event.clone();
+         if !self.touch_prediction_enabled {
+             event.predicted_position = None;

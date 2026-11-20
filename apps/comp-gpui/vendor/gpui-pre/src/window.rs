@@ -1284,6 +1284,7 @@ pub struct Window {
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    claimed_touches: FxHashSet<crate::TouchId>,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2408,6 +2409,7 @@ impl Window {
                     .gestures()
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
+            claimed_touches: FxHashSet::default(),
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
@@ -6101,10 +6103,26 @@ impl Window {
         self.touch_prediction_enabled = enabled;
     }
 
-    /// Runs the portable gesture recognizer over a raw touch event and
-    /// dispatches whatever it resolves (scroll steps, synthesized taps)
+    /// Offers a raw touch event to the window's listeners, then runs the
+    /// portable gesture recognizer over it unless a listener claimed the touch,
+    /// and dispatches whatever it resolves (scroll steps, synthesized taps)
     /// through the ordinary mouse-event path.
     fn dispatch_touch_event(&mut self, event: &TouchEvent, cx: &mut App) {
+        self.dispatch_mouse_event(event, cx);
+        match event.phase {
+            crate::TouchPhase::Started if self.default_prevented => {
+                self.claimed_touches.insert(event.id);
+            }
+            crate::TouchPhase::Ended | crate::TouchPhase::Cancelled
+                if self.claimed_touches.remove(&event.id) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        if self.claimed_touches.contains(&event.id) {
+            return;
+        }
         let mut event = event.clone();
         if !self.touch_prediction_enabled {
             event.predicted_position = None;

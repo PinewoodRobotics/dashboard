@@ -1,0 +1,732 @@
+diff --git b/gpui-pre-macos/src/direct_touch.rs b/gpui-pre-macos/src/direct_touch.rs
+new file mode 100644
+--- /dev/null
++++ b/gpui-pre-macos/src/direct_touch.rs
+@@ -0,0 +1,432 @@
++//! Direct touches from touch displays and Sidecar iPads (macOS 27).
++//!
++//! AppKit delivers them only to gesture recognizers: NSResponder's
++//! `touches*WithEvent:` see indirect and Touch Bar touches, never Sidecar's.
++//! The window's view carries one [`DirectTouches`] and a recognizer that
++//! feeds it; once the recognizer begins it owns the touches, so AppKit stops
++//! turning them into clicks and scroll-wheel events for the view.
++
++use gpui::{Pixels, Point, TouchEvent, TouchId, TouchPhase, point, px};
++use objc2::{
++    msg_send,
++    rc::Retained,
++    runtime::{AnyObject, Bool},
++};
++use objc2_foundation::{NSInteger, NSOperatingSystemVersion, NSPoint, NSProcessInfo, NSUInteger};
++use smallvec::SmallVec;
++
++pub(crate) const NS_TOUCH_PHASE_BEGAN: NSUInteger = 1 << 0;
++pub(crate) const NS_TOUCH_PHASE_MOVED: NSUInteger = 1 << 1;
++const NS_TOUCH_PHASE_STATIONARY: NSUInteger = 1 << 2;
++pub(crate) const NS_TOUCH_PHASE_ENDED: NSUInteger = 1 << 3;
++pub(crate) const NS_TOUCH_PHASE_CANCELLED: NSUInteger = 1 << 4;
++const NS_TOUCH_TYPE_DIRECT: NSInteger = 0;
++pub(crate) const NS_TOUCH_TYPE_MASK_DIRECT: NSUInteger = 1 << NS_TOUCH_TYPE_DIRECT;
++
++/// Direct touches reach views on earlier releases only as mouse events, and
++/// the recognizer's `allowedTouchTypes` defaulted to none before 27.
++pub(crate) fn supported() -> bool {
++    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
++        majorVersion: 27,
++        minorVersion: 0,
++        patchVersion: 0,
++    })
++}
++
++fn touch_phase(phase: NSUInteger) -> Option<TouchPhase> {
++    match phase {
++        NS_TOUCH_PHASE_BEGAN => Some(TouchPhase::Started),
++        NS_TOUCH_PHASE_MOVED => Some(TouchPhase::Moved),
++        NS_TOUCH_PHASE_ENDED => Some(TouchPhase::Ended),
++        NS_TOUCH_PHASE_CANCELLED => Some(TouchPhase::Cancelled),
++        NS_TOUCH_PHASE_STATIONARY => None,
++        _ => None,
++    }
++}
++
++/// The view's bounds height and orientation, read once per AppKit event.
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct ViewGeometry {
++    pub height: f64,
++    pub flipped: bool,
++}
++
++/// `locationInView:` answers in view points, which are GPUI's logical
++/// pixels on macOS, so the backing scale factor never applies here.
++pub(crate) fn position_in_view(location: NSPoint, geometry: ViewGeometry) -> Point<Pixels> {
++    let y = if geometry.flipped {
++        location.y
++    } else {
++        geometry.height - location.y
++    };
++    point(px(location.x as f32), px(y as f32))
++}
++
++struct ActiveTouch {
++    identity: Retained<AnyObject>,
++    id: TouchId,
++    position: Point<Pixels>,
++}
++
++/// Maps AppKit touch identities to GPUI [`TouchId`]s. NSTouch objects do not
++/// persist across events and identities may be reused for later touches, so
++/// every Began gets a fresh id and the mapping ends with the touch.
++#[derive(Default)]
++pub(crate) struct DirectTouches {
++    active: Vec<ActiveTouch>,
++    next_id: u64,
++}
++
++impl DirectTouches {
++    pub fn is_active(&self) -> bool {
++        !self.active.is_empty()
++    }
++
++    fn index_of(&self, identity: &AnyObject) -> Option<usize> {
++        self.active.iter().position(|touch| {
++            let equal: Bool = unsafe { msg_send![&*touch.identity, isEqual: identity] };
++            equal.as_bool()
++        })
++    }
++
++    /// Translates one NSTouch. `coalesced` holds the touch's coalesced
++    /// samples for a move, oldest first and ending with the touch itself;
++    /// each becomes its own Moved event so velocity sees every sample.
++    ///
++    /// # Safety
++    /// `touch` and every element of `coalesced` must be NSTouch-like objects
++    /// answering `type`, `phase`, `identity` and `locationInView:`, and
++    /// `view` must be null or a view they can be located in.
++    pub unsafe fn translate(
++        &mut self,
++        touch: &AnyObject,
++        coalesced: &[Retained<AnyObject>],
++        view: *mut AnyObject,
++        geometry: ViewGeometry,
++    ) -> SmallVec<[TouchEvent; 1]> {
++        let mut events = SmallVec::new();
++        let touch_type: NSInteger = unsafe { msg_send![touch, type] };
++        if touch_type != NS_TOUCH_TYPE_DIRECT {
++            return events;
++        }
++        let ns_phase: NSUInteger = unsafe { msg_send![touch, phase] };
++        let Some(phase) = touch_phase(ns_phase) else {
++            return events;
++        };
++        let identity: Retained<AnyObject> = unsafe { msg_send![touch, identity] };
++        let locate = |touch: &AnyObject| {
++            let location: NSPoint = unsafe { msg_send![touch, locationInView: view] };
++            position_in_view(location, geometry)
++        };
++        let position = locate(touch);
++        let event = |id, phase, position| TouchEvent {
++            id,
++            phase,
++            position,
++            predicted_position: None,
++            force: None,
++        };
++
++        if phase == TouchPhase::Started {
++            if let Some(stale) = self.index_of(&identity) {
++                let stale = self.active.remove(stale);
++                events.push(event(stale.id, TouchPhase::Cancelled, stale.position));
++            }
++            self.next_id += 1;
++            let id = TouchId(self.next_id);
++            self.active.push(ActiveTouch {
++                identity,
++                id,
++                position,
++            });
++            events.push(event(id, TouchPhase::Started, position));
++            return events;
++        }
++
++        let Some(index) = self.index_of(&identity) else {
++            return events;
++        };
++        let id = self.active[index].id;
++        match phase {
++            TouchPhase::Moved => {
++                for sample in coalesced.iter().map(|sample| locate(sample)) {
++                    if sample != position {
++                        events.push(event(id, TouchPhase::Moved, sample));
++                    }
++                }
++                self.active[index].position = position;
++                events.push(event(id, TouchPhase::Moved, position));
++            }
++            TouchPhase::Ended | TouchPhase::Cancelled => {
++                self.active.remove(index);
++                events.push(event(id, phase, position));
++            }
++            TouchPhase::Started => unreachable!(),
++        }
++        events
++    }
++
++    /// Ends every tracked touch as cancelled, for when AppKit stops reporting
++    /// them without an end: the recognizer was reset or the view went away.
++    pub fn cancel_all(&mut self) -> Vec<TouchEvent> {
++        self.active
++            .drain(..)
++            .map(|touch| TouchEvent {
++                id: touch.id,
++                phase: TouchPhase::Cancelled,
++                position: touch.position,
++                predicted_position: None,
++                force: None,
++            })
++            .collect()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use objc2::{
++        class,
++        rc::autoreleasepool,
++        runtime::{AnyClass, ClassBuilder, Sel},
++        sel,
++    };
++    use objc2_foundation::NSNumber;
++    use std::{ffi::CStr, ptr, sync::OnceLock};
++
++    const IDENTITY: &CStr = c"identity";
++    const PHASE: &CStr = c"phase";
++    const TYPE: &CStr = c"touchType";
++    const X: &CStr = c"x";
++    const Y: &CStr = c"y";
++
++    fn mock_touch_class() -> &'static AnyClass {
++        struct Class(&'static AnyClass);
++        unsafe impl Send for Class {}
++        unsafe impl Sync for Class {}
++        static CLASS: OnceLock<Class> = OnceLock::new();
++        CLASS
++            .get_or_init(|| unsafe {
++                let mut builder = ClassBuilder::new(c"GPUIMockDirectTouch", class!(NSObject))
++                    .expect("mock touch class");
++                builder.add_ivar::<*mut AnyObject>(IDENTITY);
++                builder.add_ivar::<NSUInteger>(PHASE);
++                builder.add_ivar::<NSInteger>(TYPE);
++                builder.add_ivar::<f64>(X);
++                builder.add_ivar::<f64>(Y);
++                builder.add_method(
++                    sel!(identity),
++                    mock_identity as extern "C" fn(_, Sel) -> *mut AnyObject,
++                );
++                builder.add_method(sel!(phase), mock_phase as extern "C" fn(_, Sel) -> NSUInteger);
++                builder.add_method(sel!(type), mock_type as extern "C" fn(_, Sel) -> NSInteger);
++                builder.add_method(
++                    sel!(locationInView:),
++                    mock_location as extern "C" fn(_, Sel, *mut AnyObject) -> NSPoint,
++                );
++                Class(builder.register())
++            })
++            .0
++    }
++
++    fn ivar<T: objc2::Encode + Copy>(object: &AnyObject, name: &CStr) -> T {
++        unsafe {
++            *object
++                .class()
++                .instance_variable(name)
++                .expect("mock touch ivar")
++                .load::<T>(object)
++        }
++    }
++
++    extern "C" fn mock_identity(this: &AnyObject, _: Sel) -> *mut AnyObject {
++        ivar(this, IDENTITY)
++    }
++    extern "C" fn mock_phase(this: &AnyObject, _: Sel) -> NSUInteger {
++        ivar(this, PHASE)
++    }
++    extern "C" fn mock_type(this: &AnyObject, _: Sel) -> NSInteger {
++        ivar(this, TYPE)
++    }
++    extern "C" fn mock_location(this: &AnyObject, _: Sel, _view: *mut AnyObject) -> NSPoint {
++        NSPoint::new(ivar(this, X), ivar(this, Y))
++    }
++
++    /// Identities are fresh NSNumbers on every call, so the mapping must rely
++    /// on `isEqual:` rather than pointer identity, as AppKit's do.
++    fn touch(finger: u32, phase: NSUInteger, x: f64, y: f64) -> Retained<AnyObject> {
++        touch_of_type(finger, phase, x, y, NS_TOUCH_TYPE_DIRECT)
++    }
++
++    fn touch_of_type(
++        finger: u32,
++        phase: NSUInteger,
++        x: f64,
++        y: f64,
++        touch_type: NSInteger,
++    ) -> Retained<AnyObject> {
++        unsafe {
++            let object: Retained<AnyObject> = msg_send![mock_touch_class(), new];
++            let identity = Retained::into_raw(NSNumber::new_u32(finger)).cast::<AnyObject>();
++            let class = object.class();
++            let set = |name: &CStr| class.instance_variable(name).expect("mock touch ivar");
++            set(IDENTITY).load_ptr::<*mut AnyObject>(&object).write(identity);
++            set(PHASE).load_ptr::<NSUInteger>(&object).write(phase);
++            set(TYPE).load_ptr::<NSInteger>(&object).write(touch_type);
++            set(X).load_ptr::<f64>(&object).write(x);
++            set(Y).load_ptr::<f64>(&object).write(y);
++            object
++        }
++    }
++
++    const GEOMETRY: ViewGeometry = ViewGeometry {
++        height: 600.0,
++        flipped: false,
++    };
++
++    fn run(
++        touches: &mut DirectTouches,
++        touch: &AnyObject,
++        coalesced: &[Retained<AnyObject>],
++    ) -> Vec<(u64, TouchPhase, f32, f32)> {
++        unsafe { touches.translate(touch, coalesced, ptr::null_mut(), GEOMETRY) }
++            .into_iter()
++            .map(|e| {
++                assert!(e.predicted_position.is_none() && e.force.is_none());
++                (e.id.0, e.phase, f32::from(e.position.x), f32::from(e.position.y))
++            })
++            .collect()
++    }
++
++    #[test]
++    fn positions_flip_from_bottom_left_view_points() {
++        assert_eq!(
++            position_in_view(NSPoint::new(10.0, 50.0), GEOMETRY),
++            point(px(10.0), px(550.0))
++        );
++        let flipped = ViewGeometry {
++            height: 600.0,
++            flipped: true,
++        };
++        assert_eq!(
++            position_in_view(NSPoint::new(10.0, 50.0), flipped),
++            point(px(10.0), px(50.0))
++        );
++    }
++
++    #[test]
++    fn a_finger_keeps_one_id_from_began_to_ended() {
++        autoreleasepool(|_| {
++            let mut touches = DirectTouches::default();
++            let began = run(&mut touches, &touch(7, NS_TOUCH_PHASE_BEGAN, 10.0, 590.0), &[]);
++            assert_eq!(began, vec![(1, TouchPhase::Started, 10.0, 10.0)]);
++            assert!(touches.is_active());
++
++            let moved = run(&mut touches, &touch(7, NS_TOUCH_PHASE_MOVED, 30.0, 580.0), &[]);
++            assert_eq!(moved, vec![(1, TouchPhase::Moved, 30.0, 20.0)]);
++
++            let still = run(
++                &mut touches,
++                &touch(7, NS_TOUCH_PHASE_STATIONARY, 30.0, 580.0),
++                &[],
++            );
++            assert!(still.is_empty());
++
++            let ended = run(&mut touches, &touch(7, NS_TOUCH_PHASE_ENDED, 31.0, 579.0), &[]);
++            assert_eq!(ended, vec![(1, TouchPhase::Ended, 31.0, 21.0)]);
++            assert!(!touches.is_active());
++
++            let late = run(&mut touches, &touch(7, NS_TOUCH_PHASE_MOVED, 40.0, 500.0), &[]);
++            assert!(late.is_empty(), "a move after the end is not a touch");
++        });
++    }
++
++    #[test]
++    fn two_fingers_get_distinct_ids_and_a_reused_identity_a_new_one() {
++        autoreleasepool(|_| {
++            let mut touches = DirectTouches::default();
++            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 100.0, 300.0), &[]);
++            run(&mut touches, &touch(2, NS_TOUCH_PHASE_BEGAN, 200.0, 300.0), &[]);
++            assert_eq!(
++                run(&mut touches, &touch(2, NS_TOUCH_PHASE_MOVED, 210.0, 300.0), &[]),
++                vec![(2, TouchPhase::Moved, 210.0, 300.0)]
++            );
++            assert_eq!(
++                run(&mut touches, &touch(1, NS_TOUCH_PHASE_MOVED, 90.0, 300.0), &[]),
++                vec![(1, TouchPhase::Moved, 90.0, 300.0)]
++            );
++            run(&mut touches, &touch(1, NS_TOUCH_PHASE_ENDED, 90.0, 300.0), &[]);
++            assert_eq!(
++                run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 50.0, 300.0), &[]),
++                vec![(3, TouchPhase::Started, 50.0, 300.0)]
++            );
++        });
++    }
++
++    #[test]
++    fn a_began_for_a_tracked_identity_cancels_the_stale_touch_first() {
++        autoreleasepool(|_| {
++            let mut touches = DirectTouches::default();
++            run(&mut touches, &touch(4, NS_TOUCH_PHASE_BEGAN, 10.0, 10.0), &[]);
++            assert_eq!(
++                run(&mut touches, &touch(4, NS_TOUCH_PHASE_BEGAN, 20.0, 20.0), &[]),
++                vec![
++                    (1, TouchPhase::Cancelled, 10.0, 590.0),
++                    (2, TouchPhase::Started, 20.0, 580.0)
++                ]
++            );
++        });
++    }
++
++    #[test]
++    fn coalesced_samples_become_moves_in_order() {
++        autoreleasepool(|_| {
++            let mut touches = DirectTouches::default();
++            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 0.0, 600.0), &[]);
++            let main = touch(1, NS_TOUCH_PHASE_MOVED, 30.0, 600.0);
++            let coalesced = [
++                touch(1, NS_TOUCH_PHASE_MOVED, 10.0, 600.0),
++                touch(1, NS_TOUCH_PHASE_MOVED, 20.0, 600.0),
++                touch(1, NS_TOUCH_PHASE_MOVED, 30.0, 600.0),
++            ];
++            assert_eq!(
++                run(&mut touches, &main, &coalesced),
++                vec![
++                    (1, TouchPhase::Moved, 10.0, 0.0),
++                    (1, TouchPhase::Moved, 20.0, 0.0),
++                    (1, TouchPhase::Moved, 30.0, 0.0)
++                ]
++            );
++        });
++    }
++
++    #[test]
++    fn indirect_touches_are_ignored() {
++        autoreleasepool(|_| {
++            let mut touches = DirectTouches::default();
++            let indirect = touch_of_type(1, NS_TOUCH_PHASE_BEGAN, 0.0, 0.0, 1);
++            assert!(run(&mut touches, &indirect, &[]).is_empty());
++            assert!(!touches.is_active());
++        });
++    }
++
++    #[test]
++    fn cancel_all_ends_every_tracked_touch_at_its_last_position() {
++        autoreleasepool(|_| {
++            let mut touches = DirectTouches::default();
++            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 1.0, 599.0), &[]);
++            run(&mut touches, &touch(2, NS_TOUCH_PHASE_BEGAN, 2.0, 598.0), &[]);
++            run(&mut touches, &touch(2, NS_TOUCH_PHASE_MOVED, 5.0, 590.0), &[]);
++            let cancelled: Vec<_> = touches
++                .cancel_all()
++                .into_iter()
++                .map(|e| (e.id.0, e.phase, f32::from(e.position.y)))
++                .collect();
++            assert_eq!(
++                cancelled,
++                vec![(1, TouchPhase::Cancelled, 1.0), (2, TouchPhase::Cancelled, 10.0)]
++            );
++            assert!(!touches.is_active());
++        });
++    }
++}
+diff --git a/gpui-pre-macos/src/gpui_macos.rs b/gpui-pre-macos/src/gpui_macos.rs
+--- a/gpui-pre-macos/src/gpui_macos.rs
++++ b/gpui-pre-macos/src/gpui_macos.rs
+@@ -5,6 +5,7 @@
+ //! an origin at the bottom left of the main display.
+ 
+ mod display;
++mod direct_touch;
+ mod display_link;
+ mod events;
+ mod keyboard;
+@@ -19,7 +20,7 @@
+ pub mod metal_renderer {
+     pub use gpui_apple::metal_renderer::{PathRasterizationVertex, PathSprite, SurfaceBounds};
+ 
+-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++    #[cfg(any(feature = "bench-support", feature = "test-support"))]
+     pub use gpui_apple::metal_renderer::MetalHeadlessRenderer;
+ }
+ 
+diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
+--- a/gpui-pre-macos/src/window.rs
++++ b/gpui-pre-macos/src/window.rs
+@@ -1,6 +1,8 @@
+ use crate::{
+     BoolExt, MacDisplay, MetalFrames, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
+-    TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
++    TISGetInputSourceProperty, WindowFrameSource,
++    direct_touch::{self, DirectTouches, ViewGeometry},
++    events::platform_input_from_native,
+     kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
+     ns_string, renderer,
+ };
+@@ -16,7 +18,7 @@
+     SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
+     WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
+ };
+-#[cfg(any(test, feature = "test-support"))]
++#[cfg(feature = "test-support")]
+ use image::RgbaImage;
+ 
+ use core_foundation::base::{CFRelease, CFTypeRef};
+@@ -81,6 +83,7 @@
+ static mut PANEL_CLASS: *const AnyClass = ptr::null();
+ static mut VIEW_CLASS: *const AnyClass = ptr::null();
+ static mut BLURRED_VIEW_CLASS: *const AnyClass = ptr::null();
++static mut DIRECT_TOUCH_RECOGNIZER_CLASS: *const AnyClass = ptr::null();
+ static mut WINDOW_STATE_ARCHIVER_DELEGATE_CLASS: *const AnyClass = ptr::null();
+ static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
+ 
+@@ -283,6 +286,32 @@
+             );
+             decl.register()
+         };
++        DIRECT_TOUCH_RECOGNIZER_CLASS = {
++            let mut decl =
++                ClassBuilder::new(c"GPUIDirectTouchRecognizer", class!(NSGestureRecognizer))
++                    .unwrap();
++            decl.add_method(
++                sel!(touchesBeganWithEvent:),
++                direct_touches_began as extern "C" fn(_, Sel, *mut AnyObject),
++            );
++            decl.add_method(
++                sel!(touchesMovedWithEvent:),
++                direct_touches_moved as extern "C" fn(_, Sel, *mut AnyObject),
++            );
++            decl.add_method(
++                sel!(touchesEndedWithEvent:),
++                direct_touches_ended as extern "C" fn(_, Sel, *mut AnyObject),
++            );
++            decl.add_method(
++                sel!(touchesCancelledWithEvent:),
++                direct_touches_cancelled as extern "C" fn(_, Sel, *mut AnyObject),
++            );
++            decl.add_method(
++                sel!(reset),
++                direct_touch_recognizer_reset as extern "C" fn(_, Sel),
++            );
++            decl.register()
++        };
+         WINDOW_STATE_ARCHIVER_DELEGATE_CLASS = {
+             let mut decl =
+                 ClassBuilder::new(c"GPUIWindowStateArchiverDelegate", class!(NSObject)).unwrap();
+@@ -684,6 +713,7 @@
+     keystroke_for_do_command: Option<Keystroke>,
+     do_command_handled: Option<bool>,
+     external_files_dragged: bool,
++    direct_touches: DirectTouches,
+     // Whether the next left-mouse click is also the focusing click.
+     first_mouse: bool,
+     // When true, the whole content view is reported as app-owned titlebar content via
+@@ -1151,6 +1181,7 @@
+                 keystroke_for_do_command: None,
+                 do_command_handled: None,
+                 external_files_dragged: false,
++                direct_touches: DirectTouches::default(),
+                 first_mouse: false,
+                 app_owns_titlebar_drag,
+                 fullscreen_restore_bounds: Bounds::default(),
+@@ -1219,6 +1250,10 @@
+             setLayerContentsRedrawPolicy: NSViewLayerContentsRedrawPolicy::DuringViewResize
+             ];
+ 
++            if direct_touch::supported() {
++                install_direct_touch_recognizer(native_view);
++            }
++
+             let native_view: *mut AnyObject = msg_send![native_view, autorelease];
+             let _: () = msg_send![content_view, addSubview: native_view];
+             let _: Bool = msg_send![native_window, makeFirstResponder: native_view];
+@@ -2397,7 +2432,7 @@
+         NSBeep()
+     }
+ 
+-    #[cfg(any(test, feature = "test-support"))]
++    #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &gpui::Scene) -> Result<RgbaImage> {
+         let mut this = self.0.lock();
+         this.renderer.render_to_image(scene)
+@@ -2514,6 +2549,165 @@
+     }
+ }
+ 
++/// While a finger is down the touch stream carries the interaction: pointer
++/// events AppKit still synthesizes from it (clicks, cursor moves, scroll-wheel
++/// pans, Sidecar's pinch-to-magnify) would act on the same press twice.
++fn is_pointer_event(event_type: NSEventType) -> bool {
++    matches!(
++        event_type,
++        NSEventType::LeftMouseDown
++            | NSEventType::LeftMouseUp
++            | NSEventType::LeftMouseDragged
++            | NSEventType::RightMouseDown
++            | NSEventType::RightMouseUp
++            | NSEventType::RightMouseDragged
++            | NSEventType::OtherMouseDown
++            | NSEventType::OtherMouseUp
++            | NSEventType::OtherMouseDragged
++            | NSEventType::MouseMoved
++            | NSEventType::ScrollWheel
++            | NSEventType::Magnify
++            | NSEventType::Swipe
++            | NSEventType::Pressure
++    )
++}
++
++unsafe fn install_direct_touch_recognizer(native_view: *mut AnyObject) {
++    unsafe {
++        let recognizer: *mut AnyObject = msg_send![DIRECT_TOUCH_RECOGNIZER_CLASS, alloc];
++        let recognizer: *mut AnyObject = msg_send![
++            recognizer,
++            initWithTarget: ptr::null_mut::<AnyObject>(),
++            action: None::<Sel>
++        ];
++        let _: () =
++            msg_send![recognizer, setAllowedTouchTypes: direct_touch::NS_TOUCH_TYPE_MASK_DIRECT];
++        let _: () = msg_send![native_view, addGestureRecognizer: recognizer];
++        let _: () = msg_send![recognizer, release];
++    }
++}
++
++const GESTURE_STATE_POSSIBLE: NSInteger = 0;
++const GESTURE_STATE_BEGAN: NSInteger = 1;
++const GESTURE_STATE_CHANGED: NSInteger = 2;
++const GESTURE_STATE_ENDED: NSInteger = 3;
++const GESTURE_STATE_CANCELLED: NSInteger = 4;
++const NS_EVENT_TYPE_DIRECT_TOUCH: NSUInteger = 37;
++
++extern "C" fn direct_touches_began(this: &AnyObject, _: Sel, event: *mut AnyObject) {
++    unsafe {
++        let _: () = msg_send![super(this, class!(NSGestureRecognizer)), touchesBeganWithEvent: event];
++    }
++    handle_direct_touches(this, event, direct_touch::NS_TOUCH_PHASE_BEGAN);
++}
++
++extern "C" fn direct_touches_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
++    unsafe {
++        let _: () = msg_send![super(this, class!(NSGestureRecognizer)), touchesMovedWithEvent: event];
++    }
++    handle_direct_touches(this, event, direct_touch::NS_TOUCH_PHASE_MOVED);
++}
++
++extern "C" fn direct_touches_ended(this: &AnyObject, _: Sel, event: *mut AnyObject) {
++    unsafe {
++        let _: () = msg_send![super(this, class!(NSGestureRecognizer)), touchesEndedWithEvent: event];
++    }
++    handle_direct_touches(this, event, direct_touch::NS_TOUCH_PHASE_ENDED);
++}
++
++extern "C" fn direct_touches_cancelled(this: &AnyObject, _: Sel, event: *mut AnyObject) {
++    unsafe {
++        let _: () =
++            msg_send![super(this, class!(NSGestureRecognizer)), touchesCancelledWithEvent: event];
++    }
++    handle_direct_touches(this, event, direct_touch::NS_TOUCH_PHASE_CANCELLED);
++}
++
++/// AppKit resets the recognizer after it ends, and also when the system takes
++/// the touches away without reporting their end, so anything still tracked
++/// here is cancelled.
++extern "C" fn direct_touch_recognizer_reset(this: &AnyObject, _: Sel) {
++    unsafe {
++        let _: () = msg_send![super(this, class!(NSGestureRecognizer)), reset];
++        let view: *mut AnyObject = msg_send![this, view];
++        if view.is_null() {
++            return;
++        }
++        let window_state = get_window_state(&*view);
++        let events = window_state.lock().direct_touches.cancel_all();
++        dispatch_touch_events(&window_state, events);
++    }
++}
++
++fn handle_direct_touches(this: &AnyObject, event: *mut AnyObject, phase: NSUInteger) {
++    autoreleasepool(|_| unsafe {
++        let view: *mut AnyObject = msg_send![this, view];
++        if view.is_null() || event.is_null() {
++            return;
++        }
++        let touches: *mut AnyObject = msg_send![event, touchesMatchingPhase: phase, inView: view];
++        if touches.is_null() {
++            return;
++        }
++        let touches: Retained<NSArray<AnyObject>> = msg_send![touches, allObjects];
++        let bounds: NSRect = msg_send![view, bounds];
++        let flipped: Bool = msg_send![view, isFlipped];
++        let geometry = ViewGeometry {
++            height: bounds.size.height,
++            flipped: flipped.as_bool(),
++        };
++        let event_type: NSUInteger = msg_send![event, type];
++        let has_coalesced = phase == direct_touch::NS_TOUCH_PHASE_MOVED
++            && event_type == NS_EVENT_TYPE_DIRECT_TOUCH
++            && msg_send![event, respondsToSelector: sel!(coalescedTouchesForTouch:)];
++
++        let window_state = get_window_state(&*view);
++        let mut events = Vec::new();
++        {
++            let mut lock = window_state.lock();
++            for touch in touches.iter() {
++                let coalesced: Vec<Retained<AnyObject>> = if has_coalesced {
++                    let samples: Option<Retained<NSArray<AnyObject>>> =
++                        msg_send![event, coalescedTouchesForTouch: &*touch];
++                    samples.map(|samples| samples.to_vec()).unwrap_or_default()
++                } else {
++                    Vec::new()
++                };
++                events.extend(lock.direct_touches.translate(&touch, &coalesced, view, geometry));
++            }
++        }
++
++        let state: NSInteger = msg_send![this, state];
++        let tracking = window_state.lock().direct_touches.is_active();
++        let next = match phase {
++            direct_touch::NS_TOUCH_PHASE_BEGAN if state == GESTURE_STATE_POSSIBLE => {
++                Some(GESTURE_STATE_BEGAN)
++            }
++            _ if state != GESTURE_STATE_BEGAN && state != GESTURE_STATE_CHANGED => None,
++            direct_touch::NS_TOUCH_PHASE_ENDED if !tracking => Some(GESTURE_STATE_ENDED),
++            direct_touch::NS_TOUCH_PHASE_CANCELLED if !tracking => Some(GESTURE_STATE_CANCELLED),
++            _ => Some(GESTURE_STATE_CHANGED),
++        };
++        if let Some(next) = next {
++            let _: () = msg_send![this, setState: next];
++        }
++
++        dispatch_touch_events(&window_state, events);
++    });
++}
++
++fn dispatch_touch_events(window_state: &Rc<Mutex<MacWindowState>>, events: Vec<gpui::TouchEvent>) {
++    for event in events {
++        let mut lock = window_state.lock();
++        let Some(mut callback) = lock.event_callback.take() else {
++            return;
++        };
++        drop(lock);
++        callback(PlatformInput::Touch(event));
++        window_state.lock().event_callback = Some(callback);
++    }
++}
++
+ unsafe fn drop_window_state(object: &AnyObject) {
+     unsafe {
+         let raw = *object
+@@ -2855,6 +3049,9 @@
+     let mut lock = window_state.as_ref().lock();
+     let window_height = lock.content_size().height;
+     let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
++    if lock.direct_touches.is_active() && is_pointer_event(native_event_type) {
++        return;
++    }
+     match native_event_type {
+         NSEventType::LeftMouseDown => {
+             // AppKit owns `native_event` for the callback; retain it so the drag session can still
