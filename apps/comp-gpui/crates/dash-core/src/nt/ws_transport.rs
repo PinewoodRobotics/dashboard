@@ -373,16 +373,19 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let mut t = WsTransport::new(Clock::real(), Duration::from_secs(2), None);
+        // Windows retries a SYN answered with RST, so a refused connect takes about 2 s there;
+        // elsewhere it fails at once.
+        let refusal_limit = if cfg!(windows) { Duration::from_secs(4) } else { Duration::from_secs(1) };
+        let mut t = WsTransport::new(Clock::real(), Duration::from_secs(5), None);
         t.open(&format!("ws://127.0.0.1:{port}/nt/test"), &[protocol::PROTOCOL_V40.into()])
             .unwrap();
         let start = Instant::now();
-        while t.state() == TransportState::Connecting && start.elapsed() < Duration::from_secs(2) {
+        while t.state() == TransportState::Connecting && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
             t.poll();
         }
         assert_eq!(t.state(), TransportState::Closed);
-        assert!(start.elapsed() < Duration::from_secs(1), "refusal is immediate");
+        assert!(start.elapsed() < refusal_limit, "refused after {:?}", start.elapsed());
     }
 
     #[test]
