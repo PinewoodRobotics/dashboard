@@ -24,7 +24,8 @@ placeholder screen.
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
 | `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased` |
-| `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows |
+| `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer (see [Touch input](#touch-input)) |
+| `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s |
 
 ### Running
 
@@ -154,8 +155,81 @@ With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GP
 - A window entirely covered by another gets no display-link frames, so it stops acking and
   Godot stops rendering its views until it is uncovered. The second window opens offset from the
   first for that reason.
-- The host does not send touches yet: gpui-pre's touch dispatch is still pending.
+- The robot view's camera uses comp-godot's DRIVER preset, which has pan off, so a two-finger
+  pan reaches Godot but only its pinch part moves the camera, as on the web driver view.
 - Windows (plan step 9) is written but has never run; see below.
+
+## Touch input
+
+Platforms report touches as GPUI `TouchEvent`s (id, phase, position). The patched core hands
+every one to window listeners (`window.on_mouse_event(|e: &TouchEvent, ..|)`) before its own
+gesture recognizer, and a listener that calls `prevent_default()` on `Started` claims that touch,
+so GPUI synthesizes no taps, scrolls or long presses from it.
+
+- **macOS 27**: AppKit delivers direct touches (touch displays, Sidecar iPads on iPadOS 27) only
+  to gesture recognizers; `NSResponder`'s `touches*WithEvent:` never see them. When
+  `isOperatingSystemAtLeastVersion(27)` holds, `vendor/gpui-pre-macos` adds a
+  `GPUIDirectTouchRecognizer` (an `NSGestureRecognizer` with `allowedTouchTypes =
+  NSTouchTypeMaskDirect`) to the window's view. It maps each `NSTouch.identity` (compared with
+  `isEqual:`) to a fresh `TouchId`, converts `locationInView:` (view points, which are GPUI
+  pixels, so no backing scale applies) to top-left coordinates, expands
+  `coalescedTouchesForTouch:` samples into moves, and cancels whatever is still down when AppKit
+  resets it. The recognizer begins on the first touch, which claims the touches from AppKit, and
+  while any touch is down the view drops mouse, scroll-wheel, magnify, swipe and pressure events
+  so promoted input cannot act twice. Older macOS installs nothing and behaves as before.
+  Pressure and predicted positions are not reported (AppKit has neither for direct touches).
+- **Windows**: not wired yet; `WM_POINTER` would feed the same `TouchEvent`s and nothing above
+  the platform layer changes.
+- **Dashboard** (`crates/app/src/input.rs`): the root claims every touch. Per window, the first
+  finger down while none are is primary (the web's `isPrimary`) and is replayed as left-button
+  mouse down/move/up with `Source::Touch`, so taps, drags, swipe dismissal, drag scrolling with
+  fling, sliders, selectors, the dock's long-press drag gate and text fields behave exactly as
+  under `--mouse-as-touch`. A cancelled primary sends `Phase::Cancel` (a swipe snaps back).
+  Other fingers do nothing, and none becomes primary until all are up, as in the Electron
+  dashboard. The touch test (`--touch-test`) shows every finger, numbered like Godot's indices.
+- **3D host** (`crates/host/src/view3d.rs`): a touch that starts on a view is claimed and sent to
+  Godot as `Pointer { kind: Touch, id, phase }`; OrbitInput rotates with one finger and
+  pinch-zooms and pans with two.
+
+`--mouse-as-touch` still tags mouse input as touch on machines without a touchscreen.
+
+### Checking without a touchscreen
+
+```sh
+cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
+cargo test -p app --bin comp-gpui input::         # primary-touch routing
+target/debug/comp-gpui --screen=touch --windowed --design-size \
+  --script="touch-tap 1877,118; wait 600; touch-drag 1500,350 1880,350 200; pinch 960,250 100 300"
+target/debug/host --demo-touch --no-idle-return   # one-finger rotate, pinch, two-finger pan
+```
+
+Script touch steps (design pixels): `touch-down|touch-move|touch-up|touch-cancel ID x,y`,
+`touch-tap x,y`, `touch-drag a b [ms]`, `pinch x,y FROM TO [ms]`, `pan2 a b [ms]`. Use
+`--settings=PATH` and `PWRUP_SHARED_SETTINGS_PATH` scratch files so runs leave the real settings
+alone. Nothing here exercises AppKit's own delivery: that needs a touch display or a Sidecar iPad
+on iPadOS 27 (AppKit has no public way to inject direct touches).
+
+### Touch display checklist (macOS 27)
+
+1. Run `comp-gpui --touch-test` on the touch display. Rings sit under each fingertip, also in the
+   corners and while dragging (an offset means the coordinate flip is wrong; a 2x error means a
+   scale was applied). Three fingers show #0 #1 #2; lifting #0 and touching again reuses #0.
+2. Tap the settings rail button once: the drawer opens once, the mouse cursor does not jump to
+   the finger and nothing flashes a hover or a second click (mouse promotion suppressed).
+3. Drag the Intake Speed slider, scroll the drawer with a flick (it keeps gliding), swipe the
+   drawer right to close it, swipe an open app layer down to dismiss it.
+4. With the dock open, a quick drag on an icon does nothing; hold about half a second, then drag
+   it onto the rail.
+5. Tap the NT Port field: it focuses and the hardware keyboard types into it.
+6. Put two fingers on the dashboard and move them: only the first acts; after lifting both, a
+   new single tap works normally.
+7. Touch with the trackpad or mouse at the same time as a finger is down: the mouse is ignored
+   until the finger lifts, then works as before.
+8. Trigger a system gesture mid-drag (Notification Center from the edge, Mission Control): the
+   drag cancels cleanly (slider settles, swipe snaps back) and the next touch works.
+9. In `host`, one finger rotates the robot, two fingers spread and pinch to zoom; drags that start
+   on the drawer do not move the camera.
+10. Mouse and trackpad clicks, drags, scrolling and pinch behave exactly as before.
 
 ## Windows (UNTESTED)
 
