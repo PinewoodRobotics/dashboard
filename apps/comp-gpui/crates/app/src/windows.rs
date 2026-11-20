@@ -170,6 +170,15 @@ pub fn resize_to_design_pixels(kind: ScreenKind, window: &mut Window) {
     window.resize(size(px(d.width / sf), px(d.height / sf)));
 }
 
+// Windows names a window only from TitlebarOptions, so a borderless window would show up
+// unnamed in the taskbar and Alt+Tab.
+fn prepare_window(kind: ScreenKind, design_px: bool, window: &mut Window) {
+    window.set_window_title(kind.title());
+    if design_px {
+        resize_to_design_pixels(kind, window);
+    }
+}
+
 gpui_kit::actions!(comp, [Retile]);
 
 const RETIRE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
@@ -269,18 +278,14 @@ impl Tiler {
         let opened = match kind {
             ScreenKind::Hud => {
                 gpui_kit::open_window(options, cx, move |window, cx| {
-                    if design_px {
-                        resize_to_design_pixels(kind, window);
-                    }
+                    prepare_window(kind, design_px, window);
                     cx.new(|cx| HudScreen::new(data, cx))
                 })?
                 .0
             }
             ScreenKind::Touch => {
                 gpui_kit::open_window(options, cx, move |window, cx| {
-                    if design_px {
-                        resize_to_design_pixels(kind, window);
-                    }
+                    prepare_window(kind, design_px, window);
                     cx.new(|cx| TouchScreen::new(data, touch, cx))
                 })?
                 .0
