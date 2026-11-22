@@ -386,6 +386,7 @@ impl TouchScreen {
 impl Render for TouchScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::screen::fit(window, TOUCH_DESIGN);
+        crate::focus_guard::sync(window, cx);
         let moving = self.step();
         if self.dnd_step() || moving {
             window.request_animation_frame();

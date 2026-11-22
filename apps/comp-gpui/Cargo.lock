@@ -212,8 +212,10 @@ dependencies = [
  "gpui-kit",
  "image",
  "png 0.18.1",
+ "raw-window-handle",
  "serde_json",
  "unicode-segmentation",
+ "windows 0.62.2",
 ]
 
 [[package]]

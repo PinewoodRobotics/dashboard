@@ -301,6 +301,28 @@ the checklist below is for the laptop and isolates one layer per step.
   a VM-only 2D overlay inside each SubViewport. The robot (13.0 M triangles) and field load, but
   their pixels, orbit input and the minimap camera were not seen on Windows.
 
+### Keyboard focus stays on the Driver Station
+
+The Driver Station disables the robot on Enter and e-stops it on space, so whatever window has
+keyboard focus during a match matters. On Windows the dashboard's windows never activate when
+touched or clicked (`crates/app/src/focus_guard.rs`): each HWND gets `WS_EX_NOACTIVATE` and is
+subclassed to answer `WM_MOUSEACTIVATE` with `MA_NOACTIVATE` and `WM_POINTERACTIVATE` with
+`PA_NOACTIVATE` (GPUI itself answers `MA_ACTIVATE`, which overrides the style), and they open
+without taking focus. Taps and clicks still act normally.
+
+A window that never activates gets no keystrokes, so while a text field (the Settings tab's
+connection fields) has focus its window may activate and takes the foreground. When the field
+loses focus (a tap elsewhere on the dashboard, Tab out of the last field) the foreground goes back
+to the window that had it before, and a tap on another app while editing blurs the field. App
+shortcuts (Ctrl+Q, Ctrl+Shift+F, F3) therefore only work while a field is being edited;
+Re-tile has a button on the Visual tab. `PWRUP_ALLOW_ACTIVATE=1` restores normal activation.
+
+Checked in the VM with Notepad standing in for the Driver Station (`touch-inject
+--report-foreground`): taps on the panel switcher and the settings rail acted while the
+foreground stayed on Notepad, and keystrokes sent afterwards landed in Notepad. A tap on the NT
+Port field made the dashboard the foreground and a typed digit landed in the field; a tap on an
+empty part of the dashboard, or on Notepad, blurred the field and Notepad was the foreground again.
+
 ### How it fits together
 
 - `godot-bridge/src/win.rs`: each ring slot is a committed `R8G8B8A8_UNORM` texture created on

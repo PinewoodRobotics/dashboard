@@ -175,6 +175,7 @@ fn aim_icon(aim: Aim) -> (u32, Rgba) {
 impl Render for HudScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::screen::fit(window, HUD_DESIGN);
+        crate::focus_guard::sync(window, cx);
         let data = self.data.read(cx);
         let feed = &data.match_feed;
         let m = &feed.model;
