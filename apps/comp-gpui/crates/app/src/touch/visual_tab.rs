@@ -240,7 +240,7 @@ pub fn render(
             .into_any_element(),
     ];
 
-    let displays = vec![
+    let mut displays = vec![
         screen_selector(
             ("visual-hud-screen", key),
             "HUD Display",
@@ -284,6 +284,33 @@ pub fn render(
             )
             .into_any_element(),
     ];
+    if crate::touch_mapping::available() {
+        displays.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(8.))
+                .child(
+                    Button::new(
+                        ("visual-touch-mapping", key),
+                        "Map Touchscreens",
+                        ButtonStyle::Outline,
+                    )
+                    .on_tap(|_, _| crate::touch_mapping::open_wizard()),
+                )
+                .child(
+                    div()
+                        .text_size(u(14.))
+                        .line_height(u(20.))
+                        .text_color(ZINC_400)
+                        .child(format!(
+                            "Windows' touch-to-display wizard; {} opens it from any app",
+                            crate::touch_mapping::HOTKEY
+                        )),
+                )
+                .into_any_element(),
+        );
+    }
 
     let diagnostics = vec![
         Button::new(("visual-touch-test", key), "Touch Test", ButtonStyle::Outline)

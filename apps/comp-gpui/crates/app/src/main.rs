@@ -18,6 +18,7 @@ mod screen;
 mod settings;
 mod theme;
 mod touch;
+mod touch_mapping;
 mod touch_test;
 mod widgets;
 mod windows;
@@ -143,6 +144,7 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             debug_overlay::init(cx);
+            touch_mapping::register_hotkey();
             if args.touch_test {
                 touch_test::open_all(cx);
             }

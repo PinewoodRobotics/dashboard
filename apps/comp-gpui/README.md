@@ -323,6 +323,18 @@ foreground stayed on Notepad, and keystrokes sent afterwards landed in Notepad. 
 Port field made the dashboard the foreground and a typed digit landed in the field; a tap on an
 empty part of the dashboard, or on Notepad, blurred the field and Notepad was the foreground again.
 
+### Touchscreen to display mapping
+
+Windows maps each touchscreen to a display with its Tablet PC wizard (`MultiDigiMon.exe -touch`).
+The dashboard opens it from a "Map Touchscreens" button on the Visual tab and from a system-wide
+hotkey, Ctrl+Alt+Shift+T (`RegisterHotKey` on its own thread, so it works whichever app has
+focus; it avoids the Driver Station's Enter, space, `[ ] \` and F-keys and Windows' own
+shortcuts). The wizard requires administrator, so a standard user gets a UAC prompt. Both are
+Windows only. In the VM the hotkey launched MultiDigiMon (the dashboard logs
+`opened the touch mapping wizard`), but it exits at once there: the VM has one display and no
+HID touch digitizer (a synthetic pointer device does not count), so the wizard UI itself needs
+the laptop.
+
 ### How it fits together
 
 - `godot-bridge/src/win.rs`: each ring slot is a committed `R8G8B8A8_UNORM` texture created on
