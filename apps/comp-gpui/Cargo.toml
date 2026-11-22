@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "vendor/gpui-pre-apple"]
+members = ["crates/*", "tools/touch-inject", "vendor/gpui-pre-apple"]
 resolver = "3"
 exclude = ["vendor/gpui-pre", "vendor/gpui-pre-macos", "vendor/gpui-pre-windows"]
 

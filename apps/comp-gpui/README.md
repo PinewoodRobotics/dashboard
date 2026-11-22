@@ -210,6 +210,31 @@ Script touch steps (design pixels): `touch-down|touch-move|touch-up|touch-cancel
 alone. Nothing here exercises AppKit's own delivery: that needs a touch display or a Sidecar iPad
 on iPadOS 27 (AppKit has no public way to inject direct touches).
 
+### Injecting touch on Windows
+
+`tools/touch-inject` builds `touch-inject`, which plays scripted gestures through a synthetic
+touchscreen (`CreateSyntheticPointerDevice` + `InjectSyntheticPointerInput`, so apps receive
+genuine `WM_POINTER` `PT_TOUCH` multi-touch), and `touch-oracle`, a topmost window that logs
+every pointer message it gets (and, with `--promote-default`, the mouse and `WM_GESTURE`
+messages Windows promotes unhandled touch to). No admin rights are needed, but injection only
+works from the interactive desktop session: from an SSH session it fails with Access denied.
+Windows drops 3+ contacts that land in the same frame, so fingers of one gesture land 25 ms apart
+(`--stagger-ms`, minimum 20), then move together. `touch-inject` with no arguments lists the steps.
+
+```powershell
+cargo build --release -p touch-inject
+target\release\touch-inject.exe --list-monitors
+target\release\touch-inject.exe --monitor 1 tap 360 960 pinch 360 960 100 400 300
+target\release\touch-inject.exe --report-foreground tap 600 400   # foreground window before/after
+```
+
+From the Mac, `tools/touch-inject/run-in-vm.sh NAME ORACLE_ARGS|none INJECT_ARGS` runs both in
+the Windows VM's desktop session through a scheduled task and copies the logs to
+`target/touch-inject-logs`, for example
+`tools/touch-inject/run-in-vm.sh pinch "--seconds 4" "pinch 900 600 100 400 300"`.
+Coordinates are physical pixels on the virtual screen (or on `--monitor N`); only 100% scaling has
+been tried.
+
 ### Touch display checklist (macOS 27)
 
 1. Run `comp-gpui --touch-test` on the touch display. Rings sit under each fingertip, also in the
