@@ -235,6 +235,13 @@ the Windows VM's desktop session through a scheduled task and copies the logs to
 Coordinates are physical pixels on the virtual screen (or on `--monitor N`); only 100% scaling has
 been tried.
 
+The VM has three monitors, standing in for the laptop panel and the two touch displays (set up with
+Virtual Display Driver, see the VM's README): monitor 0 is the main 2880x1800 display at (0,0),
+monitor 1 a portrait 720x1920 at (2880,0) and monitor 2 a 1920x1080 at (3600,0). Taps and two-finger
+pinches with `--monitor 1` and `--monitor 2` reach a `touch-oracle --monitor N` window on that
+monitor at the expected screen coordinates. The virtual monitors attach a minute or so after
+logon, and their `\\.\DISPLAYn` names can change between runs, so pick monitors by index or position.
+
 ### Touch display checklist (macOS 27)
 
 1. Run `comp-gpui --touch-test` on the touch display. Rings sit under each fingertip, also in the
@@ -331,7 +338,7 @@ hotkey, Ctrl+Alt+Shift+T (`RegisterHotKey` on its own thread, so it works whiche
 focus; it avoids the Driver Station's Enter, space, `[ ] \` and F-keys and Windows' own
 shortcuts). The wizard requires administrator, so a standard user gets a UAC prompt. Both are
 Windows only. In the VM the hotkey launched MultiDigiMon (the dashboard logs
-`opened the touch mapping wizard`), but it exits at once there: the VM has one display and no
+`opened the touch mapping wizard`), but it exits at once there: the VM then had one display and no
 HID touch digitizer (a synthetic pointer device does not count), so the wizard UI itself needs
 the laptop.
 
@@ -508,8 +515,9 @@ All commands run in PowerShell from `apps\comp-gpui`.
   the debug layers on real shared textures (checklist steps 1 and 5).
 - **Release builds**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
 - **Real touch**: Windows touch is not wired (see [Touch input](#touch-input)).
-- **Two physical displays**: the VM had one display, so fullscreen placement on the panel and
-  the external display, re-tiling and moving windows between displays are unverified.
+- **Two physical displays**: the VM now has two virtual monitors next to its main display, but
+  fullscreen placement on the panel and the external display, re-tiling and moving windows
+  between displays have not been checked there or on the laptop yet.
 - **Startup time**: a cold Godot in the VM sometimes needed more than the 30 s connect timeout,
   so the supervisor killed it and retried; check first-launch time on the laptop.
 
