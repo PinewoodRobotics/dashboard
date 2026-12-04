@@ -12,3 +12,7 @@ onlyBuiltDependencies:
 overrides:
   sharp: 0.35.5
   zod: 4.6.7
+  next>postcss: 8.5.33
+  request>form-data: 2.5.6
+  request>qs: 6.17.1
+  mkdirp>minimist: 0.2.4
