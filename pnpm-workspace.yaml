@@ -16,3 +16,4 @@ overrides:
   request>form-data: 2.5.6
   request>qs: 6.17.1
   mkdirp>minimist: 0.2.4
+  app-builder-lib>tar: 8.0.2
