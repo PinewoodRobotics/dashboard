@@ -20,7 +20,7 @@ pub struct Bridge3d {
     failures: u32,
     status: Vec<String>,
     drive: DriveState,
-    planned_path: Vec<[f32; 2]>,
+    planned_path: (Vec<[f32; 2]>, bool),
 }
 
 /// A renderer that is on its way up while there is no GPUI app yet to own its [`Bridge3d`].
@@ -76,7 +76,7 @@ impl Bridge3d {
                 failures: 0,
                 status: Vec::new(),
                 drive: DriveState::UNKNOWN,
-                planned_path: Vec::new(),
+                planned_path: (Vec::new(), false),
             }
         })
     }
@@ -120,17 +120,18 @@ impl Bridge3d {
         }
     }
 
-    /// Blue-origin meters in driving order; empty for no path.
-    pub fn set_planned_path(&mut self, points: &[[f32; 2]]) {
-        if self.planned_path != points {
-            self.planned_path = points.to_vec();
+    /// Blue-origin meters in driving order; empty for no path. See [`ToProducer::PlannedPath`].
+    pub fn set_planned_path(&mut self, points: &[[f32; 2]], rolling: bool) {
+        if self.planned_path.0 != points || self.planned_path.1 != rolling {
+            self.planned_path = (points.to_vec(), rolling);
             self.send_planned_path();
         }
     }
 
     fn send_planned_path(&self) {
         self.supervisor.link().send(&ToProducer::PlannedPath {
-            points: self.planned_path.clone(),
+            points: self.planned_path.0.clone(),
+            rolling: self.planned_path.1,
         });
     }
 

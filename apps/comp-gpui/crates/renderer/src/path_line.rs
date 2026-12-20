@@ -1,6 +1,7 @@
 //! The planned path: a wide, solid ribbon on the carpet, in its exact color because it is neither
 //! lit nor tone mapped. Its mesh is built once per path and stays where it is on the field; only
-//! where it starts and ends moves with the robot.
+//! where it starts moves with the robot. A rolling path bends into the next one; a route fades
+//! out before another fades in, so there is never more than one path to see.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -14,7 +15,7 @@ use bevy::render::render_resource::{
 use bevy::shader::{Shader, ShaderRef};
 use dash_core::field::frame;
 
-use crate::centerline::{Centerline, Correction, Point, Pose};
+use crate::centerline::{Centerline, Origin, Point, Pose};
 use crate::look::{CARPET_Y, PATH_SORT_BIAS};
 
 const SHADER: Handle<Shader> = uuid_handle!("6f3c1f0e-2f5b-4b55-9a44-0d2c6f1f7a31");
@@ -25,13 +26,12 @@ const WIDTH_M: f64 = 0.7;
 /// Enough that it bends over the edges of a bump.
 const SPANS_ACROSS: usize = 8;
 const LIFT_M: f32 = 0.012;
-/// Keeps a new path in front of the one it replaces, as a share of the distance to the camera. It
-/// is more than `path_line.wesl` sets the parts of one path apart by.
-const NEWER_IS_NEARER: f32 = 4.0e-4;
 /// The inner edge of a turn stops this close to its center, where it would begin to fold over.
 const INNER_EDGE: f64 = 0.98;
 const FADE_M: f64 = 1.4;
 const FADE_SHARE: f64 = 0.35;
+/// The share of its width the ribbon has lost where it has faded out.
+const TAPER: f64 = 0.5;
 /// Where a path starts away from the robot, because it is not driving it, that end fades as well.
 const LOOSE_FADE_M: f64 = 0.7;
 const LOOSE_AT_M: f64 = 0.3;
@@ -40,11 +40,9 @@ const LOOSE_AT_M: f64 = 0.3;
 const WIDEN_M: f64 = 0.6;
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
-/// A new path appears over the old one in this time, and then the old one goes as fast, so that
-/// where they share the ground it stays solid.
 const APPEAR_S: f64 = 0.125;
-/// A correction is 95% done after three times this.
-const CORRECTION_S: f64 = 0.05;
+/// A rolling path has bent 95% of the way into the next after three times this.
+const BEND_S: f64 = 0.05;
 /// Faster than any robot, yet slow enough to see when the robot cuts a corner.
 const RETRACT_M_PER_S: f64 = 10.0;
 const SIGHT_POINT_EVERY_M: f64 = 0.25;
@@ -58,9 +56,9 @@ struct PathUniform {
     fade: f32,
     cut_off: Vec2,
     widen: f32,
+    taper: f32,
     drift: f32,
     lift: f32,
-    nearer: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -152,27 +150,57 @@ pub fn plugin(app: &mut App) {
 }
 
 pub struct PathLine {
-    ribbons: [Ribbon; 2],
-    /// Which ribbon shows the newest path. The other may still be on its way out.
-    current: usize,
-    /// The newest path, until it is clear how to bring it in.
-    arrived: Option<Centerline>,
-    cleared: bool,
+    state: PathState,
+    layers: [Layer; 2],
+}
+
+#[derive(Default)]
+struct PathState {
+    ribbon: Ribbon,
+    /// A path that waits for the one shown to fade out.
+    waiting: Option<Incoming>,
+    wanted: bool,
+}
+
+struct Incoming {
+    line: Centerline,
+    rolling: bool,
 }
 
 impl PathLine {
-    pub fn new(layers: &RenderLayers, world: &mut World) -> Self {
+    pub fn new(render_layers: &RenderLayers, world: &mut World) -> Self {
+        let placeholder = Centerline::new(&[[0.0, 0.0], [1.0, 0.0]]).expect("two points");
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(mesh(&placeholder, None));
+        let layers = [Pass::Depth, Pass::Surface].map(|pass| {
+            let material = world
+                .resource_mut::<Assets<PathMaterial>>()
+                .add(PathMaterial { pass, ..default() });
+            let entity = world
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(0.0, CARPET_Y, 0.0),
+                    Visibility::Hidden,
+                    NoFrustumCulling,
+                    render_layers.clone(),
+                ))
+                .id();
+            Layer {
+                pass,
+                entity,
+                material,
+            }
+        });
         Self {
-            ribbons: [(); 2].map(|_| Ribbon::new(layers, world)),
-            current: 0,
-            arrived: None,
-            cleared: true,
+            state: PathState::default(),
+            layers,
         }
     }
 
-    pub fn set_points(&mut self, points: &[[f32; 2]]) {
-        self.arrived = Centerline::new(points);
-        self.cleared = self.arrived.is_none();
+    pub fn set_points(&mut self, points: &[[f32; 2]], rolling: bool) {
+        self.state.set_points(points, rolling);
     }
 
     /// Shows what is left of the path ahead of `robot`. `warm_up` draws it even if there is none,
@@ -185,231 +213,37 @@ impl PathLine {
         warm_up: bool,
         world: &mut World,
     ) {
-        if let Some(line) = self.arrived.take() {
-            self.arrived = self.bring_in(line, world);
-        }
-        let step = dt / APPEAR_S;
-        let (current, other) = (self.current, 1 - self.current);
-        let settled = self.ribbons[current].presence >= 1.0;
-        let change = if self.cleared { -step } else { step };
-        self.ribbons[current].appear(change);
-        if settled || self.cleared {
-            self.ribbons[other].appear(-step);
-        }
-        for (index, ribbon) in self.ribbons.iter_mut().enumerate() {
-            ribbon.follow(robot, dt);
-            ribbon.show(look, index == current, warm_up, world);
-        }
-    }
-
-    /// Returns the line if it has to wait for an earlier change of path to finish.
-    fn bring_in(&mut self, line: Centerline, world: &mut World) -> Option<Centerline> {
-        let shown = &mut self.ribbons[self.current];
-        if shown.presence > 0.0 {
-            if let Some(correction) = line.correction_of(&shown.drawn_points(), shown.end()) {
-                shown.correct(line, correction, world);
-                return None;
-            }
-            if self.ribbons[1 - self.current].presence > 0.0 {
-                return Some(line);
-            }
-            self.current = 1 - self.current;
-        }
-        self.ribbons[self.current].replace(line, world);
-        None
+        self.state.step(dt, robot);
+        self.show(look, warm_up, world);
     }
 
     pub fn sight_points(&self) -> Vec<Point> {
-        self.ribbons[self.current].sight_points()
+        self.state.ribbon.sight_points()
     }
-}
 
-struct Layer {
-    pass: Pass,
-    entity: Entity,
-    material: Handle<PathMaterial>,
-}
-
-struct Ribbon {
-    layers: [Layer; 2],
-    line: Option<Centerline>,
-    /// Meters to the left of each point where the path ran before its last correction, of which
-    /// `drift` is still to be made up.
-    left: Vec<f64>,
-    drift: f64,
-    /// Meters of a longer path that are still to be shown.
-    unshown: f64,
-    travelled: f64,
-    start: Option<f64>,
-    start_fade: f64,
-    /// The shares of the width on the right and on the left that are missing at the start.
-    cut_off: [f64; 2],
-    presence: f64,
-    remaining: f64,
-}
-
-impl Ribbon {
-    fn new(layers: &RenderLayers, world: &mut World) -> Self {
-        let placeholder = Centerline::new(&[[0.0, 0.0], [1.0, 0.0]]).expect("two points");
-        let left = vec![0.0; placeholder.points.len()];
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(mesh(&placeholder, &left));
-        let layers = [Pass::Depth, Pass::Surface].map(|pass| {
-            let material = world
-                .resource_mut::<Assets<PathMaterial>>()
-                .add(PathMaterial { pass, ..default() });
-            let entity = world
-                .spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_xyz(0.0, CARPET_Y, 0.0),
-                    Visibility::Hidden,
-                    NoFrustumCulling,
-                    layers.clone(),
-                ))
-                .id();
-            Layer {
-                pass,
-                entity,
-                material,
+    fn show(&mut self, look: &camera_rig::PathLine, warm_up: bool, world: &mut World) {
+        if let Some(mesh) = self.state.ribbon.mesh.take() {
+            let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            for layer in &self.layers {
+                world.entity_mut(layer.entity).insert(Mesh3d(mesh.clone()));
             }
-        });
-        Self {
-            layers,
-            line: None,
-            left: Vec::new(),
-            drift: 0.0,
-            unshown: 0.0,
-            travelled: 0.0,
-            start: None,
-            start_fade: 0.0,
-            cut_off: [0.0; 2],
-            presence: 0.0,
-            remaining: 1.0,
         }
-    }
-
-    fn end(&self) -> f64 {
-        self.line.as_ref().map_or(0.0, Centerline::length) - self.unshown
-    }
-
-    fn drawn_points(&self) -> Vec<Point> {
-        let Some(line) = &self.line else {
-            return Vec::new();
-        };
-        line.points
-            .iter()
-            .zip(&line.left)
-            .zip(&self.left)
-            .map(|((point, normal), left)| {
-                [0, 1].map(|axis| point[axis] + normal[axis] * left * self.drift)
-            })
-            .collect()
-    }
-
-    fn replace(&mut self, line: Centerline, world: &mut World) {
-        self.left = vec![0.0; line.points.len()];
-        self.unshown = 0.0;
-        self.presence = 0.0;
-        self.remaining = 1.0;
-        self.set_line(line, world);
-    }
-
-    fn correct(&mut self, line: Centerline, correction: Correction, world: &mut World) {
-        self.left = correction.left;
-        self.unshown = correction.longer_by;
-        self.set_line(line, world);
-    }
-
-    fn set_line(&mut self, line: Centerline, world: &mut World) {
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(mesh(&line, &self.left));
-        for layer in &self.layers {
-            world.entity_mut(layer.entity).insert(Mesh3d(mesh.clone()));
-        }
-        self.line = Some(line);
-        self.drift = 1.0;
-        self.travelled = 0.0;
-        self.start = None;
-    }
-
-    fn appear(&mut self, change: f64) {
-        self.presence = (self.presence + change).clamp(0.0, 1.0);
-    }
-
-    fn follow(&mut self, robot: Option<Pose>, dt: f64) {
-        let Some(line) = &self.line else {
-            return;
-        };
-        if let Some(robot) = robot {
-            self.travelled = match self.start {
-                Some(_) => line.follow(self.travelled, robot),
-                None => line.find(robot),
-            };
-            let aside = line.left_at(self.travelled);
-            let here = line.along.partition_point(|&along| along < self.travelled);
-            let drift = self.left[here.min(self.left.len() - 1)] * self.drift;
-            // The same as moving the line to where it is drawn.
-            let robot = Pose {
-                x: robot.x - aside[0] * drift,
-                y: robot.y - aside[1] * drift,
-                ..robot
-            };
-            let half_width = WIDTH_M / 2.0;
-            let wanted = line.starts_at(self.travelled, robot, half_width);
-            let most = RETRACT_M_PER_S * dt;
-            let start = match self.start {
-                Some(start) => start + (wanted - start).clamp(-most, most),
-                None => wanted,
-            };
-            let middle = line.at(start);
-            let loose = (robot.distance_to(middle) / LOOSE_AT_M).clamp(0.0, 1.0);
-            self.start_fade = LOOSE_FADE_M * loose;
-            let [right, left] =
-                robot.covers(middle, line.left_at(start), [-half_width, half_width]);
-            self.cut_off =
-                [half_width + right, half_width - left].map(|m| m / WIDTH_M * (1.0 - loose));
-            self.start = Some(start);
-        }
-        let left = (-dt / CORRECTION_S).exp();
-        self.drift *= left;
-        self.unshown *= left;
-        let is_stub = self.end() - self.start.unwrap_or(0.0) < STUB_M;
-        let change = if is_stub { -dt } else { dt } / STUB_FADE_S;
-        self.remaining = (self.remaining + change).clamp(0.0, 1.0);
-    }
-
-    fn sight_points(&self) -> Vec<Point> {
-        let Some(line) = &self.line else {
-            return Vec::new();
-        };
-        let start = self.start.unwrap_or(0.0);
-        let count = ((self.end() - start) / SIGHT_POINT_EVERY_M).max(0.0) as usize;
-        (0..=count)
-            .map(|i| start + i as f64 * SIGHT_POINT_EVERY_M)
-            .filter(|&along| along < self.end() - fade(start, self.end()) * 0.35)
-            .map(|along| line.at(along))
-            .collect()
-    }
-
-    fn show(&self, look: &camera_rig::PathLine, is_newest: bool, warm_up: bool, world: &mut World) {
-        let opacity = look.opacity * self.presence * self.remaining;
+        let ribbon = &self.state.ribbon;
+        let opacity = ribbon.opacity(look);
         let [r, g, b] = look.color.map(|c| c as f32);
-        let start = self.start.unwrap_or(0.0);
-        let above = if is_newest { 1.0 } else { 0.0 };
+        let start = ribbon.start.unwrap_or(0.0);
+        let end = ribbon.end();
         let line = PathUniform {
             color: Color::srgba(r, g, b, opacity as f32).into(),
             start: start as f32,
-            start_fade: self.start_fade as f32,
-            end: self.end() as f32,
-            fade: fade(start, self.end()) as f32,
-            cut_off: Vec2::from(self.cut_off.map(|share| share as f32)),
+            start_fade: ribbon.start_fade as f32,
+            end: end as f32,
+            fade: fade(start, end) as f32,
+            cut_off: Vec2::from(ribbon.cut_off.map(|share| share as f32)),
             widen: WIDEN_M as f32,
-            drift: self.drift as f32,
+            taper: TAPER as f32,
+            drift: ribbon.drift as f32,
             lift: LIFT_M,
-            nearer: above * NEWER_IS_NEARER,
         };
         for layer in &self.layers {
             let needed = match layer.pass {
@@ -438,7 +272,7 @@ impl Ribbon {
             {
                 *material = PathMaterial {
                     line,
-                    sort_bias: PATH_SORT_BIAS + above * 1.0e3 + order,
+                    sort_bias: PATH_SORT_BIAS + order,
                     pass: layer.pass,
                 };
             }
@@ -446,29 +280,200 @@ impl Ribbon {
     }
 }
 
+impl PathState {
+    fn set_points(&mut self, points: &[[f32; 2]], rolling: bool) {
+        let line = if rolling {
+            Centerline::new_curved(points)
+        } else {
+            Centerline::new(points)
+        };
+        self.wanted = line.is_some();
+        self.waiting = line.map(|line| Incoming { line, rolling });
+    }
+
+    fn step(&mut self, dt: f64, robot: Option<Pose>) {
+        if let Some(incoming) = self.waiting.take() {
+            self.waiting = self.ribbon.take(incoming);
+        }
+        let leaving = !self.wanted || self.waiting.is_some();
+        let step = dt / APPEAR_S;
+        self.ribbon.appear(if leaving { -step } else { step });
+        self.ribbon.follow(robot, dt);
+    }
+}
+
+struct Layer {
+    pass: Pass,
+    entity: Entity,
+    material: Handle<PathMaterial>,
+}
+
+#[derive(Default)]
+struct Ribbon {
+    line: Option<Centerline>,
+    rolling: bool,
+    /// Where each point of `line` was drawn before it last changed, of which `drift` is left.
+    origins: Vec<Point>,
+    drift: f64,
+    mesh: Option<Mesh>,
+    travelled: f64,
+    start: Option<f64>,
+    start_fade: f64,
+    /// The shares of the width on the right and on the left that are missing at the start.
+    cut_off: [f64; 2],
+    presence: f64,
+    remaining: f64,
+}
+
+impl Ribbon {
+    fn end(&self) -> f64 {
+        self.line.as_ref().map_or(0.0, Centerline::length)
+    }
+
+    fn opacity(&self, look: &camera_rig::PathLine) -> f64 {
+        look.opacity * self.presence * self.remaining
+    }
+
+    /// Shows `incoming` in place of the line, or returns it if the line has to fade out first.
+    fn take(&mut self, incoming: Incoming) -> Option<Incoming> {
+        let Some(drawn) = self.drawn_line().filter(|_| self.presence > 0.0) else {
+            self.presence = 0.0;
+            self.remaining = 1.0;
+            self.set_line(incoming, None);
+            return None;
+        };
+        if !(self.rolling && incoming.rolling) {
+            return Some(incoming);
+        }
+        let start = self.start.unwrap_or(0.0);
+        match drawn.origins_of(&incoming.line, start, self.end()) {
+            Some(origins) => {
+                self.set_line(incoming, Some(&origins));
+                None
+            }
+            None => Some(incoming),
+        }
+    }
+
+    fn set_line(&mut self, Incoming { line, rolling }: Incoming, origins: Option<&[Origin]>) {
+        self.mesh = Some(mesh(&line, origins));
+        self.origins = match origins {
+            Some(origins) => origins.iter().map(|origin| origin.point).collect(),
+            None => line.points.clone(),
+        };
+        self.line = Some(line);
+        self.rolling = rolling;
+        self.drift = 1.0;
+        self.travelled = 0.0;
+        self.start = None;
+    }
+
+    /// Partway from where the line was drawn before to where it is going.
+    fn drawn_line(&self) -> Option<Centerline> {
+        let line = self.line.as_ref()?;
+        if self.drift < 1e-3 {
+            return Some(line.clone());
+        }
+        let points = line
+            .points
+            .iter()
+            .zip(&self.origins)
+            .map(|(point, origin)| [0, 1].map(|i| point[i] + (origin[i] - point[i]) * self.drift))
+            .collect();
+        Some(Centerline::through(points))
+    }
+
+    fn appear(&mut self, change: f64) {
+        self.presence = (self.presence + change).clamp(0.0, 1.0);
+    }
+
+    fn follow(&mut self, robot: Option<Pose>, dt: f64) {
+        let Some(line) = &self.line else {
+            return;
+        };
+        if let Some(robot) = robot {
+            self.travelled = match self.start {
+                Some(_) => line.follow(self.travelled, robot),
+                None => line.find(robot),
+            };
+            let here = line.along.partition_point(|&along| along < self.travelled);
+            let here = here.min(line.points.len() - 1);
+            let (point, origin) = (line.points[here], self.origins[here]);
+            // The same as moving the line to where it is drawn.
+            let robot = Pose {
+                x: robot.x - (origin[0] - point[0]) * self.drift,
+                y: robot.y - (origin[1] - point[1]) * self.drift,
+                ..robot
+            };
+            let half_width = WIDTH_M / 2.0;
+            let wanted = line.starts_at(self.travelled, robot, half_width);
+            let most = RETRACT_M_PER_S * dt;
+            let start = match self.start {
+                Some(start) => start + (wanted - start).clamp(-most, most),
+                None => wanted,
+            };
+            let middle = line.at(start);
+            let loose = (robot.distance_to(middle) / LOOSE_AT_M).clamp(0.0, 1.0);
+            self.start_fade = LOOSE_FADE_M * loose;
+            let [right, left] =
+                robot.covers(middle, line.left_at(start), [-half_width, half_width]);
+            self.cut_off =
+                [half_width + right, half_width - left].map(|m| m / WIDTH_M * (1.0 - loose));
+            self.start = Some(start);
+        }
+        self.drift *= (-dt / BEND_S).exp();
+        let is_stub = self.end() - self.start.unwrap_or(0.0) < STUB_M;
+        let change = if is_stub { -dt } else { dt } / STUB_FADE_S;
+        self.remaining = (self.remaining + change).clamp(0.0, 1.0);
+    }
+
+    fn sight_points(&self) -> Vec<Point> {
+        let Some(line) = &self.line else {
+            return Vec::new();
+        };
+        let start = self.start.unwrap_or(0.0);
+        let count = ((self.end() - start) / SIGHT_POINT_EVERY_M).max(0.0) as usize;
+        (0..=count)
+            .map(|i| start + i as f64 * SIGHT_POINT_EVERY_M)
+            .filter(|&along| along < self.end() - fade(start, self.end()) * 0.35)
+            .map(|along| line.at(along))
+            .collect()
+    }
+}
+
 fn fade(start: f64, end: f64) -> f64 {
     (FADE_SHARE * (end - start)).clamp(1e-3, FADE_M)
 }
 
-fn mesh(line: &Centerline, left: &[f64]) -> Mesh {
+/// Each vertex drifts to where it was drawn on the line before, if `origins` says where that was.
+fn mesh(line: &Centerline, origins: Option<&[Origin]>) -> Mesh {
     let vertices = line.points.len() * (SPANS_ACROSS + 1);
     let mut positions = Vec::with_capacity(vertices);
     let mut uvs = Vec::with_capacity(vertices);
     let mut drifts = Vec::with_capacity(vertices);
+    let inside = |curvature: f64, aside: f64| {
+        if curvature * aside > INNER_EDGE {
+            INNER_EDGE / curvature
+        } else {
+            aside
+        }
+    };
     for (i, &[x, y]) in line.points.iter().enumerate() {
         let normal = line.left[i];
-        let here = frame::to_world(x, y);
-        let there = frame::to_world(x + normal[0] * left[i], y + normal[1] * left[i]);
         for j in 0..=SPANS_ACROSS {
             let across = j as f64 / SPANS_ACROSS as f64;
-            let mut aside = (across - 0.5) * WIDTH_M;
-            if line.curvature[i] * aside > INNER_EDGE {
-                aside = INNER_EDGE / line.curvature[i];
-            }
-            let vertex = frame::to_world(x + normal[0] * aside, y + normal[1] * aside);
+            let aside = (across - 0.5) * WIDTH_M;
+            let at = |[x, y]: Point, normal: Point, aside: f64| {
+                frame::to_world(x + normal[0] * aside, y + normal[1] * aside)
+            };
+            let vertex = at([x, y], normal, inside(line.curvature[i], aside));
+            let was = origins.map_or(vertex, |origins| {
+                let origin = origins[i];
+                at(origin.point, origin.left, inside(origin.curvature, aside))
+            });
             positions.push([vertex.x as f32, 0.0, vertex.z as f32]);
             uvs.push([line.along[i] as f32, across as f32]);
-            drifts.push([(there.x - here.x) as f32, (there.z - here.z) as f32]);
+            drifts.push([(was.x - vertex.x) as f32, (was.z - vertex.z) as f32]);
         }
     }
     let row = SPANS_ACROSS as u32 + 1;
@@ -484,4 +489,121 @@ fn mesh(line: &Centerline, left: &[f64]) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(ATTRIBUTE_DRIFT, drifts)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f64 = 1.0 / 120.0;
+
+    fn robot(x: f64, y: f64) -> Option<Pose> {
+        Some(Pose { x, y, heading: 0.0 })
+    }
+
+    fn drawn(state: &PathState) -> (f64, Point, Point) {
+        let line = state.ribbon.drawn_line().unwrap();
+        let start = line.at(state.ribbon.start.unwrap_or(0.0));
+        let end = line.points[line.points.len() - 1];
+        (state.ribbon.presence * state.ribbon.remaining, start, end)
+    }
+
+    fn run(state: &mut PathState, seconds: f64, robot: Option<Pose>) {
+        for _ in 0..(seconds / DT).round() as usize {
+            state.step(DT, robot);
+        }
+    }
+
+    #[test]
+    fn a_rolling_path_bends_into_the_next_without_fading() {
+        let mut state = PathState::default();
+        state.set_points(&[[1.0, 0.0], [4.0, 0.0]], true);
+        run(&mut state, 0.3, robot(1.0, 0.0));
+        assert_eq!(drawn(&state).0, 1.0);
+        state.set_points(&[[1.0, 0.0], [3.0, 2.0]], true);
+        let mut ends = Vec::new();
+        for _ in 0..30 {
+            state.step(DT, robot(1.0, 0.0));
+            let (shown, _, end) = drawn(&state);
+            assert_eq!(shown, 1.0);
+            ends.push(end);
+        }
+        for pair in ends.windows(2) {
+            let moved = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+            assert!(moved < 0.6, "the end jumped {moved} m");
+        }
+        let [x, y] = ends[ends.len() - 1];
+        assert!((x - 3.0).hypot(y - 2.0) < 0.02, "{x} {y}");
+        assert!((ends[0][0] - 4.0).hypot(ends[0][1]) < 0.5, "{:?}", ends[0]);
+    }
+
+    #[test]
+    fn a_route_fades_out_before_the_next_fades_in() {
+        let mut state = PathState::default();
+        state.set_points(&[[1.0, 0.0], [6.0, 0.0]], false);
+        run(&mut state, 0.3, robot(1.0, 0.0));
+        state.set_points(&[[1.0, 0.0], [1.0, 5.0]], false);
+        let mut faded_out = false;
+        for _ in 0..60 {
+            state.step(DT, robot(1.0, 0.0));
+            let (shown, _, end) = drawn(&state);
+            let is_new = end[1] > 4.0;
+            assert!(!is_new || faded_out, "{shown} {end:?}");
+            assert!(is_new || end[0] > 5.9, "{end:?}");
+            faded_out |= shown == 0.0;
+        }
+        assert!(faded_out && drawn(&state).0 == 1.0);
+    }
+
+    #[test]
+    fn a_path_that_ends_fades_out_and_one_that_comes_back_takes_its_place() {
+        let mut state = PathState::default();
+        state.set_points(&[[1.0, 0.0], [4.0, 0.0]], true);
+        run(&mut state, 0.3, robot(1.0, 0.0));
+        state.set_points(&[], true);
+        run(&mut state, 0.06, robot(1.0, 0.0));
+        let (shown, ..) = drawn(&state);
+        assert!(shown > 0.0 && shown < 1.0);
+        state.set_points(&[[1.0, 0.0], [1.0, 3.0]], true);
+        run(&mut state, 0.3, robot(1.0, 0.0));
+        let (shown, _, end) = drawn(&state);
+        assert_eq!(shown, 1.0);
+        assert!((end[0] - 1.0).hypot(end[1] - 3.0) < 0.02, "{end:?}");
+        state.set_points(&[], true);
+        run(&mut state, APPEAR_S + DT, robot(1.0, 0.0));
+        assert_eq!(drawn(&state).0, 0.0);
+    }
+
+    #[test]
+    fn a_rolling_path_that_starts_elsewhere_or_after_a_route_fades_through() {
+        for (first_rolling, second) in [
+            (true, [[5.0, 3.0], [8.0, 3.0]]),
+            (false, [[1.0, 0.0], [1.0, 3.0]]),
+        ] {
+            let mut state = PathState::default();
+            state.set_points(&[[1.0, 0.0], [4.0, 0.0]], first_rolling);
+            run(&mut state, 0.3, robot(1.0, 0.0));
+            state.set_points(&second, true);
+            state.step(DT, robot(1.0, 0.0));
+            assert!(state.waiting.is_some());
+            run(&mut state, 2.0 * APPEAR_S + 2.0 * DT, robot(1.0, 0.0));
+            let (shown, _, end) = drawn(&state);
+            assert_eq!(shown, 1.0);
+            assert!((end[0] - second[1][0] as f64).abs() < 0.02, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn the_start_stays_under_the_robot_while_it_bends() {
+        let mut state = PathState::default();
+        state.set_points(&[[2.0, 0.0], [5.0, 0.0]], true);
+        run(&mut state, 0.3, robot(2.0, 0.0));
+        state.set_points(&[[2.0, 0.0], [4.0, 2.5]], true);
+        for _ in 0..30 {
+            state.step(DT, robot(2.0, 0.0));
+            let start = drawn(&state).1;
+            let under = robot(2.0, 0.0).unwrap().distance_to(start);
+            assert!(under < -0.05, "{start:?} {under}");
+        }
+    }
 }

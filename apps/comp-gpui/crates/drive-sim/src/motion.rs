@@ -9,6 +9,7 @@ const TURN_ACCEL: f64 = 18.0;
 const SUBSTEPS: u32 = 10;
 
 /// A smooth curve through points, resampled evenly.
+#[derive(Clone)]
 pub struct Curve(Vec<[f64; 2]>);
 
 impl Curve {
@@ -34,10 +35,6 @@ impl Curve {
             }
         }
         Self(points)
-    }
-
-    pub fn points(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
-        self.0.iter().copied()
     }
 
     fn length(&self) -> f64 {
@@ -72,6 +69,7 @@ pub enum Heading {
     Spin(f64),
 }
 
+#[derive(Clone)]
 pub struct Robot {
     curve: Curve,
     along: f64,
@@ -86,7 +84,7 @@ pub struct Robot {
 impl Robot {
     pub fn at(curve: &Curve, heading: f64) -> Self {
         Self {
-            curve: Curve(curve.0.clone()),
+            curve: curve.clone(),
             along: 0.0,
             speed: 0.0,
             off: [0.0; 2],
@@ -110,7 +108,7 @@ impl Robot {
             self.off_rate[n] += (old[n] - new[n]) * self.speed;
             self.off[n] = position[n] - curve.at(0.0)[n];
         }
-        self.curve = Curve(curve.0.clone());
+        self.curve = curve.clone();
         self.along = 0.0;
     }
 

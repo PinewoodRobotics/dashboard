@@ -16,8 +16,6 @@ const CUT_REACH_M: f64 = 0.9;
 /// robot at 45 degrees, where each meter back hides 0.7 m more.
 const HIDING: f64 = 2.0;
 const ON_PATH_M: f64 = 0.5;
-/// Two paths at most this far apart are one path that was corrected.
-const SAME_PATH_M: f64 = 0.15;
 
 pub type Point = [f64; 2];
 
@@ -68,17 +66,27 @@ pub struct Centerline {
     pub curvature: Vec<f64>,
 }
 
-pub struct Correction {
-    /// Meters to the left of each point where the old path ran.
-    pub left: Vec<f64>,
-    /// How much farther the new path goes.
-    pub longer_by: f64,
+/// Where a point of one path was drawn on the path it replaced.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin {
+    pub point: Point,
+    pub left: Point,
+    pub curvature: f64,
 }
 
 impl Centerline {
     pub fn new(points: &[[f32; 2]]) -> Option<Self> {
-        let received = resample(points)?;
-        let points = smooth(&received);
+        Some(Self::through(smooth(&resample(points, false)?)))
+    }
+
+    /// For points that lie far apart along a smooth drive, such as a rolling path's one every
+    /// 0.2 s: the line is a spline through them, not straight from one to the next.
+    pub fn new_curved(points: &[[f32; 2]]) -> Option<Self> {
+        Some(Self::through(smooth(&resample(points, true)?)))
+    }
+
+    /// At least two points, as evenly spaced as they are to be drawn.
+    pub fn through(points: Vec<Point>) -> Self {
         let along = distances(&points);
         let last = points.len() - 1;
         let left: Vec<Point> = (0..=last)
@@ -96,12 +104,12 @@ impl Centerline {
                 turn / (along[j] - along[i]).max(1e-9)
             })
             .collect();
-        Some(Self {
+        Self {
             points,
             along,
             left,
             curvature,
-        })
+        }
     }
 
     pub fn length(&self) -> f64 {
@@ -113,7 +121,14 @@ impl Centerline {
     }
 
     pub fn left_at(&self, along: f64) -> Point {
-        self.between(&self.left, along)
+        let [x, y] = self.between(&self.left, along);
+        let length = x.hypot(y).max(1e-12);
+        [x / length, y / length]
+    }
+
+    fn curvature_at(&self, along: f64) -> f64 {
+        let next = self.along.partition_point(|&a| a < along);
+        self.curvature[next.min(self.curvature.len() - 1)]
     }
 
     fn between(&self, values: &[Point], along: f64) -> Point {
@@ -207,51 +222,31 @@ impl Centerline {
         self.length()
     }
 
-    /// What became of `old`, drawn up to `old_end` along it, if this path only corrects it.
-    pub fn correction_of(&self, old: &[Point], old_end: f64) -> Option<Correction> {
-        const WINDOW: usize = 25;
-        let old_along = distances(old);
-        let last = old.len().checked_sub(2)?;
-        let near = |point: Point, range: std::ops::RangeInclusive<usize>| {
-            range
-                .map(|i| {
-                    let (t, distance) = nearest(old[i], old[i + 1], point, 0.0);
-                    (distance, i, t)
+    /// Where on this path, drawn from `start` to `end`, each point of `new` comes from, so that
+    /// one can bend into the other: matched by share of the length from where `new` starts. None
+    /// if `new` starts away from this path.
+    pub fn origins_of(&self, new: &Centerline, start: f64, end: f64) -> Option<Vec<Origin>> {
+        let [x, y] = new.points[0];
+        let robot = Pose { x, y, heading: 0.0 };
+        let from = self.nearest_ahead((start - ON_PATH_M).max(0.0), robot, 0.01);
+        let [fx, fy] = self.at(from);
+        if (fx - x).hypot(fy - y) > ON_PATH_M {
+            return None;
+        }
+        let scale = (end - from).max(0.0) / new.length().max(1e-9);
+        Some(
+            new.along
+                .iter()
+                .map(|&along| {
+                    let at = from + along * scale;
+                    Origin {
+                        point: self.at(at),
+                        left: self.left_at(at),
+                        curvature: self.curvature_at(at),
+                    }
                 })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-        };
-        let mut segment = near(self.points[0], 0..=last)?.1;
-        let mut left = Vec::with_capacity(self.points.len());
-        let mut longer_by = None;
-        let mut reached = 0.0;
-        for (i, &point) in self.points.iter().enumerate() {
-            let window = segment.saturating_sub(2)..=(segment + WINDOW).min(last);
-            let (distance, at, t) = near(point, window)?;
-            if at == last && t >= 1.0 {
-                longer_by.get_or_insert(self.length() - self.along[i]);
-                left.push(left.last().copied().unwrap_or(0.0));
-                continue;
-            }
-            if distance > SAME_PATH_M {
-                return None;
-            }
-            segment = at;
-            reached = old_along[at] + (old_along[at + 1] - old_along[at]) * t;
-            let (a, b, normal) = (old[at], old[at + 1], self.left[i]);
-            let there = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-            left.push((there[0] - point[0]) * normal[0] + (there[1] - point[1]) * normal[1]);
-        }
-        let shorter_by = old_end - reached;
-        match longer_by {
-            Some(longer_by) => Some(Correction {
-                left,
-                longer_by: longer_by + (old_along[last + 1] - old_end).max(0.0),
-            }),
-            None => (shorter_by <= SAME_PATH_M).then_some(Correction {
-                left,
-                longer_by: (-shorter_by).max(0.0),
-            }),
-        }
+                .collect(),
+        )
     }
 }
 
@@ -277,7 +272,7 @@ fn distances(points: &[Point]) -> Vec<f64> {
     along
 }
 
-fn resample(received: &[[f32; 2]]) -> Option<Vec<Point>> {
+fn resample(received: &[[f32; 2]], curved: bool) -> Option<Vec<Point>> {
     const MIN_STEP_M: f64 = 1e-3;
     let mut points: Vec<Point> = Vec::with_capacity(received.len());
     for point in received.iter().map(|point| point.map(f64::from)) {
@@ -287,6 +282,9 @@ fn resample(received: &[[f32; 2]]) -> Option<Vec<Point>> {
         if point.iter().all(|c| c.is_finite()) && distinct {
             points.push(point);
         }
+    }
+    if curved && points.len() > 2 {
+        points = spline(&points);
     }
     let along = distances(&points);
     let length = along.last()?.min(MAX_LENGTH_M);
@@ -308,6 +306,48 @@ fn resample(received: &[[f32; 2]]) -> Option<Vec<Point>> {
             })
             .collect(),
     )
+}
+
+/// A centripetal Catmull-Rom spline through at least three points, as far as the longest line.
+fn spline(points: &[Point]) -> Vec<Point> {
+    let last = points.len() - 1;
+    let beyond = |end: Point, inside: Point| [0, 1].map(|i| 2.0 * end[i] - inside[i]);
+    let point = |i: isize| match i {
+        -1 => beyond(points[0], points[1]),
+        i if i as usize > last => beyond(points[last], points[last - 1]),
+        i => points[i as usize],
+    };
+    let mut curve = Vec::with_capacity(points.len());
+    let mut total = 0.0;
+    for i in 0..last as isize {
+        if total > MAX_LENGTH_M {
+            break;
+        }
+        let p = [point(i - 1), point(i), point(i + 1), point(i + 2)];
+        let length = (p[2][0] - p[1][0]).hypot(p[2][1] - p[1][1]);
+        total += length;
+        let pieces = (length.min(MAX_LENGTH_M) / STEP_M).ceil().max(1.0) as usize;
+        curve.push(p[1]);
+        if pieces == 1 {
+            continue;
+        }
+        let mut t = [0.0; 4];
+        for k in 1..4 {
+            let step = (p[k][0] - p[k - 1][0]).hypot(p[k][1] - p[k - 1][1]);
+            t[k] = t[k - 1] + step.max(1e-6).sqrt();
+        }
+        for piece in 1..pieces {
+            let u = t[1] + (t[2] - t[1]) * piece as f64 / pieces as f64;
+            let mix = |a: Point, b: Point, ta: f64, tb: f64| {
+                [0, 1].map(|i| ((tb - u) * a[i] + (u - ta) * b[i]) / (tb - ta))
+            };
+            let a = [0, 1, 2].map(|k| mix(p[k], p[k + 1], t[k], t[k + 1]));
+            let b = [0, 1].map(|k| mix(a[k], a[k + 1], t[k], t[k + 2]));
+            curve.push(mix(b[0], b[1], t[1], t[2]));
+        }
+    }
+    curve.push(points[last]);
+    curve
 }
 
 /// A Gaussian along the line. Past its ends the line goes on as its own point reflection, which
@@ -394,8 +434,11 @@ mod tests {
             &[[1.0, 1.0], [f32::NAN, 1.0]],
         ] {
             assert!(Centerline::new(points).is_none());
+            assert!(Centerline::new_curved(points).is_none());
         }
-        assert!(line(&[[0.0, 0.0], [1e9, 0.0]]).length() <= MAX_LENGTH_M + 1e-6);
+        let far = [[0.0, 0.0], [1e9, 0.0], [1e9, 1e9], [0.0, 1e9]];
+        assert!(line(&far).length() <= MAX_LENGTH_M + 1e-6);
+        assert!(Centerline::new_curved(&far).unwrap().length() <= MAX_LENGTH_M + 1e-6);
     }
 
     #[test]
@@ -486,36 +529,38 @@ mod tests {
     }
 
     #[test]
-    fn a_small_correction_is_told_from_a_new_path() {
-        let old = line(&[[0.0, 0.0], [5.0, 0.0]]);
-        let aside = line(&[[1.0, 0.1], [5.0, 0.1]]);
-        let correction = aside.correction_of(&old.points, old.length()).unwrap();
-        assert!(
-            correction
-                .left
+    fn far_apart_points_make_a_smooth_curve_through_them() {
+        let path =
+            Centerline::new_curved(&[[0.0, 0.0], [0.8, 0.0], [1.4, 0.5], [1.6, 1.3]]).unwrap();
+        for through in [[0.8, 0.0], [1.4, 0.5]] {
+            let nearest = path
+                .points
                 .iter()
-                .all(|&left| (left + 0.1).abs() < 1e-6)
-        );
-        assert!(correction.longer_by < 1e-6);
-
-        let longer = line(&[[1.0, 0.05], [7.0, 0.05]]);
-        let correction = longer.correction_of(&old.points, old.length()).unwrap();
-        assert!(
-            (correction.longer_by - 2.0).abs() < 0.05,
-            "{}",
-            correction.longer_by
-        );
-
-        for other in [
-            [[0.0, 0.3], [5.0, 0.3]],
-            [[0.0, 0.0], [5.0, 1.0]],
-            [[0.0, 0.0], [4.0, 0.0]],
-        ] {
-            assert!(
-                line(&other)
-                    .correction_of(&old.points, old.length())
-                    .is_none()
-            );
+                .map(|p| (p[0] - through[0]).hypot(p[1] - through[1]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(nearest < 0.03, "{through:?} {nearest}");
         }
+        for pair in path.curvature.windows(2) {
+            assert!((pair[1] - pair[0]).abs() < 0.2, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_replan_bends_from_where_it_starts_on_the_old_path_to_its_end() {
+        let old = line(&[[0.0, 0.0], [5.0, 0.0]]);
+        let new = line(&[[1.0, 0.1], [3.0, 2.0]]);
+        let origins = old.origins_of(&new, 0.9, old.length()).unwrap();
+        let first = origins[0].point;
+        let last = origins[origins.len() - 1].point;
+        assert!(
+            (first[0] - 1.0).abs() < 0.02 && first[1].abs() < 1e-9,
+            "{first:?}"
+        );
+        assert!((last[0] - 5.0).abs() < 1e-6, "{last:?}");
+        assert!(origins.iter().all(|o| (o.left[1] - 1.0).abs() < 1e-9));
+        let shorter = old.origins_of(&new, 0.9, 3.0).unwrap();
+        assert!((shorter[shorter.len() - 1].point[0] - 3.0).abs() < 1e-6);
+        let elsewhere = line(&[[2.0, 1.0], [4.0, 3.0]]);
+        assert!(old.origins_of(&elsewhere, 0.0, old.length()).is_none());
     }
 }

@@ -111,9 +111,13 @@ pub enum ToProducer {
     },
     Pointer(Pointer),
     Drive(DriveState),
-    /// Replaces the planned path: blue-origin meters in driving order, empty for none.
+    /// Replaces the planned path: blue-origin meters in driving order, empty for none. A rolling
+    /// path is the next few seconds from the robot and is replaced as it drives, so each one
+    /// bends into the next; any other is a whole route.
     PlannedPath {
         points: Vec<[f32; 2]>,
+        #[serde(default)]
+        rolling: bool,
     },
     Ack {
         view: u32,

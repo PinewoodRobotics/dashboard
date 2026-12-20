@@ -5,6 +5,7 @@ pub mod drive_state;
 pub mod field;
 pub mod match_model;
 pub mod nt;
+pub mod path_ahead;
 pub mod playback;
 pub mod request_state;
 pub mod selection_sync;

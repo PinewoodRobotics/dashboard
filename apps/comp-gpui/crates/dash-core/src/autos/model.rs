@@ -199,6 +199,13 @@ impl AutosModel {
             .collect()
     }
 
+    /// Seconds between the points of [`Self::field_path`]; 0 without an auto.
+    pub fn field_path_dt(&self, auto: &str) -> f64 {
+        self.library
+            .get_auto(auto)
+            .map_or(0.0, |playback| playback.dt)
+    }
+
     pub fn preview_mechanisms(&self) -> Option<&Arc<AutoMechanisms>> {
         self.mechanisms(&self.preview_name)
     }

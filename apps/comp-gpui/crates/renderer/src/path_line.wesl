@@ -16,12 +16,12 @@ struct PathLine {
     // Shares of the width missing on either side at `start`, and the meters in which they come in.
     cut_off: vec2<f32>,
     widen: f32,
+    // The share of the width lost where it has faded out.
+    taper: f32,
     // How much of each vertex's `drift` is left.
     drift: f32,
     // Meters above the carpet, or above the bump it crosses.
     lift: f32,
-    // How much nearer to the camera it counts for the depth test, as a share of its distance.
-    nearer: f32,
 }
 
 // Earlier parts of a path count as above later ones where it crosses itself, in this many meters
@@ -49,18 +49,20 @@ fn vertex(
     let world = mesh_position_local_to_world(get_world_from_local(instance), local);
     var out: Fragment;
     out.clip = position_world_to_clip(world.xyz);
-    out.clip.z *= 1.0 + line.nearer + clamp(ORDERED_M + line.start - uv.x, 0.0, ORDERED_M) * NEARER_PER_M;
+    out.clip.z *= 1.0 + clamp(ORDERED_M + line.start - uv.x, 0.0, ORDERED_M) * NEARER_PER_M;
     out.uv = uv;
     return out;
 }
 
 fn coverage(in: Fragment) -> f32 {
     let along = clamp((in.uv.x - line.start) / fwidth(in.uv.x) + 0.5, 0.0, 1.0);
-    let cut_off = line.cut_off * (1.0 - smoothstep(0.0, 1.0, (in.uv.x - line.start) / line.widen));
+    let left = clamp((line.end - in.uv.x) / line.fade, 0.0, 1.0);
+    let narrow = 0.5 * line.taper * (1.0 - left);
+    let cut_off = line.cut_off * (1.0 - smoothstep(0.0, 1.0, (in.uv.x - line.start) / line.widen)) + narrow;
     let edge = min(in.uv.y - cut_off.x, 1.0 - cut_off.y - in.uv.y);
     let across = clamp(edge / fwidth(in.uv.y) + 0.5, 0.0, 1.0);
     let open = smoothstep(0.0, 1.0, (in.uv.x - line.start) / max(line.start_fade, 1e-4));
-    let ahead = smoothstep(0.0, 1.0, (line.end - in.uv.x) / line.fade);
+    let ahead = smoothstep(0.0, 1.0, left);
     return along * across * open * ahead;
 }
 

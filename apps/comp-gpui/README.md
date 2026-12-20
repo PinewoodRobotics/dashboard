@@ -69,7 +69,7 @@ placeholder screen.
 | `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
 | `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |
 | `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot, see [Bevy renderer](#bevy-renderer) |
-| `crates/drive-sim` | Simulated mode, pose and path for the heads-up view, as protocol messages; the renderer library does not depend on it |
+| `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages; the renderer library does not depend on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
 | `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
@@ -268,8 +268,16 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   it stands over the path, and is gone before the camera swings through it. `field_parts.rs` finds
   them by position, so it fits the 2026 field only.
 - `field-contact-shadow.png`, the darker carpet beside structures, is baked from the 2026 field too.
-- The path is 0.70 m wide. A replan within 15 cm slides into place, any other crossfades. It starts
-  where the robot covers both corners of its square end, and narrower if the robot is beside it.
+- The path is 0.70 m wide and narrows as it fades out at its far end.
+  It starts where the robot covers both corners of its square end, and narrower if the robot is
+  beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next in about 0.15 s;
+  a whole route fades out before the next fades in, so only one path is ever drawn.
+- What it shows (`robot3d.rs`): in the autonomous period the next 3 s of the selected auto, cut
+  from it where the robot is (`dash-core/src/path_ahead.rs`); while the touchscreen previews an
+  auto before the match, its whole route; nothing while parked, holding, faulted or stopped. A
+  person driving a real robot has no path until the robot sends one. In `--demo` the simulated
+  planner predicts 3 s ahead ten times a second: gray while the person drives, what it would do if
+  engaged, blue once it drives, with a new goal and a takeover as replans.
 - On a bump the robot is raised and tilted until its bumper clears the ground. That comes from its
   pose alone (`ground.rs`), and the camera does not follow it. The bumps are the 2026 field's.
 - A pose the robot cannot have driven to is a jump: 1.5 m or 30 degrees from the last sample, or

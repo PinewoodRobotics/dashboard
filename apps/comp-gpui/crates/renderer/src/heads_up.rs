@@ -93,8 +93,8 @@ impl HeadsUp {
         self.drive = drive;
     }
 
-    pub fn set_path(&mut self, points: &[[f32; 2]]) {
-        self.path.set_points(points);
+    pub fn set_path(&mut self, points: &[[f32; 2]], rolling: bool) {
+        self.path.set_points(points, rolling);
     }
 
     pub fn pointer(&mut self, pointer: &Pointer) {

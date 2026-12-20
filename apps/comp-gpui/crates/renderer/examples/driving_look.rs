@@ -120,6 +120,7 @@ fn main() {
         let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
         host.send(&ToProducer::PlannedPath {
             points: curve(still.through),
+            rolling: false,
         });
         let [x, y, heading] = still.pose;
         host.send(&ToProducer::Drive(DriveState {

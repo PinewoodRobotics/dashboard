@@ -262,6 +262,7 @@ fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
     };
     host.send(&ToProducer::PlannedPath {
         points: vec![[8.0, 4.0], [12.0, 4.0]],
+        rolling: false,
     });
     host.send(&drive(DriveMode::Ai));
     host.open(1, Scene::HeadsUp, (640, 360), 1000);
@@ -309,7 +310,13 @@ fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
             }),
             pose_trusted: true,
         };
-        [ToProducer::PlannedPath { points }, ToProducer::Drive(drive)]
+        [
+            ToProducer::PlannedPath {
+                points,
+                rolling: true,
+            },
+            ToProducer::Drive(drive),
+        ]
     };
     for message in state_at(0) {
         host.send(&message);
@@ -387,6 +394,7 @@ fn a_finger_turns_the_heads_up_view_until_it_lifts_or_the_driver_changes() {
     };
     host.send(&ToProducer::PlannedPath {
         points: vec![[8.0, 4.0], [12.0, 4.0]],
+        rolling: false,
     });
     host.send(&drive(DriveMode::Human));
     host.open(1, Scene::HeadsUp, (640, 360), 1000);

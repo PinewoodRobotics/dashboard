@@ -172,8 +172,8 @@ impl Producer {
                 }
             }
             ToProducer::Drive(state) => self.heads_up.set_drive(state),
-            ToProducer::PlannedPath { points } => {
-                self.heads_up.set_path(&points);
+            ToProducer::PlannedPath { points, rolling } => {
+                self.heads_up.set_path(&points, rolling);
             }
             ToProducer::Ack {
                 view,

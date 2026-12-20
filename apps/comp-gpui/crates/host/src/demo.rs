@@ -259,7 +259,7 @@ pub fn drive(bridge: WeakEntity<Bridge3d>, started: Instant, cx: &mut App) {
                 log(part);
             }
             let sent = bridge.update(cx, |bridge, _| {
-                bridge.set_planned_path(sim.planned_path(t));
+                bridge.set_planned_path(sim.planned_path(t), true);
                 bridge.set_drive(sim.state(t));
             });
             if sent.is_err() {

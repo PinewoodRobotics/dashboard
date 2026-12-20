@@ -1,6 +1,8 @@
-//! A made-up run for the heads-up view, until robot code publishes its mode and planned path. It
-//! only produces the protocol messages real data would, at the rate NetworkTables delivers them,
-//! and is the same run every time.
+//! A made-up run for the heads-up view, until robot code publishes its drive state and planned
+//! path. It only produces the protocol messages real data would, at the rates the robot sends
+//! them, and is the same run every time. Its planner predicts the next few seconds as a robot's
+//! would, ten times a second and whoever drives: where the robot goes under its current plan, so
+//! a new goal or a person taking over shows as a replan.
 
 mod motion;
 pub mod touches;
@@ -8,6 +10,7 @@ pub mod touches;
 use std::f64::consts::PI;
 
 use dash_core::field::{Vec3, frame, wrap};
+use dash_core::path_ahead;
 use protocol::{DriveMode, DriveState, FieldPose, ToProducer};
 
 use motion::{Curve, Heading, Robot};
@@ -16,12 +19,13 @@ pub const SAMPLE_HZ: f64 = 50.0;
 pub const DURATION_S: f64 = 36.0;
 
 /// When each part starts, in seconds.
-pub const PARTS: [(f64, &str); 14] = [
+pub const PARTS: [(f64, &str); 15] = [
     (0.0, "parked"),
     (2.0, "parked to human"),
     (3.5, "human"),
     (8.0, "human to ai"),
     (9.5, "ai"),
+    (11.0, "ai replans"),
     (13.5, "ai spinning"),
     (15.0, "takeover in the spin"),
     (19.0, "data lost"),
@@ -49,6 +53,14 @@ const ROUTE: &[[f64; 2]] = &[
     [7.2, 5.4],
     [8.4, 4.2],
 ];
+const REPLAN: &[[f64; 2]] = &[
+    [9.9, 3.3],
+    [9.2, 4.6],
+    [8.0, 5.0],
+    [7.3, 5.9],
+    [8.2, 6.5],
+    [9.2, 5.8],
+];
 const DETOUR: &[[f64; 2]] = &[
     [9.9, 4.4],
     [9.0, 2.6],
@@ -62,66 +74,59 @@ const SECOND_ROUTE: &[[f64; 2]] = &[[6.9, 4.1], [8.6, 3.7], [10.0, 4.8], [9.2, 6
 
 struct Sample {
     state: DriveState,
-    plan: usize,
+    prediction: usize,
 }
 
 pub struct DriveSim {
     samples: Vec<Sample>,
-    plans: [Vec<[f32; 2]>; 3],
+    /// The first is none.
+    predictions: Vec<Vec<[f32; 2]>>,
 }
 
 impl DriveSim {
     pub fn new(is_red: bool) -> Self {
-        let route = Curve::new(ROUTE);
         let second_route = Curve::new(SECOND_ROUTE);
-        let mut robot = Robot::at(&route, 0.0);
+        let mut robot = Robot::at(&Curve::new(ROUTE), 0.0);
         let steps = (DURATION_S * SAMPLE_HZ) as usize;
+        let every = (SAMPLE_HZ / path_ahead::UPDATE_HZ).round() as usize;
+        let mut predictions = vec![Vec::new()];
+        let mut prediction = 0;
+        let mut mode = DriveMode::Unknown;
+        let from_here = |robot: &Robot, through: &[[f64; 2]]| {
+            let mut points = vec![robot.position()];
+            points.extend_from_slice(through);
+            Curve::new(&points)
+        };
         let samples = (0..steps)
             .map(|i| {
                 let t = i as f64 / SAMPLE_HZ;
                 let starts = |at: f64| i == (at * SAMPLE_HZ) as usize;
-                if starts(15.0) {
-                    let mut points = vec![robot.position()];
-                    points.extend_from_slice(DETOUR);
-                    robot.take(&Curve::new(&points));
+                if starts(11.0) {
+                    robot.take(&from_here(&robot, REPLAN));
+                } else if starts(15.0) {
+                    robot.take(&from_here(&robot, DETOUR));
                 } else if starts(27.0) {
                     robot.take(&second_route);
                 }
-                let (speed, heading) = match t {
-                    ..2.0 => (0.0, Heading::Hold(0.0)),
-                    ..5.5 => (1.8, Heading::Hold(0.35)),
-                    ..8.0 => (1.6, Heading::Hold(1.4)),
-                    ..13.5 => (1.6, Heading::AlongPath),
-                    ..15.0 => (0.6, Heading::Spin(6.0)),
-                    ..23.3 => (1.6, Heading::Hold(2.6)),
-                    ..27.0 => (0.0, Heading::Hold(2.6)),
-                    ..31.0 => (1.8, Heading::AlongPath),
-                    ..31.5 => (0.6, Heading::AlongPath),
-                    _ => (1.1, Heading::AlongPath),
-                };
+                let (speed, heading) = commands(t);
                 robot.step(speed, heading, 1.0 / SAMPLE_HZ);
-                Sample {
-                    state: state(t, &robot, is_red),
-                    plan: match t {
-                        ..17.0 => 1,
-                        ..27.0 => 0,
-                        _ => 2,
-                    },
+                let state = state(t, &robot, is_red);
+                if i % every == 0 || state.mode != mode {
+                    prediction = match state.mode {
+                        DriveMode::Human | DriveMode::Ai => {
+                            predictions.push(predict(&robot, speed, is_red));
+                            predictions.len() - 1
+                        }
+                        DriveMode::Parked | DriveMode::Unknown => 0,
+                    };
                 }
+                mode = state.mode;
+                Sample { state, prediction }
             })
             .collect();
-        let plan = |curve: &Curve| {
-            curve
-                .points()
-                .map(|[x, y]| {
-                    let p = for_alliance(x, y, 0.0, is_red);
-                    [p.x as f32, p.y as f32]
-                })
-                .collect()
-        };
         Self {
             samples,
-            plans: [Vec::new(), plan(&route), plan(&second_route)],
+            predictions,
         }
     }
 
@@ -134,8 +139,9 @@ impl DriveSim {
         self.sample(t).state
     }
 
+    /// Empty while the robot is parked or its data is lost.
     pub fn planned_path(&self, t: f64) -> &[[f32; 2]] {
-        &self.plans[self.sample(t).plan]
+        &self.predictions[self.sample(t).prediction]
     }
 
     /// What changed between two times; everything if `since` is `None`.
@@ -143,9 +149,10 @@ impl DriveSim {
         let before = since.map(|since| self.sample(since));
         let now = self.sample(t);
         let mut messages = Vec::new();
-        if before.is_none_or(|before| before.plan != now.plan) {
+        if before.is_none_or(|before| before.prediction != now.prediction) {
             messages.push(ToProducer::PlannedPath {
-                points: self.plans[now.plan].clone(),
+                points: self.predictions[now.prediction].clone(),
+                rolling: true,
             });
         }
         if before.is_none_or(|before| before.state != now.state) {
@@ -153,6 +160,41 @@ impl DriveSim {
         }
         messages
     }
+}
+
+fn commands(t: f64) -> (f64, Heading) {
+    match t {
+        ..2.0 => (0.0, Heading::Hold(0.0)),
+        ..5.5 => (1.8, Heading::Hold(0.35)),
+        ..8.0 => (1.6, Heading::Hold(1.4)),
+        ..13.5 => (1.6, Heading::AlongPath),
+        ..15.0 => (0.6, Heading::Spin(6.0)),
+        ..23.3 => (1.6, Heading::Hold(2.6)),
+        ..27.0 => (0.0, Heading::Hold(2.6)),
+        ..31.0 => (1.8, Heading::AlongPath),
+        ..31.5 => (0.6, Heading::AlongPath),
+        _ => (1.1, Heading::AlongPath),
+    }
+}
+
+/// Where the robot goes in the next few seconds if it keeps to its curve and speed.
+fn predict(robot: &Robot, speed: f64, is_red: bool) -> Vec<[f32; 2]> {
+    let mut ahead = robot.clone();
+    let mut points = vec![ahead.position()];
+    let steps = (path_ahead::POINT_EVERY_S * SAMPLE_HZ).round() as usize;
+    for _ in 1..path_ahead::POINTS {
+        for _ in 0..steps {
+            ahead.step(speed, Heading::Hold(ahead.heading), 1.0 / SAMPLE_HZ);
+        }
+        points.push(ahead.position());
+    }
+    points
+        .into_iter()
+        .map(|[x, y]| {
+            let p = for_alliance(x, y, 0.0, is_red);
+            [p.x as f32, p.y as f32]
+        })
+        .collect()
 }
 
 fn state(t: f64, robot: &Robot, is_red: bool) -> DriveState {
@@ -232,7 +274,64 @@ mod tests {
         assert_eq!(sim.messages(None, 0.0).len(), 2);
         assert!(sim.messages(Some(3.0), 3.01).is_empty());
         assert_eq!(sim.messages(Some(3.0), 3.02).len(), 1);
+        assert_eq!(sim.messages(Some(3.08), 3.1).len(), 2);
         assert!(sim.messages(Some(19.5), 20.5).is_empty());
         assert_eq!(sim.messages(Some(26.99), 27.0).len(), 2);
+    }
+
+    fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    }
+
+    fn at(sim: &DriveSim, t: f64) -> [f32; 2] {
+        let pose = sim.state(t).pose.unwrap();
+        [pose.x as f32, pose.y as f32]
+    }
+
+    #[test]
+    fn the_prediction_is_where_the_robot_then_goes_while_its_plan_holds() {
+        for is_red in [false, true] {
+            let sim = DriveSim::new(is_red);
+            for t in [5.6, 7.9, 15.5, 27.5] {
+                let path = sim.planned_path(t);
+                assert_eq!(path.len(), path_ahead::POINTS);
+                for (k, &point) in path.iter().enumerate() {
+                    let then = at(&sim, t + k as f64 * path_ahead::POINT_EVERY_S);
+                    assert!(distance(point, then) < 0.01, "{t} {k}: {point:?} {then:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_goal_and_a_takeover_are_replans_from_the_robot() {
+        let sim = DriveSim::new(false);
+        for (before, after) in [(10.9, 11.0), (14.9, 15.0)] {
+            let [old, new] = [before, after].map(|t| sim.planned_path(t));
+            assert!(distance(new[0], at(&sim, after)) < 1e-3);
+            let ends = distance(old[old.len() - 1], new[new.len() - 1]);
+            assert!(ends > 0.5, "{after}: the far ends are {ends} m apart");
+        }
+    }
+
+    #[test]
+    fn it_predicts_ten_times_a_second_while_anyone_drives() {
+        let sim = DriveSim::new(false);
+        let mut updates = 0;
+        for i in 1..sim.samples.len() {
+            let t = i as f64 / SAMPLE_HZ;
+            let (mode, path) = (sim.state(t).mode, sim.planned_path(t));
+            let driven = matches!(mode, DriveMode::Human | DriveMode::Ai);
+            assert_eq!(!path.is_empty(), driven, "{t} {mode:?}");
+            if sim.samples[i].prediction != sim.samples[i - 1].prediction {
+                assert_eq!(i % 5, 0, "{t}");
+                updates += 1;
+            }
+            for pair in path.windows(2) {
+                let speed = distance(pair[0], pair[1]) / path_ahead::POINT_EVERY_S as f32;
+                assert!(speed < 3.5, "{t}: {speed} m/s");
+            }
+        }
+        assert!(updates > 200, "{updates}");
     }
 }
