@@ -20,7 +20,7 @@ pub struct PresentStats {
     pub age_ms: Smoothed,
     pub input_ms: Smoothed,
     pub fps: FpsCounter,
-    /// Presents that showed the same frame as the one before.
+    /// Presents since launch that showed the same frame as the one before.
     pub repeated: u64,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     last_seq: u64,

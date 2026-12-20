@@ -470,7 +470,7 @@ impl View3d {
                 self.producer.fps,
                 shown_fps,
                 if observed {
-                    format!(" (repeated {})", present.repeated)
+                    format!(" (repeated total {})", present.repeated)
                 } else {
                     String::new()
                 }
