@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use dash_core::dnd::{self as rules, DragGate, GateState, Target, Zone};
+use dash_core::dnd::{self as rules, DragGate, Release, Target, Zone};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -172,18 +172,21 @@ impl TouchScreen {
         let Some(key) = self.dnd.source else {
             return;
         };
-        let dragged = self.dnd.gate.is_dragging();
-        if dragged {
+        if self.dnd.gate.is_dragging() {
             self.track(p.pos);
         }
-        let state = self.dnd.gate.end();
-        self.dnd.source = None;
-        if dragged {
-            let target = self.dnd.target.take();
-            self.drop_on(key, target, cx);
-        } else if state == GateState::Pending {
-            self.state.switch_tab(key.1);
-            self.sync();
+        match self.dnd.gate.end(pt(p.pos), TAP_SLOP) {
+            Release::Drop => {
+                self.dnd.source = None;
+                let target = self.dnd.target.take();
+                self.drop_on(key, target, cx);
+            }
+            Release::Tap => {
+                self.dnd = Dnd::default();
+                self.state.tap_app(key.1);
+                self.sync();
+            }
+            Release::Nothing => self.dnd.source = None,
         }
     }
 

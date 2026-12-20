@@ -104,10 +104,18 @@ pub enum GateState {
     Cancelled,
 }
 
+/// What lifting the pointer means for the press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    Tap,
+    Drop,
+    Nothing,
+}
+
 /// When a press turns into a drag (useTouchscreenDnd.ts sensors): touch after
 /// a 200 ms hold that stays within 25 px, mouse after 8 px of travel. A touch
 /// that travels farther before the hold ends is a scroll or swipe, never a
-/// drag.
+/// drag. A drag that never travels past the tap slop still ends as a tap.
 #[derive(Clone, Debug)]
 pub struct DragGate {
     pub state: GateState,
@@ -147,10 +155,10 @@ impl DragGate {
     }
 
     pub fn moved(&mut self, pos: Pt, t_ms: u64) -> GateState {
+        self.max_travel = self.max_travel.max(self.travel(pos));
         if self.state != GateState::Pending {
             return self.state;
         }
-        self.max_travel = self.max_travel.max(self.travel(pos));
         if self.is_touch {
             if self.max_travel > Self::TOUCH_TOLERANCE_PX {
                 self.state = GateState::Cancelled;
@@ -179,8 +187,14 @@ impl DragGate {
         }
     }
 
-    pub fn end(&mut self) -> GateState {
-        std::mem::replace(&mut self.state, GateState::Idle)
+    pub fn end(&mut self, pos: Pt, tap_slop: f32) -> Release {
+        let travel = self.max_travel.max(self.travel(pos));
+        match std::mem::replace(&mut self.state, GateState::Idle) {
+            GateState::Pending => Release::Tap,
+            GateState::Dragging if travel <= tap_slop => Release::Tap,
+            GateState::Dragging => Release::Drop,
+            GateState::Idle | GateState::Cancelled => Release::Nothing,
+        }
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -332,7 +346,37 @@ mod tests {
         assert!(!g.awaiting_hold());
         assert_eq!(g.tick(5000), GateState::Pending);
         assert_eq!(g.moved((108.0, 100.0), 5001), GateState::Dragging);
-        assert_eq!(g.end(), GateState::Dragging);
+        assert_eq!(g.end((140.0, 100.0), 16.0), Release::Drop);
         assert_eq!(g.state, GateState::Idle);
+    }
+
+    #[test]
+    fn a_still_hold_ends_as_a_tap() {
+        let held = || {
+            let mut g = DragGate::default();
+            g.begin((100.0, 100.0), 1000, true);
+            assert_eq!(g.tick(1900), GateState::Dragging);
+            g
+        };
+        assert_eq!(held().end((100.0, 100.0), 16.0), Release::Tap);
+
+        let mut g = held();
+        g.moved((110.0, 105.0), 1950);
+        assert_eq!(g.end((108.0, 100.0), 16.0), Release::Tap, "a finger rolls");
+
+        assert_eq!(held().end((117.0, 100.0), 16.0), Release::Drop);
+
+        let mut g = held();
+        g.moved((160.0, 100.0), 1950);
+        assert_eq!(
+            g.end((100.0, 100.0), 16.0),
+            Release::Drop,
+            "dragged out and back"
+        );
+
+        let mut g = DragGate::default();
+        g.begin((100.0, 100.0), 1000, true);
+        g.moved((140.0, 100.0), 1050);
+        assert_eq!(g.end((100.0, 100.0), 16.0), Release::Nothing, "a swipe");
     }
 }

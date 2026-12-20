@@ -98,6 +98,16 @@ impl LayoutState {
         };
     }
 
+    /// A tap on an app's icon. With the tray up the driver is picking an app,
+    /// so the open one stays open.
+    pub fn tap_app(&mut self, id: TabId) {
+        if self.tray_open && self.active_tab == Some(id) {
+            self.close_tray();
+        } else {
+            self.switch_tab(id);
+        }
+    }
+
     pub fn go_home(&mut self) {
         self.close_tray();
         if self.active_tab.is_some() {
@@ -220,5 +230,21 @@ mod tests {
         assert_eq!(s.active_tab, Some(Visual));
         s.switch_tab(Visual);
         assert_eq!(s.active_tab, None);
+    }
+
+    #[test]
+    fn picking_the_open_app_from_the_tray_keeps_it_open() {
+        let mut s = LayoutState::default();
+        s.tap_app(Auto);
+        s.toggle_tray();
+        s.tap_app(Auto);
+        assert_eq!(s.active_tab, Some(Auto));
+        assert!(s.tray_closing);
+        s.finish_tray_close();
+        s.tap_app(Auto);
+        assert_eq!(s.active_tab, None, "its dock icon still goes home");
+        s.toggle_tray();
+        s.tap_app(Visual);
+        assert_eq!(s.active_tab, Some(Visual));
     }
 }
