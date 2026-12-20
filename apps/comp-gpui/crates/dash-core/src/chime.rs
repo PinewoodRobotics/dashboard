@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use crate::drive_state::DriveState;
+use crate::dash::DriveState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chime {

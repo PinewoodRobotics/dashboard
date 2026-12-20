@@ -28,11 +28,9 @@ pub enum Command {
     Reconnect,
     /// Replaces every subscription.
     Subscribe(Vec<SubscriptionGroup>),
-    /// Desired-state publish; a publisher of another type on the same topic
-    /// is replaced.
-    Publish { topic: String, type_str: String, value: NtValue },
-    Forget { topic: String },
-    Release { topic: String },
+    /// One event value, sent only if connected and never again; a publisher of another type on
+    /// the same topic is replaced.
+    Send { topic: String, type_str: String, value: NtValue },
     Wake,
     Shutdown,
 }
@@ -78,7 +76,7 @@ impl Driver {
                     .map(|g| c.subscribe(g.topics, g.options))
                     .collect();
             }
-            Command::Publish { topic, type_str, value } => {
+            Command::Send { topic, type_str, value } => {
                 let uid = match self.pubs.get(&topic) {
                     Some((uid, t)) if *t == type_str => *uid,
                     old => {
@@ -90,17 +88,7 @@ impl Driver {
                         uid
                     }
                 };
-                c.set_value(uid, value);
-            }
-            Command::Forget { topic } => {
-                if let Some((uid, _)) = self.pubs.get(&topic) {
-                    c.clear_value(*uid);
-                }
-            }
-            Command::Release { topic } => {
-                if let Some((uid, _)) = self.pubs.remove(&topic) {
-                    c.remove_publisher(uid);
-                }
+                c.send_once(uid, &value);
             }
             Command::Wake | Command::Shutdown => {}
         }

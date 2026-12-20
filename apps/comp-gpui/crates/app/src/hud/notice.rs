@@ -1,8 +1,7 @@
 //! What the driver has to know besides the view: that the robot cannot drive or that what is on
 //! screen is old, large at the top; everything calmer small at the bottom.
 
-use dash_core::drive_state::DriveState;
-use dash_core::match_model::Banner;
+use dash_core::dash::{DriveState, Link};
 use gpui_kit::*;
 
 use crate::icons::lucide;
@@ -12,15 +11,15 @@ use crate::theme::{BLACK, HUD_DESIGN, INTER, OUTLINE, RED_500, WHITE, YELLOW, ZI
 pub enum Warning {
     Estop,
     Disabled,
-    LinkLost(Banner),
+    LinkLost(Link),
 }
 
 impl Warning {
     /// `state` is the last one known. Without one there has been no robot to lose.
-    pub fn of(state: Option<DriveState>, banner: Banner) -> Option<Self> {
+    pub fn of(state: Option<DriveState>, link: Link) -> Option<Self> {
         let state = state?;
-        if banner != Banner::None {
-            return Some(Self::LinkLost(banner));
+        if link != Link::Live {
+            return Some(Self::LinkLost(link));
         }
         match state {
             DriveState::Estop => Some(Self::Estop),
@@ -33,10 +32,8 @@ impl Warning {
         match self {
             Self::Estop => ("E-STOP", "Restart the robot to drive again"),
             Self::Disabled => ("ROBOT DISABLED", "The match is still running"),
-            Self::LinkLost(Banner::Disconnected) => {
-                ("CONNECTION LOST", "Showing what was last known")
-            }
-            Self::LinkLost(Banner::NoData) => ("NO ROBOT DATA", "Showing what was last known"),
+            Self::LinkLost(Link::NoLink) => ("CONNECTION LOST", "Showing what was last known"),
+            Self::LinkLost(Link::NoData) => ("NO ROBOT DATA", "Showing what was last known"),
             Self::LinkLost(_) => ("ROBOT DATA STOPPED", "Showing what was last known"),
         }
     }
@@ -92,9 +89,9 @@ impl Warning {
     }
 }
 
-pub fn waiting(banner: Banner) -> &'static str {
-    match banner {
-        Banner::NoData => "Connected, waiting for robot data",
+pub fn waiting(link: Link) -> &'static str {
+    match link {
+        Link::NoData => "Connected, waiting for robot data",
         _ => "Waiting for the robot",
     }
 }
@@ -125,23 +122,19 @@ pub fn calm_chip(icon: &'static str, text: &'static str) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use dash_core::drive_state::DriveState;
-    use dash_core::match_model::Banner;
+    use dash_core::dash::{DriveState, Link};
 
     use super::Warning;
 
     #[test]
     fn warnings_need_a_robot_and_old_data_comes_first() {
-        use Banner as B;
         use DriveState as D;
-        assert_eq!(Warning::of(None, B::Disconnected), None);
-        assert_eq!(Warning::of(Some(D::Human), B::None), None);
-        assert_eq!(Warning::of(Some(D::Hold), B::None), None);
-        assert_eq!(Warning::of(Some(D::Fault), B::None), Some(Warning::Disabled));
-        assert_eq!(Warning::of(Some(D::Estop), B::None), Some(Warning::Estop));
-        assert_eq!(
-            Warning::of(Some(D::Estop), B::Stale),
-            Some(Warning::LinkLost(B::Stale))
-        );
+        use Link as L;
+        assert_eq!(Warning::of(None, L::NoLink), None);
+        assert_eq!(Warning::of(Some(D::Human), L::Live), None);
+        assert_eq!(Warning::of(Some(D::Hold), L::Live), None, "a pause keeps the field up");
+        assert_eq!(Warning::of(Some(D::Fault), L::Live), Some(Warning::Disabled));
+        assert_eq!(Warning::of(Some(D::Estop), L::Live), Some(Warning::Estop));
+        assert_eq!(Warning::of(Some(D::Estop), L::Stale), Some(Warning::LinkLost(L::Stale)));
     }
 }

@@ -1,7 +1,6 @@
-//! The UI thread's view of NetworkTables (services/nt_service.gd and
-//! nt_control_link.gd): a per-topic cache with live flags, the connection
-//! state and diagnostics, fed by `pump` from the client thread's events.
-//! Implements [`ControlLink`] for the robot controls.
+//! The UI thread's view of NetworkTables (services/nt_service.gd): a per-topic cache with live
+//! flags, the connection state and diagnostics, fed by `pump` from the client thread's events,
+//! and the one way to send: [`NtService::send_event`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,7 +10,8 @@ use super::client::{ClientEvent, Diagnostics, State, TopicValue};
 use super::protocol::{self, NtValue};
 use super::runner::{Command, Event};
 use super::topics::SubscriptionGroup;
-use crate::request_state::{ControlLink, Value};
+use crate::dash::command::CmdSink;
+use crate::dash::wire;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -47,7 +47,6 @@ pub struct NtService {
     state: State,
     ready: bool,
     diagnostics: Diagnostics,
-    desired: HashMap<String, NtValue>,
     /// Publishes are refused (a spectator dashboard).
     pub read_only: bool,
 }
@@ -61,7 +60,6 @@ impl NtService {
             state: State::Idle,
             ready: false,
             diagnostics: Diagnostics::default(),
-            desired: HashMap::new(),
             read_only: false,
         }
     }
@@ -189,14 +187,13 @@ impl NtService {
         self.cache.keys().map(|k| &**k)
     }
 
-    /// Desired-state publish: sent now when connected and again after every
-    /// reconnect. False when read-only or the value does not fit the type.
-    pub fn publish_value(&mut self, topic: &str, type_str: &str, value: NtValue) -> bool {
-        if self.read_only || !protocol::is_publishable(&value, type_str) {
+    /// A value sent once, now, and never again: not after a reconnect either. False when
+    /// read-only, not connected, or the value does not fit the type.
+    pub fn send_event(&mut self, topic: &str, type_str: &str, value: NtValue) -> bool {
+        if self.read_only || !self.ready || !protocol::is_publishable(&value, type_str) {
             return false;
         }
-        self.desired.insert(topic.into(), value.clone());
-        self.send(Command::Publish {
+        self.send(Command::Send {
             topic: topic.into(),
             type_str: type_str.into(),
             value,
@@ -204,8 +201,9 @@ impl NtService {
         true
     }
 
-    pub fn desired(&self, topic: &str) -> Option<&NtValue> {
-        self.desired.get(topic)
+    /// The NT clock's offset to the server's, `local - server`, once time sync has a sample.
+    pub fn offset_us(&self) -> Option<i64> {
+        (self.diagnostics.rtt_us >= 0).then_some(self.diagnostics.offset_us)
     }
 }
 
@@ -215,32 +213,9 @@ impl Drop for NtService {
     }
 }
 
-impl ControlLink for NtService {
-    fn connected(&self) -> bool {
-        self.ready
-    }
-
-    fn live(&self, topic: &str) -> bool {
-        self.is_live(topic)
-    }
-
-    fn value(&self, topic: &str) -> Option<Value> {
-        self.get(topic).and_then(NtValue::to_control_value)
-    }
-
-    fn publish(&mut self, topic: &str, value: Value) -> bool {
-        let type_str = value.nt_type();
-        self.publish_value(topic, type_str, NtValue::from_control_value(&value))
-    }
-
-    fn forget(&mut self, topic: &str) {
-        self.desired.remove(topic);
-        self.send(Command::Forget { topic: topic.into() });
-    }
-
-    fn release(&mut self, topic: &str) {
-        self.desired.remove(topic);
-        self.send(Command::Release { topic: topic.into() });
+impl CmdSink for NtService {
+    fn send_cmd(&mut self, value: Vec<String>) -> bool {
+        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value))
     }
 }
 
@@ -368,51 +343,44 @@ mod tests {
     }
 
     #[test]
-    fn publisher_handle() {
+    fn a_command_is_sent_once_and_never_after_a_reconnect() {
         let mut h = H::new();
-        assert!(h.nt.publish_value("/Shared/Intake/Speed/Request", "double", NtValue::Double(0.42)));
-        assert_eq!(h.nt.desired("/Shared/Intake/Speed/Request"), Some(&NtValue::Double(0.42)));
-        assert!(
-            !h.nt.publish_value("/Shared/Intake/Speed/Request", "double", NtValue::String("x".into())),
-            "wrong type rejected"
-        );
+        assert!(!h.nt.send_cmd(vec!["1".into(), "2".into(), "auto.select".into(), "A".into()]), "not connected");
         h.connect();
-        let sent: Vec<_> = h.t().sent_frames().into_iter().filter(|fr| fr[0] != M::Int(-1)).collect();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0][3], M::Float(0.42));
-        h.nt.forget("/Shared/Intake/Speed/Request");
-        assert_eq!(h.nt.desired("/Shared/Intake/Speed/Request"), None);
-    }
-
-    #[test]
-    fn control_link_round_trip() {
-        let mut h = H::new();
-        h.nt.set_subscriptions(vec![]);
-        h.connect();
-        let link: &mut dyn ControlLink = &mut h.nt;
-        assert!(link.connected());
-        assert!(link.publish("/Shared/PathPlanner/SelectedPath/Request", Value::String("Stay".into())));
+        assert!(h.nt.send_cmd(vec!["1".into(), "3".into(), "auto.select".into(), "A".into()]));
         h.poll();
         let publishes: Vec<_> = h.t().sent_messages().into_iter().filter(|m| m.method == "publish").collect();
         assert_eq!(publishes.len(), 1);
-        assert_eq!(publishes[0].str("type"), Some("string"));
-        h.t().push_messages(json!([{"method": "announce", "params": {"name": "/s", "id": 9, "type": "string", "properties": {}}}]));
-        h.t().push_values(&[f(9, 5, 4, M::Str("Stay".into()))]);
+        assert_eq!(publishes[0].str("name"), Some("/dash/cmd"));
+        assert_eq!(publishes[0].str("type"), Some("string[]"));
+        let values = |h: &H| -> Vec<Vec<M>> {
+            h.t().sent_frames().into_iter().filter(|fr| fr[0] != M::Int(-1)).collect()
+        };
+        let sent = values(&h);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0][3],
+            M::Array(vec![M::Str("1".into()), M::Str("3".into()), M::Str("auto.select".into()), M::Str("A".into())])
+        );
+        h.t().server_close();
         h.poll();
-        assert!(h.nt.live("/s"));
-        assert_eq!(ControlLink::value(&h.nt, "/s"), Some(Value::String("Stay".into())));
-        h.nt.release("/Shared/PathPlanner/SelectedPath/Request");
+        h.clock.advance_us(1_000_000);
         h.poll();
-        assert!(h.t().sent_messages().iter().any(|m| m.method == "unpublish"));
+        h.t().server_accept();
+        h.poll();
+        let probe = h.t().sent_frames()[0].clone();
+        h.t().push_values(&[f(-1, 9_000_000, 2, probe[3].clone())]);
+        h.poll();
+        assert!(h.nt.is_ready());
+        assert!(values(&h).is_empty(), "the reconnect re-announces the publisher but sends no value");
     }
 
     #[test]
-    fn read_only_refuses_publishes() {
+    fn read_only_refuses_commands() {
         let mut h = H::new();
+        h.connect();
         h.nt.read_only = true;
-        assert!(!h.nt.publish(AIM, Value::Double(1.0)));
-        assert_eq!(h.nt.desired(AIM), None);
+        assert!(!h.nt.send_cmd(vec!["1".into()]));
     }
 
-    const AIM: &str = "/Tuning/Turret/AimTrimDeg";
 }

@@ -428,6 +428,23 @@ impl Nt4Client {
         true
     }
 
+    /// Sends `value` now when READY and keeps nothing, so no reconnect sends it again.
+    pub fn send_once(&mut self, pubuid: i64, value: &NtValue) -> bool {
+        if self.state != State::Ready {
+            return false;
+        }
+        let server_now = self.sync.server_now_us(self.clock.now_us());
+        let Some(p) = self.pubs.get_mut(&pubuid) else {
+            return false;
+        };
+        let ts = server_now.max(p.last_ts + 1);
+        let Some(frame) = protocol::value_frame(pubuid, ts, &p.type_str, value) else {
+            return false;
+        };
+        p.last_ts = ts;
+        self.send_binary(frame)
+    }
+
     /// Forgets the desired value so it is not re-sent on the next connection.
     pub fn clear_value(&mut self, pubuid: i64) {
         if let Some(p) = self.pubs.get_mut(&pubuid) {

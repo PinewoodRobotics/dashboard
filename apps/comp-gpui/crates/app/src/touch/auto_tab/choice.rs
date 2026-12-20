@@ -1,8 +1,8 @@
 //! What the top of the Auto tab says about the current choice: which auto it
 //! is and whether the robot has it.
 
-use dash_core::request_state::ControlLink;
-use dash_core::selection_sync::{AutoSelectionSync, NONE, Validity};
+use dash_core::dash::auto_select::{NONE, Status};
+use dash_core::dash::wire::AckResult;
 use gpui_kit::Rgba;
 
 use super::kit::{AMBER, ROSE_TEXT};
@@ -37,94 +37,93 @@ pub struct Choice {
     pub status: String,
 }
 
-pub fn current_choice(
-    sync: &AutoSelectionSync,
-    link: &dyn ControlLink,
-    title: impl Fn(&str) -> String,
-) -> Choice {
-    let mirrored = sync.selected.is_empty();
-    let name = if mirrored {
-        sync.active_name(link)
-    } else {
-        sync.selected.clone()
-    };
-    let label = if mirrored && !name.is_empty() {
-        "Auto on the robot"
-    } else {
-        "Selected auto"
-    };
-    let (tone, icon, status) = if !link.connected() {
-        let text = if sync.enforceable() {
-            "No robot connection: sent once it connects"
-        } else if sync.held_back() {
-            "No robot connection: sent once a robot has this auto"
-        } else {
-            "No robot connection"
-        };
-        (Tone::Wait, "unplug", text.to_owned())
-    } else if name.is_empty() {
-        (
-            Tone::Idle,
-            "route",
-            "Tap an auto below, then tap Select".to_owned(),
-        )
-    } else if mirrored {
-        (
-            Tone::Idle,
-            "bot",
-            "Set on the robot, not chosen here".to_owned(),
-        )
-    } else if sync.unavailable() {
-        (
-            Tone::Bad,
-            "triangle-alert",
-            "Not available on this robot".to_owned(),
-        )
-    } else if sync.held_back() {
-        (
-            Tone::Wait,
-            "clock-alert",
-            "Held back until the robot lists this auto".to_owned(),
-        )
-    } else {
-        let validity = sync.validity(link, &name);
-        if matches!(validity, Validity::NotOnRobot | Validity::LoadFailed) {
-            (Tone::Bad, "triangle-alert", validity.text().to_owned())
-        } else if !sync.robot_known(link) {
-            (
-                Tone::Wait,
-                "clock-alert",
-                "Not confirmed: the robot is not reporting its auto".to_owned(),
-            )
-        } else if sync.robot_confirms_selection(link) {
-            (
-                Tone::Good,
-                "circle-check",
-                "Confirmed by the robot".to_owned(),
-            )
-        } else {
-            let robot = title(&sync.robot_auto(link));
-            if sync.locked(link) {
-                (
-                    Tone::Bad,
-                    "triangle-alert",
-                    format!("Not confirmed: the robot has {robot}"),
-                )
-            } else {
-                (
-                    Tone::Wait,
-                    "clock-alert",
-                    format!("Not confirmed yet: the robot has {robot}"),
-                )
-            }
-        }
-    };
-    Choice {
+fn refused(result: AckResult) -> &'static str {
+    match result {
+        AckResult::NotAllowed => "Refused: the robot does not allow it now",
+        AckResult::BadArguments => "Refused: the robot does not have this auto",
+        AckResult::UnknownCommand => "Refused: the robot cannot select autos",
+        AckResult::WrongBootId => "Refused: the robot had restarted. Tap Retry",
+        AckResult::Applied | AckResult::Other(_) => "Refused by the robot",
+    }
+}
+
+pub fn current_choice(status: &Status, title: impl Fn(&str) -> String) -> Choice {
+    const SELECTED: &str = "Selected auto";
+    const ON_ROBOT: &str = "Auto on the robot";
+    let bad = |label, name: &str, status: String| Choice {
         label,
-        name,
-        tone,
-        icon,
+        name: name.to_owned(),
+        tone: Tone::Bad,
+        icon: "triangle-alert",
         status,
+    };
+    let wait = |label, name: &str, status: &str| Choice {
+        label,
+        name: name.to_owned(),
+        tone: Tone::Wait,
+        icon: "clock-alert",
+        status: status.to_owned(),
+    };
+    match status {
+        Status::NoLink(robot) => Choice {
+            label: if robot.is_some() { ON_ROBOT } else { SELECTED },
+            name: robot.clone().unwrap_or_default(),
+            tone: Tone::Wait,
+            icon: "unplug",
+            status: if robot.is_some() {
+                "No robot connection: last reported, not confirmed".to_owned()
+            } else {
+                "No robot connection".to_owned()
+            },
+        },
+        Status::Unavailable => wait(SELECTED, "", "The robot is not reporting its autos"),
+        Status::Nothing => Choice {
+            label: SELECTED,
+            name: String::new(),
+            tone: Tone::Idle,
+            icon: "route",
+            status: "Tap an auto below, then tap Select".to_owned(),
+        },
+        Status::Robot(r) => Choice {
+            label: ON_ROBOT,
+            name: r.clone(),
+            tone: Tone::Idle,
+            icon: "bot",
+            status: "Set on the robot, not chosen here".to_owned(),
+        },
+        Status::Confirmed(c) => Choice {
+            label: SELECTED,
+            name: c.clone(),
+            tone: Tone::Good,
+            icon: "circle-check",
+            status: "Confirmed by the robot".to_owned(),
+        },
+        Status::Sending(c) => wait(SELECTED, c, "Sent: waiting for the robot to confirm"),
+        Status::Applied(c) => wait(SELECTED, c, "Accepted: waiting for the robot to report it"),
+        Status::Mismatch { choice, robot } => bad(
+            SELECTED,
+            choice,
+            format!("Not confirmed: the robot has {}", title(robot)),
+        ),
+        Status::Refused { choice, result } => bad(SELECTED, choice, refused(*result).to_owned()),
+        Status::NoAnswer(c) => bad(
+            SELECTED,
+            c,
+            "Not confirmed: no answer from the robot. Tap Retry".to_owned(),
+        ),
+        Status::RestartedBeforeAnswer(c) => bad(
+            SELECTED,
+            c,
+            "Not confirmed: the robot restarted. Tap Retry".to_owned(),
+        ),
+        Status::NotSent(c) => bad(SELECTED, c, "Not sent: no robot connection".to_owned()),
+        Status::Restarted { was, now } => Choice {
+            label: ON_ROBOT,
+            name: now.clone(),
+            tone: Tone::Bad,
+            icon: "rotate-ccw",
+            status: format!("The robot restarted and dropped {}", title(was)),
+        },
     }
 }
 
@@ -138,107 +137,64 @@ pub fn title_of(name: &str, display: impl Fn(&str) -> String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use dash_core::request_state::{FakeLink, RequestTopics, Value};
-    use dash_core::selection_sync::{
-        AutoSelectionSync, LOCK_TOPIC, NONE, PP_SELECTED_AUTO_VALID, PP_VALID_AUTOS,
-    };
+    use dash_core::dash::auto_select::{NONE, Status};
+    use dash_core::dash::wire::AckResult;
 
     use super::{Choice, Tone, current_choice, title_of};
 
-    const REQ: &str = "/Shared/Auto/Request";
-    const STATE: &str = "/Shared/Auto/State";
-
-    fn choice(stored: &str, link: &FakeLink) -> Choice {
-        let topics = RequestTopics {
-            request: REQ.into(),
-            state: STATE.into(),
-        };
-        let mut sync = AutoSelectionSync::new(topics, stored);
-        sync.set_library(link, vec!["Left".into(), "Right".into()], 0);
-        current_choice(&sync, link, |n| title_of(n, str::to_owned))
-    }
-
-    fn up(state: Option<&str>) -> FakeLink {
-        let mut link = FakeLink {
-            up: true,
-            ..Default::default()
-        };
-        if let Some(s) = state {
-            link.set(STATE, Value::String(s.into()));
-        }
-        link
+    fn choice(status: Status) -> Choice {
+        current_choice(&status, |n| title_of(n, str::to_owned))
     }
 
     #[test]
-    fn confirmed_only_when_the_robot_reports_the_choice() {
-        let c = choice("Left", &up(Some("Left")));
-        assert_eq!((c.name.as_str(), c.tone), ("Left", Tone::Good));
-
-        let c = choice("Left", &up(Some("Right")));
-        assert_eq!(c.tone, Tone::Wait);
-        assert_eq!(c.status, "Not confirmed yet: the robot has Right");
-
-        let c = choice("Left", &up(Some(NONE)));
-        assert_eq!(c.status, "Not confirmed yet: the robot has No Auto");
-
-        assert_eq!(choice("Left", &up(None)).tone, Tone::Wait);
-        assert_eq!(choice(NONE, &up(Some(NONE))).tone, Tone::Good);
+    fn only_a_confirmation_looks_good() {
+        let s = |n: &str| n.to_owned();
+        let good: Vec<Tone> = [
+            Status::Confirmed(s("Left")),
+            Status::Sending(s("Left")),
+            Status::Applied(s("Left")),
+            Status::Robot(s("Left")),
+            Status::NoLink(Some(s("Left"))),
+            Status::NoAnswer(s("Left")),
+        ]
+        .into_iter()
+        .map(|st| choice(st).tone)
+        .collect();
+        assert_eq!(good, [Tone::Good, Tone::Wait, Tone::Wait, Tone::Idle, Tone::Wait, Tone::Bad]);
     }
 
     #[test]
-    fn a_mismatch_is_an_error_once_locked() {
-        let mut link = up(Some("Right"));
-        link.set(LOCK_TOPIC, Value::Bool(true));
-        let c = choice("Left", &link);
-        assert_eq!(c.tone, Tone::Bad);
-        assert_eq!(c.status, "Not confirmed: the robot has Right");
+    fn failures_say_why_and_offer_a_retry() {
+        let c = choice(Status::NoAnswer("Left".into()));
+        assert_eq!((c.name.as_str(), c.tone), ("Left", Tone::Bad));
+        assert!(c.status.contains("Retry"));
+        let c = choice(Status::Refused {
+            choice: "Left".into(),
+            result: AckResult::BadArguments,
+        });
+        assert_eq!(c.status, "Refused: the robot does not have this auto");
+        let c = choice(Status::Mismatch {
+            choice: "Left".into(),
+            robot: NONE.into(),
+        });
+        assert_eq!(c.status, "Not confirmed: the robot has No Auto");
+        assert!(choice(Status::RestartedBeforeAnswer("Left".into())).status.contains("restarted"));
     }
 
     #[test]
     fn disconnected_never_looks_confirmed() {
-        let mut link = up(Some("Left"));
-        link.up = false;
-        let c = choice("Left", &link);
-        assert_eq!((c.name.as_str(), c.tone), ("Left", Tone::Wait));
-        assert_eq!(c.icon, "unplug");
-        assert_eq!(choice("", &link).status, "No robot connection");
+        let c = choice(Status::NoLink(Some("Left".into())));
+        assert_eq!((c.label, c.name.as_str(), c.icon), ("Auto on the robot", "Left", "unplug"));
+        assert_eq!(choice(Status::NoLink(None)).status, "No robot connection");
     }
 
     #[test]
-    fn the_robot_refusing_the_auto_wins_over_waiting() {
-        let mut link = up(Some("Right"));
-        link.set(PP_VALID_AUTOS, Value::StringArray(vec!["Right".into()]));
-        assert_eq!(choice("Left", &link).tone, Tone::Bad);
-
-        let mut link = up(Some("Left"));
-        link.set(PP_SELECTED_AUTO_VALID, Value::Bool(false));
-        assert_eq!(choice("Left", &link).tone, Tone::Bad);
-    }
-
-    #[test]
-    fn a_choice_this_robot_lacks_is_shown_as_unavailable() {
-        let mut link = up(Some("Right"));
-        assert_eq!(
-            choice("New", &link).status,
-            "Held back until the robot lists this auto"
-        );
-        link.set(PP_VALID_AUTOS, Value::StringArray(vec!["Right".into()]));
-        let c = choice("New", &link);
-        assert_eq!((c.name.as_str(), c.tone), ("New", Tone::Bad));
-        assert_eq!(c.status, "Not available on this robot");
-        link.up = false;
-        assert_eq!(
-            choice("New", &link).status,
-            "No robot connection: sent once a robot has this auto"
-        );
-    }
-
-    #[test]
-    fn nothing_chosen_mirrors_the_robot() {
-        let c = choice("", &up(Some("right")));
-        assert_eq!((c.label, c.name.as_str()), ("Auto on the robot", "Right"));
-        assert_eq!(c.tone, Tone::Idle);
-        let c = choice("", &up(Some(NONE)));
-        assert_eq!((c.label, c.name.as_str()), ("Selected auto", ""));
+    fn a_restart_that_lost_the_auto_is_an_error() {
+        let c = choice(Status::Restarted {
+            was: "Left".into(),
+            now: NONE.into(),
+        });
+        assert_eq!((c.name.as_str(), c.tone), (NONE, Tone::Bad));
+        assert_eq!(c.status, "The robot restarted and dropped Left");
     }
 }

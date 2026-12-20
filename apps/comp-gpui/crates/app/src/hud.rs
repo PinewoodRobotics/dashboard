@@ -1,10 +1,9 @@
 use std::rc::Rc;
 
 use dash_core::autos::AutosModel;
-use dash_core::match_model::{Aim, Banner, LaneToast, TOAST_DURATION_S};
+use dash_core::dash::auto_select::{AutoSelect, same_auto};
+use dash_core::dash::{DashModel, DriveState, Link};
 use dash_core::playback::{StartPoseCheck, StartPoseLevel};
-use dash_core::request_state::ControlLink;
-use dash_core::selection_sync::{AutoSelectionSync, same_auto};
 use gpui_kit::*;
 
 mod clock;
@@ -12,19 +11,17 @@ mod notice;
 pub mod scene;
 
 use crate::autos::AutoService;
-use crate::icons::{SF_ASCENT, SF_DESCENT, SF_SPACE, lucide, sf, sf_symbol};
+use crate::icons::{SF_ASCENT, SF_DESCENT, SF_SPACE, lucide, sf_symbol};
 use crate::input;
 use crate::hud::notice::{Warning, calm_chip, chip};
 use crate::hud::scene::Scene;
-use crate::mock::{AutoAlign, MockData};
+use crate::mock::MockData;
 use crate::theme::{
-    ACCENT, BLACK, BLUE, ERROR, HUD_DESIGN, INTER, ORANGE, WHITE, ZINC_300, ZINC_400,
-    ZINC_500, alpha, hex, tabular, u, weight,
+    ACCENT, BLACK, ERROR, HUD_DESIGN, INTER, ORANGE, WHITE, ZINC_300, ZINC_400, alpha, hex,
+    tabular, u, weight,
 };
 use crate::windows::ScreenKind;
 
-const TOAST_LIFT: f32 = 50.0;
-const TOAST_ANIM_S: f64 = 0.4;
 const MARGIN: f32 = 28.0;
 const START_AMBER: Rgba = hex(0xfbbf24);
 
@@ -149,27 +146,16 @@ impl HudScreen {
     }
 }
 
-fn aim_icon(aim: Aim) -> (u32, Rgba) {
-    match aim {
-        Aim::ShooterDisabled => (sf::AIM_DISABLED, ZINC_500),
-        Aim::GpsAuto => (sf::AIM_GPS, BLUE),
-        Aim::ManualAiming => (sf::AIM_MANUAL, ORANGE),
-    }
-}
-
 impl Render for HudScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::screen::fit(window, HUD_DESIGN);
         let data = self.data.read(cx);
-        let feed = &data.match_feed;
-        let m = &feed.model;
-        let now_us = feed.now_us();
-        if !feed.clock.is_frozen() {
+        if !data.clock.is_frozen() {
             window.request_animation_frame();
         }
         let state = data.drive.state;
-        let banner = m.banner();
-        let scene = self.scene.render(state, banner == Banner::None, window, cx);
+        let link = data.dash.link();
+        let scene = self.scene.render(state, link == Link::Live, window, cx);
 
         let label = self
             .autos
@@ -177,10 +163,10 @@ impl Render for HudScreen {
             .filter(|_| !data.demo)
             .and_then(|autos| {
                 let autos = autos.read(cx);
-                autos.read_link(cx, |sync, link| AutoLabel::of(&autos.model, sync, link))
+                autos.read(cx, |sel, m, _| AutoLabel::of(&autos.model, sel, m))
             });
-        let waiting = (state.is_none() && banner != Banner::None)
-            .then(|| calm_chip("unplug", notice::waiting(banner)));
+        let waiting = (state.is_none() && link != Link::Live)
+            .then(|| calm_chip("unplug", notice::waiting(link)));
         let trouble = self.scene.trouble(cx).map(|text| calm_chip("box", text));
         let bottom = div()
             .absolute()
@@ -195,8 +181,7 @@ impl Render for HudScreen {
             .children(waiting)
             .children(trouble);
 
-        let toast =
-            toast_motion(&m.toast, now_us).map(|motion| lane_toast(m.toast.visible_on, motion));
+        let notices = data.dash.notices().into_iter().map(|n| chip("triangle-alert", n.text(), START_AMBER));
         let corner = div()
             .absolute()
             .right(u(MARGIN))
@@ -210,8 +195,12 @@ impl Render for HudScreen {
                     .font_weight(weight(700))
                     .border_color(START_AMBER)
             }))
-            .children(align_chip(&data.align))
-            .children(toast);
+            .children((state == Some(DriveState::Test)).then(|| {
+                chip("gamepad-2", "TEST ENABLED", ORANGE)
+                    .font_weight(weight(700))
+                    .border_color(ORANGE)
+            }))
+            .children(notices);
 
         let root = div()
             .relative()
@@ -220,10 +209,10 @@ impl Render for HudScreen {
             .overflow_hidden()
             .font_family(INTER)
             .text_color(WHITE)
-            .child(clock::render(m, now_us))
+            .child(clock::render(data.dash.clock_view(), link == Link::Live))
             .child(corner)
             .child(bottom)
-            .children(Warning::of(state, banner).map(Warning::render));
+            .children(Warning::of(state, link).map(Warning::render));
 
         let data = self.data.clone();
         let root = root
@@ -238,19 +227,6 @@ impl Render for HudScreen {
             .child(scene)
             .child(input::install_root(root, observer))
     }
-}
-
-/// CameraOverlay.tsx's status line. Its camera picture has never been ported.
-fn align_chip(align: &AutoAlign) -> Option<Div> {
-    if !align.active {
-        return None;
-    }
-    Some(if align.ready {
-        chip("crosshair", "Ready to auto align", ACCENT)
-    } else {
-        let text = format!("{:.1} m from the target", align.distance_m);
-        chip("crosshair", text, WHITE).font_features(tabular())
-    })
 }
 
 /// Godot's HUD AutoLabel and StartChip: the pre-match auto (or "Preview" with the playback time while the HUD mirrors
@@ -292,15 +268,15 @@ impl ShownAuto {
 }
 
 impl AutoLabel {
-    fn of(m: &AutosModel, sync: &AutoSelectionSync, link: &dyn ControlLink) -> Option<AutoLabel> {
+    fn of(m: &AutosModel, sel: &AutoSelect, dash: &DashModel) -> Option<AutoLabel> {
         let hud = m.hud();
         let shown = ShownAuto::of(m);
-        let is_missing = m.inputs.pre_match && sync.missing_on_robot(link);
-        let missing = is_missing.then(|| {
-            if shown.is_some() && same_auto(&hud.auto, &sync.selected) {
+        let missing = sel.missing_on_robot(dash).filter(|_| m.inputs.pre_match && dash.connected());
+        let missing = missing.map(|choice| {
+            if shown.is_some() && same_auto(&hud.auto, &choice) {
                 "Not on the robot".to_owned()
             } else {
-                format!("{} is not on the robot", m.library.display_name(&sync.selected))
+                format!("{} is not on the robot", m.library.display_name(&choice))
             }
         });
         (shown.is_some() || missing.is_some()).then(|| AutoLabel {
@@ -405,131 +381,84 @@ fn start_color(level: StartPoseLevel) -> Rgba {
     }
 }
 
-/// Sonner's enter and exit around the model's toast lifetime, as (opacity,
-/// lift): it slides in from when the visible span began, and a replacement
-/// while it is up only changes its content and restarts the lifetime.
-fn toast_motion(t: &LaneToast, now_us: i64) -> Option<(f32, f32)> {
-    if t.fire_count == 0 {
-        return None;
-    }
-    let since_fire = (now_us - t.fired_us) as f64 / 1e6;
-    let p = if since_fire < TOAST_DURATION_S {
-        let entered = (now_us - t.entered_us) as f64 / 1e6;
-        crate::theme::ease_css((entered / TOAST_ANIM_S).min(1.0) as f32)
-    } else if since_fire < TOAST_DURATION_S + TOAST_ANIM_S {
-        let out = (since_fire - TOAST_DURATION_S) / TOAST_ANIM_S;
-        1.0 - crate::theme::ease_css(out as f32)
-    } else {
-        return None;
-    };
-    Some((p, 1.0 - p))
-}
-
-fn lane_toast(on: bool, (shown, lift): (f32, f32)) -> impl IntoElement {
-    let (icon, text, color) = if on {
-        ("circle-check", "Lane Alignment ON", ACCENT)
-    } else {
-        ("x", "Lane Alignment OFF", ERROR)
-    };
-    chip(icon, text, color)
-        .relative()
-        .top(u(-lift * TOAST_LIFT))
-        .opacity(shown)
-}
-
 #[cfg(test)]
 mod tests {
     use dash_core::autos::AutosModel;
-    use dash_core::match_model::{Header, LaneToast};
-    use dash_core::request_state::{FakeLink, RequestTopics, Value};
-    use dash_core::selection_sync::{AutoSelectionSync, NONE, PP_VALID_AUTOS};
+    use dash_core::dash::auto_select::AutoSelect;
+    use dash_core::dash::command::{CmdSink, Commander};
+    use dash_core::dash::wire::{self, DashMotion, DashState, Drive, Hello};
+    use dash_core::dash::{DashModel, DriveState, Sample};
 
-    use super::clock::header_colors;
-    use super::{AutoLabel, toast_motion};
+    use super::AutoLabel;
+
+    struct Sink;
+
+    impl CmdSink for Sink {
+        fn send_cmd(&mut self, _: Vec<String>) -> bool {
+            true
+        }
+    }
+
+    fn robot(options: &[&str]) -> DashModel {
+        let mut m = DashModel::new();
+        m.step(1_000_000);
+        m.set_connected(true);
+        let at = 1_000_000;
+        m.apply(
+            Sample::Hello(Hello {
+                core_major: wire::CORE_MAJOR,
+                core_minor: 0,
+                season: 2027,
+                game_rev: 0,
+                boot_id: 7,
+                caps: 0,
+            }),
+            at,
+        );
+        m.apply(
+            Sample::State(DashState {
+                drive: Drive::Known(DriveState::Parked),
+                is_red: Some(false),
+            }),
+            at,
+        );
+        m.apply(Sample::Motion(DashMotion::default()), at);
+        m.apply(Sample::AutoOptions(options.iter().map(|s| s.to_string()).collect()), at);
+        m.apply(Sample::AutoSelected(String::new()), at);
+        m
+    }
 
     #[test]
-    fn the_label_says_when_the_robot_lacks_the_saved_auto() {
+    fn the_label_says_when_the_robot_lacks_the_auto_asked_for() {
         let mut model = AutosModel::with_event_dir(None);
         model.inputs.pre_match = true;
-        let mut link = FakeLink {
-            up: true,
-            ..Default::default()
-        };
-        let robot_has = |names: &[&str]| {
-            Value::StringArray(names.iter().map(|name| name.to_string()).collect())
-        };
-        link.set(PP_VALID_AUTOS, robot_has(&["Stay And Shoot"]));
-        let topics = RequestTopics {
-            request: "/Request".into(),
-            state: "/State".into(),
-        };
-        let saved = |name: &str| AutoSelectionSync::new(topics.clone(), name);
-        let sync = saved("Climber Right Right");
-        let mut says = |robot_auto: &str, sync: &AutoSelectionSync, link: &FakeLink| {
-            model.inputs.confirmed_auto = robot_auto.into();
+        let mut dash = robot(&["Stay And Shoot"]);
+        let mut sel = AutoSelect::new(Commander::new(1));
+        sel.set_library(model.library.names().into_iter().map(String::from).collect());
+        let mut says = |shown: &str, sel: &AutoSelect, dash: &DashModel| {
+            model.inputs.confirmed_auto = shown.into();
             model.refresh();
-            let label = AutoLabel::of(&model, sync, link)?;
+            let label = AutoLabel::of(&model, sel, dash)?;
             Some((label.shown.map(|shown| shown.title), label.missing))
         };
+        assert_eq!(says("", &sel, &dash), None, "nothing asked for yet");
 
+        assert!(sel.select(&mut Sink, &dash, "Climber Right Right", 1_000_000));
         let title = || Some("Climber Right to Right".to_owned());
         let other = || Some("Stay And Shoot".to_owned());
         let short = || Some("Not on the robot".to_owned());
         let named = || Some("Climber Right to Right is not on the robot".to_owned());
-        assert_eq!(says("Climber Right Right", &sync, &link), Some((title(), short())));
-        assert_eq!(says("Stay And Shoot", &sync, &link), Some((other(), named())));
-        assert_eq!(says("", &sync, &link), Some((None, named())));
-        assert_eq!(says("", &saved(NONE), &link), None);
-        assert_eq!(says("", &saved(""), &link), None);
+        assert_eq!(says("Climber Right Right", &sel, &dash), Some((title(), short())));
+        assert_eq!(says("Stay And Shoot", &sel, &dash), Some((other(), named())));
+        assert_eq!(says("", &sel, &dash), Some((None, named())));
 
-        link.set(PP_VALID_AUTOS, robot_has(&["Climber Right Right"]));
-        assert_eq!(says("Climber Right Right", &sync, &link), Some((title(), None)));
-        link.set(PP_VALID_AUTOS, robot_has(&[]));
-        link.up = false;
-        assert_eq!(says("", &sync, &link), None, "no robot to say so");
-    }
-
-    #[test]
-    fn header_colors_and_visibility() {
-        let want = [
-            (0, None),
-            (1, Some(0x70cd35)),
-            (2, Some(0xffd900)),
-            (3, Some(0xa600ff)),
-            (7, None),
-        ];
-        for (v, rgb) in want {
-            let got = header_colors(Header::from_value(&Value::Int(v))).map(|(fill, _)| fill);
-            assert_eq!(got, rgb.map(crate::theme::hex), "header_color {v}");
-        }
-    }
-
-    #[test]
-    fn toast_enters_once_and_exits_after_its_lifetime() {
-        const S: i64 = 1_000_000;
-        let mut t = LaneToast::default();
-        assert_eq!(toast_motion(&t, 0), None);
-        t.observe(false, 0);
-        t.observe(true, 10 * S);
-        assert_eq!(toast_motion(&t, 10 * S), Some((0.0, 1.0)), "starts hidden");
-        assert_eq!(
-            toast_motion(&t, 10 * S + 600_000),
-            Some((1.0, 0.0)),
-            "entered by 0.4 s"
+        dash.apply(
+            Sample::AutoOptions(vec!["Climber Right Right".into()]),
+            1_000_000,
         );
-        t.observe(false, 11 * S);
-        assert_eq!(
-            toast_motion(&t, 11 * S),
-            Some((1.0, 0.0)),
-            "a replacement while up does not re-enter"
-        );
-        assert_eq!(toast_motion(&t, 12 * S + 790_000), Some((1.0, 0.0)));
-        let (shown, _) = toast_motion(&t, 13 * S).unwrap();
-        assert!(shown > 0.0 && shown < 1.0, "exiting after 1.8 s: {shown}");
-        assert_eq!(
-            toast_motion(&t, 13 * S + 200_001),
-            None,
-            "gone after the exit"
-        );
+        assert_eq!(says("Climber Right Right", &sel, &dash), Some((title(), None)));
+        dash.apply(Sample::AutoOptions(Vec::new()), 1_000_000);
+        dash.set_connected(false);
+        assert_eq!(says("", &sel, &dash), None, "no robot to say so");
     }
 }

@@ -1,5 +1,5 @@
 use dash_core::settings::connection::{
-    Drafts, Field, Preview, TIMEOUT_UI_MAX_S, TIMEOUT_UI_MIN_S, evaluate_form,
+    Drafts, Field, TIMEOUT_UI_MAX_S, TIMEOUT_UI_MIN_S, evaluate_form,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -35,15 +35,6 @@ fn break_all(s: &str) -> String {
         out.push(c);
     }
     out
-}
-
-fn preview_rows(p: Preview) -> Vec<(&'static str, String)> {
-    vec![
-        ("Host", p.host),
-        ("Request topic", p.request),
-        ("State topic", p.state),
-        ("Robot constants", p.robot_constants),
-    ]
 }
 
 /// NetworkTablesPreview.tsx.
@@ -232,7 +223,7 @@ pub fn render(
     let save_error = state.read(cx).save_error.clone();
     let form = evaluate_form(&d, &saved);
     let snapshot: MockData = data.read(cx).clone();
-    let connected = snapshot.nt_connected;
+    let connected = snapshot.nt_connected();
 
     let set = |f: fn(&mut Drafts, String)| {
         let state = state.clone();
@@ -325,26 +316,6 @@ pub fn render(
                 )
                 .on_change(set(|d, v| d.port = v))
                 .into_any_element(),
-                field(
-                    "settings-table",
-                    "Shared Table",
-                    &d.shared_table,
-                    "Shared/PathPlanner",
-                    false,
-                    form.is_invalid(Field::SharedTable),
-                )
-                .on_change(set(|d, v| d.shared_table = v))
-                .into_any_element(),
-                field(
-                    "settings-entry",
-                    "Request Topic Base",
-                    &d.selected_path_topic,
-                    "SelectedPath",
-                    false,
-                    form.is_invalid(Field::SelectedPathTopic),
-                )
-                .on_change(set(|d, v| d.selected_path_topic = v))
-                .into_any_element(),
             ],
         ),
         (
@@ -364,10 +335,6 @@ pub fn render(
                     })
                     .into_any_element(),
             ],
-        ),
-        (
-            "Preview",
-            vec![info_box("NT Preview", preview_rows(form.preview.clone())).into_any_element()],
         ),
         (
             "Diagnostics",

@@ -1,104 +1,23 @@
-//! The values the screens show, as a plain struct: filled by `nt_source` from
-//! a robot, by `demo`, or frozen for a fixture. Screens only read these
-//! fields and write the user-facing settings back.
+//! The values the screens show: the `/dash` model, filled by `nt_source` from a robot, by `demo`,
+//! or frozen for a fixture, plus the settings. Screens only read these fields and write the
+//! user-facing settings back.
 
-use std::time::Instant;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
-use dash_core::autos::Pose;
-use dash_core::drive_state::{Drive, DriveAdapter};
-use dash_core::match_model::{
-    Aim, CONTROL_KEY, Clock, Header, Hub, LANE_KEY, MatchEvent, Phase,
+use dash_core::dash::command::CmdSink;
+use dash_core::dash::wire::{
+    self, Ack, AckResult, CAP_FSD, Cmd, DashClock, DashMotion, DashState, Drive, Hello, Period,
 };
+use dash_core::dash::{Clock, DashModel, DriveState, RobotView, Sample};
 use dash_core::nt;
-use dash_core::request_state::{RequestTopics, Value};
 pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 
 use crate::demo::Moment;
-use crate::match_feed::MatchFeed;
 use crate::nt_source::NtLink;
 
-/// `/matchhud/state/*` as the robot publishes it (MatchStatusCalculator.java),
-/// less the pose ([`RobotPose`]) and auto-align ([`AutoAlign`]) keys.
-#[derive(Clone, Debug)]
-pub struct MatchState {
-    pub seq: i64,
-    pub robot_time_us: i64,
-    /// The robot's own `connected` key (FMS/DS link), not the NT connection.
-    pub robot_connected: bool,
-    pub enabled: bool,
-    pub autonomous: bool,
-    pub game_specific_message: String,
-    pub is_shooting: bool,
-    pub phase: Phase,
-    pub hub: Hub,
-    pub header: Header,
-    pub aim: Aim,
-    pub is_red_alliance: Option<bool>,
-    pub total_time_remaining_s: f64,
-    pub period_time_remaining_s: f64,
-    pub shift_time_remaining_s: f64,
-    pub shift_time_with_buffer_s: f64,
-    pub buffer_remaining_s: f64,
-    pub show_shift_indicator: bool,
-    pub show_buffer: bool,
-    /// The robot publishes the table at all (false: the No Robot Data fixture).
-    pub published: bool,
-    pub control_word: Option<i64>,
-}
-
-impl MatchState {
-    /// The `/matchhud/state` values the HUD model reads, keyed as published.
-    pub fn topics(&self) -> Vec<(&'static str, Value)> {
-        if !self.published {
-            return Vec::new();
-        }
-        let mut out = vec![
-            ("seq", Value::Int(self.seq)),
-            ("robot_time_us", Value::Int(self.robot_time_us)),
-            ("connected", Value::Bool(self.robot_connected)),
-            ("enabled", Value::Bool(self.enabled)),
-            ("autonomous", Value::Bool(self.autonomous)),
-            (
-                "game_specific_message",
-                Value::String(self.game_specific_message.clone()),
-            ),
-            ("match_phase", self.phase.to_value()),
-            ("hub_status", self.hub.to_value()),
-            ("header_color", self.header.to_value()),
-            ("aim_mode", self.aim.to_value()),
-            (
-                "total_time_remaining_s",
-                Value::Double(self.total_time_remaining_s),
-            ),
-            (
-                "period_time_remaining_s",
-                Value::Double(self.period_time_remaining_s),
-            ),
-            (
-                "shift_time_remaining_s",
-                Value::Double(self.shift_time_remaining_s),
-            ),
-            (
-                "shift_time_with_buffer_s",
-                Value::Double(self.shift_time_with_buffer_s),
-            ),
-            ("buffer_remaining_s", Value::Double(self.buffer_remaining_s)),
-            ("is_shooting", Value::Bool(self.is_shooting)),
-            (
-                "show_shift_indicator",
-                Value::Bool(self.show_shift_indicator),
-            ),
-            ("show_buffer", Value::Bool(self.show_buffer)),
-        ];
-        if let Some(red) = self.is_red_alliance {
-            out.push(("is_red_alliance", Value::Bool(red)));
-        }
-        if let Some(word) = self.control_word {
-            out.push((CONTROL_KEY, Value::Int(word)));
-        }
-        out
-    }
-}
+const ANSWER_AFTER: Duration = Duration::from_millis(250);
+const REMEMBERED_NONCES: usize = 16;
 
 /// What the NT client reports, as a ready connection to the default robot.
 fn seed_diagnostics() -> nt::Diagnostics {
@@ -124,186 +43,140 @@ pub fn lost_diagnostics(ready: &nt::Diagnostics) -> nt::Diagnostics {
     }
 }
 
-/// `/matchhud/state/robot_pose_*` and `robot_heading_rad` (HUD minimap).
-#[derive(Clone, Debug, PartialEq)]
-pub struct RobotPose {
-    pub x_m: f64,
-    pub y_m: f64,
-    pub heading_rad: f64,
-    pub valid: bool,
+pub fn base_autos() -> Vec<String> {
+    [
+        "Ball Shooter Left",
+        "Ball Shooter Right",
+        "Climber Right Left",
+        "Climber Right Middle",
+        "Climber Right Right",
+        "Move Forward And Shoot Center",
+        "Move Forward And Shoot Left",
+        "Move Forward And Shoot Right",
+        "Stay And Shoot",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
-impl RobotPose {
-    /// hud_base.json.
-    pub fn seed() -> Self {
+/// The robot behind the demo and the fixtures: its hello, its autos, and the robot PR's
+/// `DashCommandHandler` rules for `/dash/cmd`, including that NT drops a value equal to the last.
+#[derive(Clone, Debug)]
+pub struct MockRobot {
+    pub boot_id: i64,
+    pub caps: i64,
+    pub options: Vec<String>,
+    pub selected: String,
+    pub answers: bool,
+    inbox: Vec<(Vec<String>, Instant)>,
+    applied: VecDeque<i64>,
+    last_cmd: Option<Vec<String>>,
+}
+
+impl MockRobot {
+    fn new() -> Self {
         Self {
-            x_m: 4.2,
-            y_m: 2.6,
-            heading_rad: 0.6,
-            valid: true,
+            boot_id: 123_456_789,
+            caps: CAP_FSD,
+            options: base_autos(),
+            selected: "Ball Shooter Left".into(),
+            answers: true,
+            inbox: Vec::new(),
+            applied: VecDeque::new(),
+            last_cmd: None,
+        }
+    }
+
+    pub fn hello(&self) -> Hello {
+        Hello {
+            core_major: wire::CORE_MAJOR,
+            core_minor: wire::CORE_MINOR,
+            season: 2027,
+            game_rev: 0,
+            boot_id: self.boot_id,
+            caps: self.caps,
+        }
+    }
+
+    fn publish(&self, m: &mut DashModel, at_us: i64) {
+        m.apply(Sample::Hello(self.hello()), at_us);
+        m.apply(Sample::AutoOptions(self.options.clone()), at_us);
+        m.apply(Sample::AutoSelected(self.selected.clone()), at_us);
+    }
+
+    fn result(&mut self, cmd: &Cmd, drive: Option<DriveState>) -> AckResult {
+        if cmd.boot_id != self.boot_id {
+            AckResult::WrongBootId
+        } else if self.applied.contains(&cmd.nonce) {
+            AckResult::NotAllowed
+        } else if cmd.name != wire::AUTO_SELECT {
+            AckResult::UnknownCommand
+        } else if cmd.args.len() != 1 || !(cmd.args[0].is_empty() || self.options.contains(&cmd.args[0])) {
+            AckResult::BadArguments
+        } else if drive != Some(DriveState::Parked) {
+            AckResult::NotAllowed
+        } else {
+            self.selected = cmd.args[0].clone();
+            self.applied.push_back(cmd.nonce);
+            if self.applied.len() > REMEMBERED_NONCES {
+                self.applied.pop_front();
+            }
+            AckResult::Applied
+        }
+    }
+
+    fn run(&mut self, m: &mut DashModel, at_us: i64) {
+        if !self.answers {
+            return;
+        }
+        let (due, waiting) = std::mem::take(&mut self.inbox)
+            .into_iter()
+            .partition(|(_, at)| at.elapsed() >= ANSWER_AFTER);
+        self.inbox = waiting;
+        for (value, _) in due {
+            let Some(cmd) = Cmd::decode(&value) else {
+                continue;
+            };
+            let result = self.result(&cmd, m.drive_state());
+            m.apply(Sample::AutoSelected(self.selected.clone()), at_us);
+            m.apply(
+                Sample::Ack(Ack {
+                    nonce: cmd.nonce,
+                    result,
+                }),
+                at_us,
+            );
         }
     }
 }
 
-/// `/matchhud/state/auto_align_*`, `driver_override`, `camera_topic`
-/// (HUD CameraOverlay).
-#[derive(Clone, Debug, PartialEq)]
-pub struct AutoAlign {
-    pub active: bool,
-    pub distance_m: f64,
-    pub ready: bool,
-    pub driver_override: bool,
-    /// Optional: the FIR robot never publishes it.
-    pub camera_topic: Option<String>,
-}
-
-impl AutoAlign {
-    /// hud_base.json.
-    pub fn seed() -> Self {
-        Self {
-            active: false,
-            distance_m: 0.0,
-            ready: false,
-            driver_override: false,
-            camera_topic: None,
+impl CmdSink for MockRobot {
+    fn send_cmd(&mut self, value: Vec<String>) -> bool {
+        if self.last_cmd.as_ref() != Some(&value) {
+            self.inbox.push((value.clone(), Instant::now()));
         }
-    }
-}
-
-/// The three joint topics. `None` is a topic
-/// that has not arrived, which the UI shows as a manual fallback.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Joints {
-    /// /AdvantageKit/RealOutputs/IntakeSubsystem/WristPosition
-    pub wrist: Option<f64>,
-    /// /AdvantageKit/RealOutputs/Turret/PositionRot
-    pub turret_rot: Option<f64>,
-    /// /AdvantageKit/RealOutputs/Climber/CurrentHeightMeters
-    pub climber_height_m: Option<f64>,
-}
-
-impl Joints {
-    /// touch_base.json: turret and wrist live, climber on manual fallback.
-    pub fn seed() -> Self {
-        Self {
-            wrist: Some(0.0),
-            turret_rot: Some(0.0),
-            climber_height_m: None,
-        }
-    }
-}
-
-/// /AdvantageKit/RealOutputs/SwerveSubsystem/AdjustingVelocity, the raw
-/// signal behind the lane toast.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LaneSignal {
-    pub adjusting_velocity: Option<bool>,
-}
-
-impl LaneSignal {
-    /// hud_base.json.
-    pub fn seed() -> Self {
-        Self {
-            adjusting_velocity: Some(false),
-        }
-    }
-}
-
-/// /AdvantageKit/RealOutputs/PathPlanner/* as the robot reports it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PathPlannerTopics {
-    pub current_selected_auto: Option<String>,
-    pub selected_auto_valid: Option<bool>,
-    /// ValidNames/Autos.
-    pub valid_autos: Option<Vec<String>>,
-    /// Optional: only robot code with the README snippet publishes it.
-    pub deploy_hash: Option<String>,
-}
-
-impl PathPlannerTopics {
-    /// touch_m6_base.json.
-    pub fn seed() -> Self {
-        Self {
-            current_selected_auto: Some("Ball Shooter Left".into()),
-            selected_auto_valid: Some(true),
-            valid_autos: Some(
-                [
-                    "Ball Shooter Left",
-                    "Ball Shooter Right",
-                    "Climber Right Left",
-                    "Climber Right Middle",
-                    "Climber Right Right",
-                    "Move Forward And Shoot Center",
-                    "Move Forward And Shoot Left",
-                    "Move Forward And Shoot Right",
-                    "Stay And Shoot",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            ),
-            deploy_hash: None,
-        }
-    }
-}
-
-/// One Request/State pair: what the dashboard last published and what the
-/// robot echoes (see `dash_core::request_state`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct RequestEcho<T> {
-    pub topics: RequestTopics,
-    pub request: Option<T>,
-    pub state: Option<T>,
-}
-
-/// <shared>/PathPlanner/SelectedPath Request/State (Auto tab).
-#[derive(Clone, Debug, PartialEq)]
-pub struct AutoSelection {
-    pub link: RequestEcho<String>,
-    /// The dashboard's persisted choice: "" mirrors the robot, "NONE" is No Auto.
-    pub stored: String,
-}
-
-impl AutoSelection {
-    /// touch_m6_base.json.
-    pub fn seed() -> Self {
-        Self {
-            link: RequestEcho {
-                topics: RequestTopics::new("Shared", "PathPlanner/SelectedPath"),
-                request: None,
-                state: Some("Ball Shooter Left".into()),
-            },
-            stored: "Ball Shooter Left".into(),
-        }
+        self.last_cmd = Some(value);
+        true
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct MockData {
-    pub nt_connected: bool,
-    pub matchs: MatchState,
-    /// The HUD's match model, fed from `matchs`, `pose` and `lane`.
-    pub match_feed: MatchFeed,
-    /// Who drives the robot and where it is, for the 3D view and the warnings.
-    pub drive: Drive,
-    pub drive_adapter: DriveAdapter,
+    pub clock: Clock,
+    pub dash: DashModel,
+    /// Who drives the robot and where it is, from `dash` as of the last refresh.
+    pub drive: RobotView,
+    pub robot: MockRobot,
     pub connection: ConnectionSettings,
     pub visual: VisualSettings,
     /// The NT client's diagnostics (Settings tab); seeded in mock mode.
     pub nt: nt::Diagnostics,
-    pub autos: Vec<String>,
-    pub pose: RobotPose,
-    pub align: AutoAlign,
-    pub joints: Joints,
-    pub lane: LaneSignal,
-    pub pathplanner: PathPlannerTopics,
-    pub auto_selection: AutoSelection,
     pub demo_started: Instant,
     pub demo: bool,
     pub demo_at: Moment,
-    /// The live connection (`--nt-host` / `--nt-port`): the services talk to
-    /// the robot through it instead of the mock link, and the mock robot
-    /// does not answer requests.
+    /// The live connection (`--nt-host` / `--nt-port`): commands go to the robot through it
+    /// instead of to [`MockRobot`].
     pub nt_link: Option<NtLink>,
 }
 
@@ -312,19 +185,16 @@ pub enum Scenario {
     Demo,
     PreMatch,
     Autonomous,
-    Transition,
-    ShiftActive,
-    ShiftWarning,
-    ShiftInactive,
+    AutoGap,
+    Teleop,
+    Fsd,
     Endgame,
     PostMatch,
+    Test,
     NtDisconnected,
-    LaneToast,
     NoData,
+    NoContract,
     Stale,
-    AutoAlign,
-    AutoAlignReady,
-    AutoGap,
     Disabled,
     Estop,
 }
@@ -335,19 +205,16 @@ impl Scenario {
             "demo" => Self::Demo,
             "pre_match" => Self::PreMatch,
             "autonomous" => Self::Autonomous,
-            "transition" => Self::Transition,
-            "shift_active" => Self::ShiftActive,
-            "shift_warning" => Self::ShiftWarning,
-            "shift_inactive" => Self::ShiftInactive,
+            "auto_gap" => Self::AutoGap,
+            "teleop" => Self::Teleop,
+            "fsd" => Self::Fsd,
             "endgame" => Self::Endgame,
             "post_match" => Self::PostMatch,
+            "test" => Self::Test,
             "nt_disconnected" => Self::NtDisconnected,
-            "lane_toast" => Self::LaneToast,
             "no_data" => Self::NoData,
+            "no_contract" => Self::NoContract,
             "stale" => Self::Stale,
-            "auto_align" => Self::AutoAlign,
-            "auto_align_ready" => Self::AutoAlignReady,
-            "auto_gap" => Self::AutoGap,
             "disabled" => Self::Disabled,
             "estop" => Self::Estop,
             _ => return None,
@@ -355,69 +222,41 @@ impl Scenario {
     }
 }
 
-impl MatchState {
-    /// hud_base.json.
-    pub fn seed() -> Self {
-        Self {
-            seq: 4242,
-            robot_time_us: 100_000_000,
-            robot_connected: true,
-            enabled: true,
-            autonomous: false,
-            game_specific_message: "B".into(),
-            is_shooting: false,
-            phase: Phase::PreMatch,
-            hub: Hub::None,
-            header: Header::Hidden,
-            aim: Aim::ShooterDisabled,
-            is_red_alliance: Some(false),
-            total_time_remaining_s: 0.0,
-            period_time_remaining_s: 0.0,
-            shift_time_remaining_s: 0.0,
-            shift_time_with_buffer_s: 0.0,
-            buffer_remaining_s: 0.0,
-            show_shift_indicator: false,
-            show_buffer: false,
-            published: true,
-            control_word: None,
-        }
+/// hud_base.json's pose.
+pub const SEED_POSE: (f32, f32, f32) = (4.2, 2.6, 0.6);
+
+fn seed_motion() -> DashMotion {
+    let (x, y, heading) = SEED_POSE;
+    DashMotion {
+        x,
+        y,
+        heading,
+        localized: true,
+        ..Default::default()
+    }
+}
+
+fn teleop(left: u16) -> DashClock {
+    DashClock {
+        period: Period::Teleop,
+        running: true,
+        remaining_s: left,
     }
 }
 
 impl MockData {
     pub fn new(scenario: Scenario) -> Self {
-        let now = Instant::now();
+        let demo = scenario == Scenario::Demo;
         let mut data = Self {
-            nt_connected: true,
-            matchs: MatchState::seed(),
-            match_feed: MatchFeed::new(if scenario == Scenario::Demo {
-                Clock::new()
-            } else {
-                Clock::frozen(10_000_000)
-            }),
-            drive: Drive::default(),
-            drive_adapter: DriveAdapter::default(),
+            clock: if demo { Clock::new() } else { Clock::frozen(10_000_000) },
+            dash: DashModel::new(),
+            drive: RobotView::default(),
+            robot: MockRobot::new(),
             connection: ConnectionSettings::default(),
             visual: VisualSettings::default(),
             nt: seed_diagnostics(),
-            autos: [
-                "Center 3 Note",
-                "Amp Side 4 Piece",
-                "Source Sweep",
-                "Leave Only",
-                "Do Nothing",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-            pose: RobotPose::seed(),
-            align: AutoAlign::seed(),
-            joints: Joints::seed(),
-            lane: LaneSignal::seed(),
-            pathplanner: PathPlannerTopics::seed(),
-            auto_selection: AutoSelection::seed(),
-            demo_started: now,
-            demo: scenario == Scenario::Demo,
+            demo_started: Instant::now(),
+            demo,
             demo_at: Moment::after(0.0),
             nt_link: None,
         };
@@ -425,124 +264,102 @@ impl MockData {
         data
     }
 
+    pub fn now_us(&self) -> i64 {
+        self.clock.now_us()
+    }
+
+    pub fn put(&mut self, sample: Sample) {
+        let now = self.now_us();
+        self.dash.step(now);
+        self.dash.apply(sample, now);
+    }
+
+    pub fn put_drive(&mut self, state: DriveState) {
+        self.put(Sample::State(DashState {
+            drive: Drive::Known(state),
+            is_red: Some(false),
+        }));
+    }
+
+    pub fn connect_robot(&mut self, up: bool) {
+        let now = self.now_us();
+        self.dash.step(now);
+        self.dash.set_connected(up);
+        if up {
+            self.robot.publish(&mut self.dash, now);
+        }
+    }
+
     fn apply(&mut self, scenario: Scenario) {
-        let m = &mut self.matchs;
-        let shift_active = |m: &mut MatchState| {
-            m.phase = Phase::Shift1;
-            m.hub = Hub::Active;
-            m.header = Header::Green;
-            m.aim = Aim::GpsAuto;
-            m.total_time_remaining_s = 110.42;
-            m.period_time_remaining_s = 15.42;
-            m.shift_time_remaining_s = 15.42;
-            m.shift_time_with_buffer_s = 18.42;
-            m.show_shift_indicator = true;
+        if scenario == Scenario::Demo {
+            self.demo_tick();
+            return;
+        }
+        self.dash.step(self.now_us());
+        self.dash.set_connected(true);
+        if scenario == Scenario::NoData {
+            self.refresh_drive();
+            return;
+        }
+        if scenario != Scenario::NoContract {
+            let now = self.now_us();
+            self.robot.publish(&mut self.dash, now);
+        }
+        let (state, clock) = match scenario {
+            Scenario::PreMatch | Scenario::NoContract => (DriveState::Parked, DashClock::NONE),
+            Scenario::PostMatch => (
+                DriveState::Parked,
+                DashClock {
+                    running: false,
+                    ..teleop(0)
+                },
+            ),
+            Scenario::Autonomous => (
+                DriveState::Auto,
+                DashClock {
+                    period: Period::Auto,
+                    running: true,
+                    remaining_s: 8,
+                },
+            ),
+            Scenario::AutoGap => (
+                DriveState::Hold,
+                DashClock {
+                    running: false,
+                    ..teleop(140)
+                },
+            ),
+            Scenario::Endgame => (DriveState::Human, teleop(22)),
+            Scenario::Fsd => (DriveState::Fsd, teleop(96)),
+            Scenario::Test => (DriveState::Test, DashClock::NONE),
+            Scenario::Disabled => (DriveState::Fault, teleop(111)),
+            Scenario::Estop => (DriveState::Estop, teleop(111)),
+            _ => (DriveState::Human, teleop(111)),
         };
+        self.put_drive(state);
+        self.put(Sample::Clock(clock));
+        self.put(Sample::Motion(seed_motion()));
+        if matches!(scenario, Scenario::Teleop | Scenario::Fsd | Scenario::Autonomous) {
+            let (x, y, h) = SEED_POSE;
+            let path = (0..16)
+                .map(|k| {
+                    let d = k as f32 * 0.22;
+                    [x + d * h.cos(), y + d * h.sin() + 0.02 * d * d]
+                })
+                .collect();
+            self.put(Sample::Path(path));
+        }
         match scenario {
-            Scenario::Demo => {
-                self.demo_tick();
-                return;
-            }
-            Scenario::PreMatch | Scenario::PostMatch => {
-                m.phase = if scenario == Scenario::PreMatch {
-                    Phase::PreMatch
-                } else {
-                    Phase::PostMatch
-                };
-                m.enabled = false;
-            }
-            Scenario::Autonomous | Scenario::AutoGap => {
-                m.enabled = scenario == Scenario::Autonomous;
-                m.autonomous = true;
-                m.phase = Phase::Autonomous;
-                m.hub = Hub::Both;
-                m.header = Header::Purple;
-                m.aim = Aim::GpsAuto;
-                m.total_time_remaining_s = 147.53;
-                m.period_time_remaining_s = 7.53;
-                m.show_shift_indicator = true;
-            }
-            Scenario::Transition => {
-                m.phase = Phase::Transition;
-                m.hub = Hub::Both;
-                m.header = Header::Green;
-                m.aim = Aim::ManualAiming;
-                m.total_time_remaining_s = 134.81;
-                m.period_time_remaining_s = 4.81;
-                m.shift_time_remaining_s = 4.81;
-                m.shift_time_with_buffer_s = 4.81;
-                m.show_shift_indicator = true;
-            }
-            Scenario::ShiftActive | Scenario::Stale => shift_active(m),
-            Scenario::NoData => m.published = false,
-            Scenario::ShiftWarning => {
-                m.phase = Phase::Shift2;
-                m.hub = Hub::Warning;
-                m.header = Header::Yellow;
-                m.aim = Aim::GpsAuto;
-                m.total_time_remaining_s = 83.74;
-                m.period_time_remaining_s = 23.74;
-                m.shift_time_remaining_s = 23.74;
-                m.shift_time_with_buffer_s = 23.74;
-                m.buffer_remaining_s = 1.74;
-                m.show_shift_indicator = true;
-                m.show_buffer = true;
-            }
-            Scenario::ShiftInactive => {
-                m.phase = Phase::Shift2;
-                m.hub = Hub::Inactive;
-                m.total_time_remaining_s = 72.05;
-                m.period_time_remaining_s = 12.05;
-                m.shift_time_remaining_s = 12.05;
-                m.shift_time_with_buffer_s = 12.05;
-                m.show_shift_indicator = true;
-            }
-            Scenario::Endgame => {
-                m.phase = Phase::Endgame;
-                m.hub = Hub::Both;
-                m.header = Header::Green;
-                m.aim = Aim::ManualAiming;
-                m.total_time_remaining_s = 21.37;
-                m.period_time_remaining_s = 21.37;
-            }
-            Scenario::AutoAlign | Scenario::AutoAlignReady => {
-                shift_active(m);
-                let ready = scenario == Scenario::AutoAlignReady;
-                self.align.active = true;
-                self.align.ready = ready;
-                self.align.distance_m = if ready { 0.42 } else { 1.26 };
-            }
             Scenario::NtDisconnected => {
-                shift_active(m);
+                self.dash.set_connected(false);
                 self.nt = lost_diagnostics(&self.nt);
             }
-            Scenario::LaneToast => shift_active(m),
-            Scenario::Disabled | Scenario::Estop => {
-                shift_active(m);
-                m.enabled = false;
-                m.control_word = Some(if scenario == Scenario::Estop { 0x38 } else { 0x30 });
-            }
-        }
-        self.sync_match();
-        // The Godot fixtures' nt_link / nt_steps / match.advance_s, in order.
-        match scenario {
-            Scenario::NtDisconnected => {
-                self.nt_connected = false;
-                self.sync_match();
-            }
-            Scenario::LaneToast => {
-                self.lane.adjusting_velocity = Some(true);
-                self.sync_match();
-                self.match_feed.clock.advance_s(0.6);
-                self.match_feed.step();
-            }
-            Scenario::Stale => {
-                self.match_feed.clock.advance_s(1.5);
-                self.match_feed.step();
-                self.refresh_drive();
-            }
+            Scenario::Stale => self.clock.advance_s(1.5),
+            Scenario::NoContract => self.clock.advance_s(2.5),
             _ => {}
         }
+        self.dash.step(self.now_us());
+        self.refresh_drive();
     }
 
     /// The Settings tab's Reconnect: drops the socket and dials again now,
@@ -554,102 +371,139 @@ impl MockData {
         }
     }
 
-    /// Delivers the match topics to the HUD model as NT would, then steps it.
-    pub fn sync_match(&mut self) -> Vec<MatchEvent> {
-        let feed = &mut self.match_feed;
-        let mut events: Vec<MatchEvent> = feed.set_link(self.nt_connected).into_iter().collect();
-        let mut topics = self.matchs.topics();
-        if self.matchs.published {
-            topics.push(("robot_pose_valid", Value::Bool(self.pose.valid)));
-        }
-        if let Some(v) = self.lane.adjusting_velocity {
-            topics.push((LANE_KEY, Value::Bool(v)));
-        }
-        events.extend(feed.publish(topics));
-        events.extend(feed.step());
-        self.refresh_drive();
-        events
+    pub fn nt_connected(&self) -> bool {
+        self.dash.connected()
     }
 
+    /// Steps the model to now and takes who drives from it. Returns whether that changed.
     pub fn refresh_drive(&mut self) -> bool {
-        let p = &self.pose;
-        let pose = p.valid.then(|| Pose::new(p.x_m, p.y_m, p.heading_rad));
-        let feed = &self.match_feed;
-        let drive = if self.demo {
-            self.demo_at.drive()
-        } else {
-            self.drive_adapter.update(&feed.model, pose, feed.now_us())
-        };
+        self.dash.step(self.now_us());
+        let drive = self.dash.robot();
         std::mem::replace(&mut self.drive, drive) != drive
     }
 
-    /// Moves the demo on to now. Returns whether the match model raised an event or who drives
+    pub fn run_mock_robot(&mut self) {
+        if self.nt_link.is_none() && self.dash.connected() {
+            let now = self.now_us();
+            self.dash.step(now);
+            self.robot.run(&mut self.dash, now);
+        }
+    }
+
+    /// Moves the demo on to now, publishing what its robot would. Returns whether who drives
     /// changed; the HUD redraws every frame regardless.
     pub fn demo_tick(&mut self) -> bool {
         if !self.demo {
             return false;
         }
         let at = Moment::after(self.demo_started.elapsed().as_secs_f64());
-        let seq = self.matchs.seq + 1;
-        self.matchs = at.match_state();
-        self.matchs.seq = seq;
-        self.align = at.align();
-        self.lane = at.lane();
+        let before = self.demo_at;
         self.demo_at = at;
-        if let Some(pose) = at.drive().pose {
-            self.pose = RobotPose {
-                x_m: pose.x,
-                y_m: pose.y,
-                heading_rad: pose.heading,
-                valid: true,
-            };
+        if !self.dash.connected() {
+            self.connect_robot(true);
         }
+        if at.seconds() < before.seconds() {
+            self.robot.selected = "Ball Shooter Left".into();
+            let now = self.now_us();
+            self.robot.publish(&mut self.dash, now);
+        }
+        self.put(Sample::State(DashState {
+            drive: Drive::Known(at.drive_state()),
+            is_red: at.is_red(),
+        }));
+        self.put(Sample::Clock(at.clock()));
+        if at.data_flows()
+            && let Some(motion) = at.motion()
+        {
+            self.put(Sample::Motion(motion));
+        }
+        let ticked = (at.seconds() * 10.0).floor() != (before.seconds() * 10.0).floor();
+        let driven = matches!(
+            at.drive_state(),
+            DriveState::Human | DriveState::Auto | DriveState::Fsd
+        );
+        if ticked || driven != matches!(before.drive_state(), DriveState::Human | DriveState::Auto | DriveState::Fsd) {
+            let path = if driven { at.path().to_vec() } else { Vec::new() };
+            self.put(Sample::Path(path));
+        }
+        self.run_mock_robot();
         let state = self.drive.state;
-        !self.sync_match().is_empty() || self.drive.state != state
+        self.refresh_drive();
+        self.drive.state != state
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use dash_core::drive_state::DriveState;
+    use dash_core::dash::{Link, PathShown};
 
     use super::*;
 
     #[test]
     fn fixtures_say_who_drives() {
-        for (scenario, state) in [
-            (Scenario::PreMatch, Some(DriveState::Parked)),
-            (Scenario::Autonomous, Some(DriveState::Auto)),
-            (Scenario::AutoGap, Some(DriveState::Hold)),
-            (Scenario::ShiftActive, Some(DriveState::Human)),
-            (Scenario::Disabled, Some(DriveState::Fault)),
-            (Scenario::Estop, Some(DriveState::Estop)),
-            (Scenario::NtDisconnected, Some(DriveState::Human)),
-            (Scenario::Stale, Some(DriveState::Human)),
-            (Scenario::PostMatch, Some(DriveState::Parked)),
-            (Scenario::NoData, None),
+        for (scenario, state, link) in [
+            (Scenario::PreMatch, Some(DriveState::Parked), Link::Live),
+            (Scenario::Autonomous, Some(DriveState::Auto), Link::Live),
+            (Scenario::AutoGap, Some(DriveState::Hold), Link::Live),
+            (Scenario::Teleop, Some(DriveState::Human), Link::Live),
+            (Scenario::Fsd, Some(DriveState::Fsd), Link::Live),
+            (Scenario::Test, Some(DriveState::Test), Link::Live),
+            (Scenario::Disabled, Some(DriveState::Fault), Link::Live),
+            (Scenario::Estop, Some(DriveState::Estop), Link::Live),
+            (Scenario::NtDisconnected, Some(DriveState::Human), Link::NoLink),
+            (Scenario::Stale, Some(DriveState::Human), Link::Stale),
+            (Scenario::PostMatch, Some(DriveState::Parked), Link::Live),
+            (Scenario::NoData, None, Link::NoData),
+            (Scenario::NoContract, None, Link::NoData),
         ] {
             let data = MockData::new(scenario);
             assert_eq!(data.drive.state, state, "{scenario:?}");
-            let held = matches!(scenario, Scenario::NtDisconnected | Scenario::Stale);
-            assert_eq!(data.drive.pose_is_live, state.is_some() && !held, "{scenario:?}");
+            assert_eq!(data.dash.link(), link, "{scenario:?}");
+            assert_eq!(data.drive.pose_is_live, link == Link::Live, "{scenario:?}");
         }
+        assert!(matches!(MockData::new(Scenario::Teleop).dash.path_shown(), PathShown::Rolling(_)));
+        assert!(!MockData::new(Scenario::NoContract).dash.notices().is_empty());
     }
 
     #[test]
-    fn the_demo_tells_whenever_who_drives_changes() {
+    fn the_demo_tells_whenever_who_drives_changes_through_the_same_model() {
         let mut data = MockData::new(Scenario::Demo);
         let start = Instant::now();
         let mut changes = 0;
+        let mut stale = false;
+        let mut grey = false;
         for i in 0..(crate::demo::LAP_S / 0.02) as u32 {
-            data.demo_started = start - std::time::Duration::from_secs_f64(f64::from(i) * 0.02);
+            data.demo_started = start - Duration::from_secs_f64(f64::from(i) * 0.02);
+            data.clock = Clock::frozen(i64::from(i) * 20_000);
             let before = data.drive.state;
             let told = data.demo_tick();
             if data.drive.state != before {
                 changes += 1;
                 assert!(told, "{before:?} to {:?} unannounced", data.drive.state);
             }
+            stale |= data.dash.link() == Link::Stale;
+            grey |= data.drive.state == Some(DriveState::Human)
+                && matches!(data.dash.path_shown(), PathShown::Rolling(_));
         }
         assert!(changes >= 8, "{changes}");
+        assert!(stale, "the data drops out once a lap");
+        assert!(grey, "the planner's proposal shows while a person drives");
+    }
+
+    #[test]
+    fn the_mock_robot_answers_like_the_robot() {
+        let mut data = MockData::new(Scenario::PreMatch);
+        let boot = data.robot.boot_id.to_string();
+        let send = |d: &mut MockData, nonce: &str, arg: &str| {
+            d.robot.send_cmd(vec![boot.clone(), nonce.into(), "auto.select".into(), arg.into()])
+        };
+        send(&mut data, "5", "Stay And Shoot");
+        send(&mut data, "5", "Stay And Shoot");
+        send(&mut data, "6", "Nope");
+        std::thread::sleep(ANSWER_AFTER);
+        data.run_mock_robot();
+        let acks: Vec<(i64, AckResult)> = data.dash.acks().map(|a| (a.nonce, a.result)).collect();
+        assert_eq!(acks, [(5, AckResult::Applied), (6, AckResult::BadArguments)], "the repeat never arrived");
+        assert_eq!(data.dash.auto_selected(), Some("Stay And Shoot"));
     }
 }

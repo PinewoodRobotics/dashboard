@@ -6,7 +6,6 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
 
 use super::msgpack::{MsgValue, Reader, Writer};
-use crate::request_state::Value;
 
 pub const PROTOCOL_V40: &str = "networktables.first.wpi.edu";
 pub const PROTOCOL_V41: &str = "v4.1.networktables.first.wpi.edu";
@@ -94,27 +93,6 @@ impl NtValue {
         match self {
             NtValue::StringArray(v) => Some(v),
             _ => None,
-        }
-    }
-
-    pub fn to_control_value(&self) -> Option<Value> {
-        Some(match self {
-            NtValue::Bool(b) => Value::Bool(*b),
-            NtValue::Int(i) => Value::Int(*i),
-            NtValue::Double(d) => Value::Double(*d),
-            NtValue::String(s) => Value::String(s.clone()),
-            NtValue::StringArray(a) => Value::StringArray(a.clone()),
-            _ => return None,
-        })
-    }
-
-    pub fn from_control_value(v: &Value) -> Self {
-        match v {
-            Value::Bool(b) => NtValue::Bool(*b),
-            Value::Int(i) => NtValue::Int(*i),
-            Value::Double(d) => NtValue::Double(*d),
-            Value::String(s) => NtValue::String(s.clone()),
-            Value::StringArray(a) => NtValue::StringArray(a.clone()),
         }
     }
 }

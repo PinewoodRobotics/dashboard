@@ -5,7 +5,7 @@
 use std::sync::mpsc::{self, Sender};
 
 use dash_core::chime::{Chime, Handover};
-use dash_core::drive_state::DriveState;
+use dash_core::dash::DriveState;
 use gpui_kit::*;
 
 use crate::mock::MockData;
@@ -25,7 +25,7 @@ pub fn install(data: &Entity<MockData>, cx: &mut App) {
 }
 
 fn heard(data: &MockData) -> Option<DriveState> {
-    data.drive.state.filter(|_| data.match_feed.model.link_ok())
+    data.drive.state.filter(|_| data.dash.is_live())
 }
 
 fn start_player() -> Option<Sender<Chime>> {
@@ -143,7 +143,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use dash_core::chime::{Chime, Handover};
-    use dash_core::drive_state::DriveState;
+    use dash_core::dash::DriveState;
 
     use super::heard;
     use crate::demo::{LAP_S, Moment};
@@ -158,7 +158,7 @@ mod tests {
             .take_while(|t| *t < 3.0 * LAP_S)
             .filter_map(|t| {
                 handover
-                    .update(Moment::after(t).drive().state)
+                    .update(Some(Moment::after(t).drive_state()))
                     .map(|c| (t, c))
             })
             .collect();
@@ -188,7 +188,7 @@ mod tests {
             Some(DriveState::Auto)
         );
         assert_eq!(
-            heard(&MockData::new(Scenario::ShiftActive)),
+            heard(&MockData::new(Scenario::Teleop)),
             Some(DriveState::Human)
         );
         let lost = MockData::new(Scenario::NtDisconnected);

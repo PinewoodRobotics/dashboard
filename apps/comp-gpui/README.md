@@ -23,10 +23,11 @@ starts before GPUI does, on its own threads. Until its first frame the window sh
 parked robot by the same camera, or black while the robot drives. If the renderer crashes it is
 started again; if it or the models are missing, a small note says so and the rest works.
 
-- **Who drives** comes from `crates/dash-core/src/drive_state.rs`, which derives it from today's
-  topics: enabled, autonomous, match phase and the `/FMSInfo/FMSControlData` word (e-stop, test, field).
-  Once the robot publishes its own drive state, only that file has to change. Self-driving during
-  teleop cannot be told from a human today.
+- **Robot data** is the robot's `/dash` contract, read in
+  `crates/dash-core/src/dash`: the robot's drive state, match clock, pose, rolling path and autos.
+  The robot says who drives, FSD included; `--demo` and `--fixture` feed the same model. Autos are
+  selected with one `/dash/cmd` per tap, each with a fresh nonce, and shown as confirmed only once
+  the robot acknowledges it and reports the auto.
 - **Chimes**: two notes up when an AI takes the robot (autonomous starts, FSD engages), the same
   two down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by

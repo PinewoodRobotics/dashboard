@@ -1,178 +1,49 @@
-//! Live robot data: fills the `MockData` groups from NetworkTables instead of
-//! the demo (`--nt-host` / `--nt-port`). Screens keep reading `MockData`.
-//!
-//! Optional fields follow Godot's readers: joints, alliance and the
-//! PathPlanner topics are `None` unless live on the current connection; the
-//! deploy hash and the pose keep their last value. The auto selection's
-//! Request/State pair is not mirrored: its sync publishes and reads it
-//! through [`NtLink`] directly.
+//! Live robot data: feeds the `/dash` topics from NetworkTables into `MockData::dash`, the
+//! model the demo fills too (`--nt-host` / `--nt-port`). Commands go out through [`NtLink`].
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use dash_core::match_model::{self, Aim, CONTROL_KEY, Header, Hub, LANE_KEY, Phase};
-use dash_core::drive_state::{Drive, DriveAdapter};
-use dash_core::nt::protocol::NtValue;
+use dash_core::dash::{DashModel, RobotView, wire};
 use dash_core::nt::{self, Clock, NtService, topics};
-use dash_core::request_state::Value;
 
-use crate::match_feed::MatchFeed;
-use crate::mock::{
-    AutoAlign, Joints, LaneSignal, MatchState, MockData, PathPlannerTopics, RobotPose,
-};
+use crate::mock::MockData;
 
-trait TopicView {
-    fn get(&self, topic: &str) -> Option<&NtValue>;
-    fn live(&self, topic: &str) -> bool;
+/// A timestamp further from the synced clock than this is not trusted (section 7): the value
+/// counts as valid when it arrived.
+const AHEAD_US: i64 = 50_000;
+const BEHIND_US: i64 = 500_000;
 
-    fn live_value(&self, topic: &str) -> Option<&NtValue> {
-        self.live(topic).then(|| self.get(topic)).flatten()
-    }
-    fn live_f64(&self, topic: &str) -> Option<f64> {
-        self.live_value(topic).and_then(NtValue::as_f64)
-    }
-    fn live_bool(&self, topic: &str) -> Option<bool> {
-        self.live_value(topic).and_then(NtValue::as_bool)
-    }
-    fn live_string(&self, topic: &str) -> Option<String> {
-        self.live_value(topic).and_then(|v| v.as_str().map(str::to_owned))
+/// When a value is valid for, on the NT clock: its server timestamp through time sync, or its
+/// arrival without sync or with a timestamp that cannot be right.
+fn value_time(server_ts: i64, offset_us: Option<i64>, arrived_us: i64) -> i64 {
+    let Some(offset) = offset_us else {
+        return arrived_us;
+    };
+    let local = server_ts + offset;
+    let age = arrived_us - local;
+    if (-AHEAD_US..=BEHIND_US).contains(&age) {
+        local.min(arrived_us)
+    } else {
+        arrived_us
     }
 }
 
-impl TopicView for NtService {
-    fn get(&self, topic: &str) -> Option<&NtValue> {
-        NtService::get(self, topic)
-    }
-    fn live(&self, topic: &str) -> bool {
-        self.is_live(topic)
-    }
+fn is_dash_topic(name: &str) -> bool {
+    name.starts_with(wire::PREFIX) || name.starts_with(wire::SCHEMA_PREFIX)
 }
 
-fn robot_enum<T>(v: Option<&NtValue>, from_value: fn(&Value) -> T) -> T {
-    from_value(&v.and_then(NtValue::to_control_value).unwrap_or(Value::Int(-1)))
-}
-
-/// Copies every topic-backed field from the cache. The HUD reads countdowns,
-/// the banner and the lane toast from the match model, which [`NtSource`]
-/// feeds separately.
-fn refresh(data: &mut MockData, v: &impl TopicView) {
-    let m = |k: &str| topics::match_topic(k);
-    let b = |k: &str| v.get(&m(k)).and_then(NtValue::as_bool).unwrap_or(false);
-    let f = |k: &str, old: f64| v.get(&m(k)).and_then(NtValue::as_f64).unwrap_or(old);
-    let s = &mut data.matchs;
-    s.seq = v.get(&m("seq")).and_then(NtValue::as_i64).unwrap_or(0);
-    s.robot_time_us = v.get(&m("robot_time_us")).and_then(NtValue::as_i64).unwrap_or(0);
-    s.robot_connected = b("connected");
-    s.enabled = b("enabled");
-    s.autonomous = b("autonomous");
-    s.is_shooting = b("is_shooting");
-    s.show_shift_indicator = b("show_shift_indicator");
-    s.show_buffer = b("show_buffer");
-    s.game_specific_message = v
-        .get(&m("game_specific_message"))
-        .and_then(NtValue::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    s.phase = robot_enum(v.get(&m("match_phase")), Phase::from_value);
-    s.hub = robot_enum(v.get(&m("hub_status")), Hub::from_value);
-    s.header = robot_enum(v.get(&m("header_color")), Header::from_value);
-    s.aim = robot_enum(v.get(&m("aim_mode")), Aim::from_value);
-    s.total_time_remaining_s = f("total_time_remaining_s", 0.0);
-    s.period_time_remaining_s = f("period_time_remaining_s", 0.0);
-    s.shift_time_remaining_s = f("shift_time_remaining_s", 0.0);
-    s.shift_time_with_buffer_s = f("shift_time_with_buffer_s", 0.0);
-    s.buffer_remaining_s = f("buffer_remaining_s", 0.0);
-    s.is_red_alliance = v.live_bool(&m("is_red_alliance"));
-    s.control_word = v.get(topics::FMS_CONTROL_DATA).and_then(NtValue::as_i64);
-
-    let p = &data.pose;
-    data.pose = RobotPose {
-        x_m: f("robot_pose_x_m", p.x_m),
-        y_m: f("robot_pose_y_m", p.y_m),
-        heading_rad: f("robot_heading_rad", p.heading_rad),
-        valid: v.get(&m("robot_pose_valid")).and_then(NtValue::as_bool) != Some(false)
-            && v.get(&m("robot_pose_x_m")).is_some(),
-    };
-    data.align = AutoAlign {
-        active: b("auto_align_active"),
-        distance_m: f("auto_align_distance_m", 0.0),
-        ready: b("auto_align_ready"),
-        driver_override: b("driver_override"),
-        camera_topic: v
-            .get(&m("camera_topic"))
-            .and_then(NtValue::as_str)
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned),
-    };
-    data.joints = Joints {
-        wrist: v.live_f64(topics::JOINT_WRIST),
-        turret_rot: v.live_f64(topics::JOINT_TURRET),
-        climber_height_m: v.live_f64(topics::JOINT_CLIMBER),
-    };
-    data.lane = LaneSignal {
-        adjusting_velocity: v.live_bool(topics::LANE_ADJUSTING_VELOCITY),
-    };
-    data.pathplanner = PathPlannerTopics {
-        current_selected_auto: v.live_string(topics::PP_CURRENT_SELECTED_AUTO),
-        selected_auto_valid: v.live_bool(topics::PP_SELECTED_AUTO_VALID),
-        valid_autos: v
-            .live_value(topics::PP_VALID_AUTOS)
-            .and_then(|x| x.as_string_array().map(<[String]>::to_vec)),
-        deploy_hash: v
-            .get(topics::PP_DEPLOY_HASH)
-            .and_then(NtValue::as_str)
-            .map(str::to_owned),
-    };
-}
-
-/// The topic-backed fields as they are before anything arrives.
+/// The robot fields as they are before anything arrives.
 fn blank(data: &mut MockData) {
     data.demo = false;
-    data.drive = Drive::default();
-    data.drive_adapter = DriveAdapter::default();
-    data.nt_connected = false;
-    data.match_feed = MatchFeed::new(match_model::Clock::new());
-    data.matchs = MatchState {
-        seq: 0,
-        robot_time_us: 0,
-        robot_connected: false,
-        game_specific_message: String::new(),
-        is_red_alliance: None,
-        enabled: false,
-        ..MatchState::seed()
-    };
-    data.pose = RobotPose {
-        x_m: 0.0,
-        y_m: 0.0,
-        heading_rad: 0.0,
-        valid: false,
-    };
-    data.align = AutoAlign::seed();
-    data.joints = Joints {
-        wrist: None,
-        turret_rot: None,
-        climber_height_m: None,
-    };
-    data.lane = LaneSignal {
-        adjusting_velocity: None,
-    };
-    data.pathplanner = PathPlannerTopics {
-        current_selected_auto: None,
-        selected_auto_valid: None,
-        valid_autos: None,
-        deploy_hash: None,
-    };
-    data.auto_selection.link.state = None;
-    data.auto_selection.link.request = None;
-    data.auto_selection.stored = String::new();
+    data.clock = dash_core::dash::Clock::new();
+    data.dash = DashModel::new();
+    data.drive = RobotView::default();
     data.nt = nt::Diagnostics::default();
 }
 
-/// The live connection, shared by the services that talk to the robot: the
-/// auto selection sync uses it as its [`ControlLink`]
+/// The live connection: the auto selection sends its commands through it
 /// (`MockData::nt_link`), [`NtSource`] pumps it.
-///
-/// [`ControlLink`]: dash_core::request_state::ControlLink
 #[derive(Clone)]
 pub struct NtLink(Rc<RefCell<NtService>>);
 
@@ -202,7 +73,7 @@ pub struct NtSource {
     host_override: Option<String>,
     port_override: Option<u16>,
     configured: Option<(String, u16, f64)>,
-    subscribed: Option<String>,
+    subscribed: bool,
 }
 
 impl NtSource {
@@ -227,7 +98,7 @@ impl NtSource {
             host_override,
             port_override,
             configured: None,
-            subscribed: None,
+            subscribed: false,
         };
         src.sync_settings(data);
         if let Some((host, port, _)) = &src.configured {
@@ -248,10 +119,9 @@ impl NtSource {
             nt.configure(&want.0, want.1, want.2);
             self.configured = Some(want);
         }
-        let auto_state = c.selected_path_topics().state;
-        if self.subscribed.as_ref() != Some(&auto_state) {
-            nt.set_subscriptions(topics::subscription_groups(&auto_state));
-            self.subscribed = Some(auto_state);
+        if !self.subscribed {
+            nt.set_subscriptions(topics::subscription_groups());
+            self.subscribed = true;
         }
     }
 
@@ -259,35 +129,21 @@ impl NtSource {
     /// needs to redraw.
     pub fn tick(&mut self, data: &mut MockData) -> bool {
         self.sync_settings(data);
-        let pumped = self.nt.borrow_mut().pump(self.clock.now_us());
-        let feed = &mut data.match_feed;
-        let model_now = feed.now_us();
+        let nt_now = self.clock.now_us();
+        let pumped = self.nt.borrow_mut().pump(nt_now);
+        let model_now = data.now_us();
+        data.dash.step(model_now);
         let mut changed = !pumped.is_empty();
         if let Some(ready) = pumped.connection {
-            changed |= feed.model.set_nt_ready(ready, model_now).is_some();
+            data.dash.set_connected(ready);
         }
-        for v in &pumped.values {
-            let key = match v.name.strip_prefix(topics::MATCH_STATE_PREFIX) {
-                Some(key) => key,
-                None if &*v.name == topics::LANE_ADJUSTING_VELOCITY => LANE_KEY,
-                None if &*v.name == topics::FMS_CONTROL_DATA => CONTROL_KEY,
-                None => continue,
-            };
-            if let Some(value) = v.value.to_control_value() {
-                changed |= feed.model.ingest(key, &value, model_now).is_some();
-            }
-        }
-        changed |= feed.model.step(model_now).is_some();
         let nt = self.nt.borrow();
-        if !pumped.is_empty() {
-            refresh(data, &*nt);
+        let offset = nt.offset_us();
+        for v in pumped.values.iter().filter(|v| is_dash_topic(&v.name)) {
+            let at = model_now - (nt_now - value_time(v.server_ts, offset, nt_now));
+            data.dash.ingest(&v.name, &v.type_str, &v.value, at);
         }
         changed |= data.refresh_drive();
-        let nt_connected = nt.is_ready();
-        if nt_connected != data.nt_connected {
-            data.nt_connected = nt_connected;
-            changed = true;
-        }
         changed |= write_diagnostics(data, nt.diagnostics());
         changed
     }
@@ -307,29 +163,15 @@ fn write_diagnostics(data: &mut MockData, d: &nt::Diagnostics) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use dash_core::nt::client::ClientEvent;
+    use dash_core::dash::DriveState;
+    use dash_core::nt::client::{ClientEvent, TopicValue};
     use dash_core::nt::runner::{Command, Event};
-    use dash_core::nt::{Diagnostics, State};
+    use dash_core::nt::{Diagnostics, NtValue, State};
 
     use super::*;
-
-    #[derive(Default)]
-    struct View {
-        values: HashMap<String, NtValue>,
-        live: bool,
-    }
-
-    impl TopicView for View {
-        fn get(&self, topic: &str) -> Option<&NtValue> {
-            self.values.get(topic)
-        }
-        fn live(&self, topic: &str) -> bool {
-            self.live && self.values.contains_key(topic)
-        }
-    }
 
     struct Live {
         data: MockData,
@@ -360,12 +202,19 @@ mod tests {
             let previous = self.src.nt.borrow().state();
             self.deliver(vec![Event::Client(ClientEvent::State { state, previous })]);
         }
-    }
 
-    fn requests(sent: Vec<Command>) -> Vec<Command> {
-        sent.into_iter()
-            .filter(|c| matches!(c, Command::Publish { .. } | Command::Forget { .. } | Command::Release { .. }))
-            .collect()
+        fn values(&mut self, values: &[(&str, &str, NtValue)]) {
+            let values = values
+                .iter()
+                .map(|(name, type_str, value)| TopicValue {
+                    name: Arc::from(*name),
+                    type_str: Arc::from(*type_str),
+                    value: value.clone(),
+                    server_ts: 1,
+                })
+                .collect();
+            self.deliver(vec![Event::Client(ClientEvent::Values(values))]);
+        }
     }
 
     #[test]
@@ -374,21 +223,22 @@ mod tests {
         for state in [State::Ready, State::Backoff, State::Ready] {
             l.set_state(state);
         }
-        assert_eq!(requests(l.sent()), [], "no removed control is sent on a connect");
+        assert!(
+            !l.sent().iter().any(|c| matches!(c, Command::Send { .. })),
+            "nothing is sent on a connect"
+        );
     }
 
     #[test]
-    fn going_live_drops_the_demo_auto() {
+    fn going_live_drops_the_demo_robot() {
         let l = Live::new();
-        assert_eq!(l.data.auto_selection.stored, "", "the demo choice is never sent to a robot");
+        assert_eq!(l.data.dash.drive_state(), None);
+        assert_eq!(l.data.dash.auto_selected(), None);
     }
 
     #[test]
-    fn shared_table_moves_the_subscription() {
-        let mut l = Live::new();
-        l.sent();
-        l.data.connection.nt.shared_table = "Other".into();
-        l.src.tick(&mut l.data);
+    fn subscribes_to_the_dash_topics_only() {
+        let l = Live::new();
         let subscribed: Vec<String> = l
             .sent()
             .into_iter()
@@ -399,9 +249,34 @@ mod tests {
             .flatten()
             .flat_map(|g| g.topics)
             .collect();
-        assert!(subscribed.contains(&"/Other/PathPlanner/SelectedPath/State".to_string()));
-        assert!(!subscribed.iter().any(|t| t.starts_with("/Shared/")));
-        assert!(!subscribed.iter().any(|t| t.contains("Intake/Speed")));
+        assert!(subscribed.contains(&wire::STATE.to_string()));
+        assert!(subscribed.iter().all(|t| is_dash_topic(t)), "{subscribed:?}");
+    }
+
+    #[test]
+    fn dash_values_reach_the_model_and_others_are_ignored() {
+        let mut l = Live::new();
+        l.set_state(State::Ready);
+        l.values(&[
+            (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 0, 2027, 0, 9, 1])),
+            (wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2])),
+            ("/FMSInfo/FMSControlData", "int", NtValue::Int(0x38)),
+        ]);
+        assert_eq!(l.data.drive.state, Some(DriveState::Fsd));
+        assert_eq!(l.data.drive.is_red, Some(false));
+        assert!(l.data.dash.has_fsd());
+        l.set_state(State::Backoff);
+        assert!(!l.data.nt_connected());
+        assert_eq!(l.data.drive.state, Some(DriveState::Fsd), "held through link loss");
+    }
+
+    #[test]
+    fn timestamps_go_through_time_sync_unless_they_cannot_be_right() {
+        assert_eq!(value_time(5_000_000, None, 9_000_000), 9_000_000);
+        assert_eq!(value_time(5_000_000, Some(3_980_000), 9_000_000), 8_980_000);
+        assert_eq!(value_time(5_000_000, Some(4_010_000), 9_000_000), 9_000_000, "ahead, within 50 ms");
+        assert_eq!(value_time(5_000_000, Some(4_100_000), 9_000_000), 9_000_000, "too far ahead");
+        assert_eq!(value_time(5_000, Some(0), 9_000_000), 9_000_000, "microseconds read as nanoseconds");
     }
 
     #[test]
@@ -444,49 +319,5 @@ mod tests {
         );
         let busier = Diagnostics { values_total: 99, ..d };
         assert!(!l.deliver(vec![Event::Diagnostics(Box::new(busier))]), "no redraw for unshown fields");
-    }
-
-
-    #[test]
-    fn refresh_maps_topics_and_gates_on_liveness() {
-        let mut data = MockData::new(crate::mock::Scenario::PreMatch);
-        blank(&mut data);
-        let mut v = View { live: true, ..Default::default() };
-        let mut put = |k: &str, x: NtValue| {
-            v.values.insert(k.into(), x);
-        };
-        put("/matchhud/state/seq", NtValue::Int(42));
-        put("/matchhud/state/match_phase", NtValue::Int(4));
-        put("/matchhud/state/hub_status", NtValue::Int(3));
-        put("/matchhud/state/header_color", NtValue::Int(9));
-        put("/matchhud/state/aim_mode", NtValue::Int(2));
-        put("/matchhud/state/is_red_alliance", NtValue::Bool(true));
-        put("/matchhud/state/robot_pose_x_m", NtValue::Double(5.0));
-        put("/matchhud/state/robot_pose_valid", NtValue::Bool(true));
-        put(topics::JOINT_WRIST, NtValue::Double(0.25));
-        put(topics::JOINT_TURRET, NtValue::Double(f64::NAN));
-        put(topics::PP_VALID_AUTOS, NtValue::StringArray(vec!["A".into()]));
-        put(topics::PP_DEPLOY_HASH, NtValue::String("abc".into()));
-        refresh(&mut data, &v);
-        assert_eq!(data.matchs.seq, 42);
-        assert_eq!(data.matchs.phase, Phase::Shift2);
-        assert_eq!(data.matchs.hub, Hub::Warning);
-        assert_eq!(data.matchs.header, Header::Hidden, "out of range maps to the first entry");
-        assert_eq!(data.matchs.aim, Aim::ManualAiming);
-        assert_eq!(data.matchs.is_red_alliance, Some(true));
-        assert!(data.pose.valid);
-        assert_eq!(data.pose.x_m, 5.0);
-        assert_eq!(data.joints.wrist, Some(0.25));
-        assert_eq!(data.joints.turret_rot, None, "NaN is absent");
-        assert_eq!(data.joints.climber_height_m, None);
-        assert_eq!(data.pathplanner.valid_autos, Some(vec!["A".to_string()]));
-
-        v.live = false;
-        refresh(&mut data, &v);
-        assert_eq!(data.joints.wrist, None, "joints fall back to manual when not live");
-        assert_eq!(data.matchs.is_red_alliance, None);
-        assert_eq!(data.pathplanner.deploy_hash.as_deref(), Some("abc"), "deploy hash kept while stale");
-        assert_eq!(data.pose.x_m, 5.0, "pose kept while stale");
-        assert_eq!(data.matchs.seq, 42);
     }
 }

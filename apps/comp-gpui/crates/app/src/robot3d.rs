@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use dash_core::drive_state::DriveState;
+use dash_core::dash::{DriveState, PathShown};
 use dash_core::path_ahead::RouteAhead;
 use dash_core::playback::Alliance;
 use gpui_kit::*;
@@ -54,30 +54,31 @@ enum PathSource {
     Nothing,
     /// The whole route of an auto that is previewed before the match.
     Route(String, Alliance),
-    /// The next few seconds of the auto the robot runs.
+    /// The next few seconds of the auto the robot runs, cut from its route while the robot
+    /// publishes no `/dash/path`.
     AutoAhead(String, Alliance),
-    Demo,
+    /// The robot's own `/dash/path`.
+    Rolling(Vec<[f32; 2]>),
 }
 
-/// What the path shows. Only software that drives, or would drive if engaged, has a path, and
-/// today's topics carry no planner, so a person driving a real robot has none.
+/// What the path shows: the touchscreen's preview before the match, else what the `/dash` model
+/// says to draw. Its colour follows the drive mode sent with it.
 fn path_source(
     preview: Option<(&str, Alliance)>,
-    demo: bool,
-    state: Option<DriveState>,
+    shown: PathShown,
     is_red: Option<bool>,
     auto: &str,
 ) -> PathSource {
     if let Some((auto, alliance)) = preview {
         return PathSource::Route(auto.to_owned(), alliance);
     }
-    match state {
-        Some(DriveState::Human | DriveState::Fsd | DriveState::Auto) if demo => PathSource::Demo,
-        Some(DriveState::Auto) => match is_red {
+    match shown {
+        PathShown::Rolling(points) => PathSource::Rolling(points),
+        PathShown::AutoAhead if !auto.is_empty() => match is_red {
             Some(is_red) => PathSource::AutoAhead(auto.to_owned(), Alliance::from_red(is_red)),
             None => PathSource::Nothing,
         },
-        _ => PathSource::Nothing,
+        PathShown::AutoAhead | PathShown::Nothing => PathSource::Nothing,
     }
 }
 
@@ -201,8 +202,7 @@ impl Robot3d {
         };
         let path = path_source(
             preview.map(|frame| (frame.auto.as_str(), frame.alliance)),
-            data.demo,
-            drive.state,
+            data.dash.path_shown(),
             drive.is_red,
             &autos.inputs.confirmed_auto,
         );
@@ -221,7 +221,7 @@ impl Robot3d {
             PathSource::Nothing => Some((Vec::new(), false)),
             PathSource::Route(..) if path == self.path => None,
             PathSource::Route(auto, alliance) => Some((autos.field_path(auto, *alliance), false)),
-            PathSource::Demo => Some((data.demo_at.path().to_vec(), true)),
+            PathSource::Rolling(points) => Some((points.clone(), true)),
             PathSource::AutoAhead(..) => self.route.as_mut().map(|route| {
                 let robot = drive.pose.filter(|_| drive.pose_is_live);
                 let window = robot.map_or(&[][..], |pose| {
@@ -275,7 +275,7 @@ fn log_stats(view: &Entity<View3d>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use dash_core::drive_state::DriveState;
+    use dash_core::dash::{DriveState, PathShown};
     use protocol::DriveMode;
 
     use super::{PathSource, path_source, view_mode};
@@ -302,28 +302,21 @@ mod tests {
     }
 
     #[test]
-    fn only_software_that_drives_has_a_path_and_parked_after_a_match_has_none() {
-        use DriveState::*;
-        let robot = |state| path_source(None, false, Some(state), Some(true), "Left");
+    fn the_model_decides_the_path_and_a_preview_overrides_it() {
         let ahead = PathSource::AutoAhead("Left".into(), Alliance::Red);
-        assert_eq!(robot(Auto), ahead);
-        for state in [Parked, Hold, Human, Fsd, Test, Fault, Estop] {
-            assert_eq!(robot(state), PathSource::Nothing, "{state:?}");
-        }
-        assert_eq!(path_source(None, false, Some(Auto), None, "Left"), PathSource::Nothing);
-        assert_eq!(path_source(None, false, None, Some(true), "Left"), PathSource::Nothing);
-
-        let demo = |state| path_source(None, true, Some(state), Some(false), "Left");
-        for state in [Human, Fsd, Auto] {
-            assert_eq!(demo(state), PathSource::Demo, "{state:?}");
-        }
-        for state in [Parked, Hold, Test, Fault, Estop] {
-            assert_eq!(demo(state), PathSource::Nothing, "{state:?}");
-        }
+        assert_eq!(path_source(None, PathShown::AutoAhead, Some(true), "Left"), ahead);
+        assert_eq!(path_source(None, PathShown::AutoAhead, None, "Left"), PathSource::Nothing);
+        assert_eq!(path_source(None, PathShown::AutoAhead, Some(true), ""), PathSource::Nothing);
+        assert_eq!(path_source(None, PathShown::Nothing, Some(true), "Left"), PathSource::Nothing);
+        let points = vec![[1.0, 2.0], [1.5, 2.0]];
+        assert_eq!(
+            path_source(None, PathShown::Rolling(points.clone()), Some(true), "Left"),
+            PathSource::Rolling(points.clone())
+        );
 
         let preview = Some(("Right", Alliance::Blue));
         let route = PathSource::Route("Right".into(), Alliance::Blue);
-        assert_eq!(path_source(preview, false, Some(Parked), Some(true), "Left"), route);
-        assert_eq!(path_source(preview, false, None, None, ""), route);
+        assert_eq!(path_source(preview, PathShown::Rolling(points), Some(true), "Left"), route);
+        assert_eq!(path_source(preview, PathShown::Nothing, None, ""), route);
     }
 }

@@ -14,7 +14,6 @@ mod hud;
 mod icons;
 mod input;
 mod log_file;
-mod match_feed;
 mod mock;
 mod nt_source;
 mod robot3d;

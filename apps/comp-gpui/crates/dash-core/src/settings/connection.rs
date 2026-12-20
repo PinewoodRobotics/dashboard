@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use serde_json::{Map, Value};
 
 use super::json::{num, obj};
-use crate::request_state::RequestTopics;
 
 pub const ENV_PATH: &str = "PWRUP_SHARED_SETTINGS_PATH";
 /// `reconnectTimeoutSeconds` is the connect timeout in both dashboards: an
@@ -31,6 +30,8 @@ pub const DEFAULT_SELECTED_PATH_TOPIC: &str = "PathPlanner/SelectedPath";
 pub struct NtSettings {
     pub host: String,
     pub port: u16,
+    /// Read only by the Electron and Godot dashboards that share this file; kept so a save here
+    /// does not reset theirs.
     pub shared_table: String,
     pub selected_path_topic: String,
 }
@@ -96,11 +97,6 @@ impl ConnectionSettings {
 
     pub fn server(&self) -> String {
         format!("{}:{}", self.nt.host, self.nt.port)
-    }
-
-    /// The auto selection Request/State pair.
-    pub fn selected_path_topics(&self) -> RequestTopics {
-        RequestTopics::new(&self.nt.shared_table, &self.nt.selected_path_topic)
     }
 }
 
@@ -223,8 +219,6 @@ pub fn js_number(s: &str) -> f64 {
 pub struct Drafts {
     pub host: String,
     pub port: String,
-    pub shared_table: String,
-    pub selected_path_topic: String,
     pub reconnect_timeout_s: f32,
 }
 
@@ -233,8 +227,6 @@ impl Drafts {
         Self {
             host: c.nt.host.clone(),
             port: c.nt.port.to_string(),
-            shared_table: c.nt.shared_table.clone(),
-            selected_path_topic: c.nt.selected_path_topic.clone(),
             reconnect_timeout_s: c.reconnect_timeout_s as f32,
         }
     }
@@ -244,8 +236,6 @@ impl Drafts {
         let (old, new) = (Self::from(old), Self::from(new));
         follow(&mut self.host, &old.host, &new.host);
         follow(&mut self.port, &old.port, &new.port);
-        follow(&mut self.shared_table, &old.shared_table, &new.shared_table);
-        follow(&mut self.selected_path_topic, &old.selected_path_topic, &new.selected_path_topic);
         follow(&mut self.reconnect_timeout_s, &old.reconnect_timeout_s, &new.reconnect_timeout_s);
     }
 }
@@ -261,32 +251,6 @@ pub fn follow<T: Clone + PartialEq>(draft: &mut T, old: &T, new: &T) {
 pub enum Field {
     Host,
     Port,
-    SharedTable,
-    SelectedPathTopic,
-}
-
-/// The NT Preview rows (ntSelectedPathTopics).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Preview {
-    pub host: String,
-    pub request: String,
-    pub state: String,
-    pub robot_constants: String,
-}
-
-pub fn preview(host: &str, table: &str, entry: &str) -> Preview {
-    let base = format!("/{}/{}", trim_slashes(table), trim_slashes(entry));
-    let bare = base.trim_start_matches('/');
-    Preview {
-        host: if host.trim().is_empty() {
-            "(not set)".into()
-        } else {
-            host.to_owned()
-        },
-        request: format!("{base}/Request"),
-        state: format!("{base}/State"),
-        robot_constants: format!("{bare}/Request / {bare}/State"),
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,7 +260,6 @@ pub struct Form {
     pub save_enabled: bool,
     pub invalid: Vec<Field>,
     pub next: ConnectionSettings,
-    pub preview: Preview,
 }
 
 impl Form {
@@ -310,8 +273,6 @@ impl Form {
 pub fn evaluate_form(d: &Drafts, saved: &ConnectionSettings) -> Form {
     let host = d.host.trim().to_owned();
     let port = js_number(&d.port);
-    let table = d.shared_table.trim().to_owned();
-    let entry = d.selected_path_topic.trim().to_owned();
     let timeout = d.reconnect_timeout_s.round().max(0.0) as u32;
     let mut invalid = Vec::new();
     if host.is_empty() {
@@ -320,20 +281,11 @@ pub fn evaluate_form(d: &Drafts, saved: &ConnectionSettings) -> Form {
     if !(port.is_finite() && port > 0.0 && port <= 65535.0) {
         invalid.push(Field::Port);
     }
-    if table.is_empty() {
-        invalid.push(Field::SharedTable);
-    }
-    if entry.is_empty() {
-        invalid.push(Field::SelectedPathTopic);
-    }
     let changed = host != saved.nt.host
         || !port.is_finite()
         || port.round() != f64::from(saved.nt.port)
-        || table != saved.nt.shared_table
-        || entry != saved.nt.selected_path_topic
         || timeout != saved.reconnect_timeout_s;
     let valid = invalid.is_empty();
-    let preview = preview(&host, &table, &entry);
     Form {
         valid,
         changed,
@@ -343,12 +295,11 @@ pub fn evaluate_form(d: &Drafts, saved: &ConnectionSettings) -> Form {
             nt: NtSettings {
                 host,
                 port: if port.is_finite() { port.round() as u16 } else { 0 },
-                shared_table: table,
-                selected_path_topic: entry,
+                shared_table: saved.nt.shared_table.clone(),
+                selected_path_topic: saved.nt.selected_path_topic.clone(),
             },
             reconnect_timeout_s: timeout,
         },
-        preview,
     }
 }
 
@@ -381,13 +332,6 @@ mod tests {
         assert_eq!(d.nt.shared_table, "Shared");
         assert_eq!(d.nt.selected_path_topic, "PathPlanner/SelectedPath");
         assert_eq!(d.reconnect_timeout_s, 2);
-        assert_eq!(
-            d.selected_path_topics(),
-            RequestTopics {
-                request: "/Shared/PathPlanner/SelectedPath/Request".into(),
-                state: "/Shared/PathPlanner/SelectedPath/State".into(),
-            }
-        );
     }
 
     #[test]
@@ -468,16 +412,12 @@ mod tests {
             assert!(!f2.valid && !f2.save_enabled, "port {bad} rejected");
             assert_eq!(f2.invalid, vec![Field::Port]);
         }
-        let blanks: [(fn(&mut Drafts), Field); 3] = [
-            (|d| d.host = "   ".into(), Field::Host),
-            (|d| d.shared_table = "   ".into(), Field::SharedTable),
-            (|d| d.selected_path_topic = "   ".into(), Field::SelectedPathTopic),
-        ];
-        for (blank, field) in blanks {
-            let mut d3 = Drafts::from(&saved);
-            blank(&mut d3);
-            assert_eq!(evaluate_form(&d3, &saved).invalid, vec![field], "{field:?} must not be blank");
-        }
+        let mut d3 = Drafts::from(&saved);
+        d3.host = "   ".into();
+        assert_eq!(evaluate_form(&d3, &saved).invalid, vec![Field::Host], "the host must not be blank");
+        let mut other = saved.clone();
+        other.nt.shared_table = "Tbl".into();
+        assert_eq!(evaluate_form(&Drafts::from(&other), &other).next, other, "the other dashboards' topics are kept");
         let mut d4 = Drafts::from(&saved);
         d4.reconnect_timeout_s = 25.0;
         let f = evaluate_form(&d4, &saved);
@@ -496,21 +436,5 @@ mod tests {
         assert_eq!(js_number("1e3"), 1000.0);
         assert!(js_number("abc").is_nan());
         assert!(js_number("inf").is_nan());
-    }
-
-    #[test]
-    fn preview_topics() {
-        let p = preview("", "/Shared/", "PathPlanner/SelectedPath");
-        assert_eq!(
-            p,
-            Preview {
-                host: "(not set)".into(),
-                request: "/Shared/PathPlanner/SelectedPath/Request".into(),
-                state: "/Shared/PathPlanner/SelectedPath/State".into(),
-                robot_constants:
-                    "Shared/PathPlanner/SelectedPath/Request / Shared/PathPlanner/SelectedPath/State"
-                        .into(),
-            }
-        );
     }
 }

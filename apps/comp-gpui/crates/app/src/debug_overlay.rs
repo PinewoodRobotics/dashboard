@@ -1,187 +1,130 @@
 //! F3 overlay (comp-godot ui/debug/debug_overlay.gd): the NT client's
-//! diagnostics and a table of every topic the dashboard reads, with its
-//! current value. F3 toggles it on the focused window; `--debug-overlay`
-//! opens it at start. Until the NT client lands the rows come from the mock
-//! data, under the topic names the robot publishes them on.
+//! diagnostics and a table of every `/dash` topic the dashboard reads, with
+//! the value the model holds. F3 toggles it on the focused window;
+//! `--debug-overlay` opens it at start.
 
 use std::collections::HashSet;
 
-use dash_core::nt::NtValue;
-use dash_core::request_state::Value;
+use dash_core::dash::wire;
 use gpui_kit::*;
 
 use crate::mock::MockData;
 use crate::theme::{ACCENT, BLACK, MONO, WHITE, ZINC_400, alpha, hex, u};
 use crate::widgets::{Axis2, Scroll};
 
-const MATCH: &str = "/matchhud/state/";
-const RO: &str = "/AdvantageKit/RealOutputs/";
 const TYPE_W: f32 = 120.0;
 
 pub struct TopicRow {
-    pub name: String,
+    pub name: &'static str,
     pub kind: &'static str,
-    pub value: Option<Value>,
-    pub age_ms: Option<u128>,
+    pub value: Option<String>,
+    pub age_ms: Option<i64>,
 }
 
-fn row(name: impl Into<String>, kind: &'static str, value: Option<Value>) -> TopicRow {
-    TopicRow {
-        name: name.into(),
+fn quoted_list(items: &[String]) -> String {
+    let s = format!(
+        "[{}]",
+        items.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ")
+    );
+    if s.chars().count() <= 80 {
+        s
+    } else {
+        s.chars().take(77).collect::<String>() + "..."
+    }
+}
+
+pub fn topics(d: &MockData) -> Vec<TopicRow> {
+    let m = &d.dash;
+    let now = d.now_us();
+    let age = |at: i64| Some((now - at).max(0) / 1000);
+    let robot = m.robot();
+    let row = |name, kind, value: Option<String>, age_ms: Option<i64>| TopicRow {
+        name,
         kind,
         value,
-        age_ms: None,
-    }
-}
-
-fn dbl(v: Option<f64>) -> Option<Value> {
-    v.map(Value::Double)
-}
-
-fn boolean(v: Option<bool>) -> Option<Value> {
-    v.map(Value::Bool)
-}
-
-/// Every topic the dashboard subscribes to or publishes (Godot
-/// Topics.subscription_groups plus the Request topics), sorted by name.
-pub fn topics(d: &MockData) -> Vec<TopicRow> {
-    let m = &d.matchs;
-    let int = |v: i64| Some(Value::Int(v));
-    let b = |v: bool| Some(Value::Bool(v));
-    let f = |v: f64| Some(Value::Double(v));
-    let match_rows: Vec<(&str, &'static str, Option<Value>)> = vec![
-        ("seq", "int", int(m.seq)),
-        ("robot_time_us", "int", int(m.robot_time_us)),
-        ("connected", "boolean", b(m.robot_connected)),
-        ("is_red_alliance", "boolean", m.is_red_alliance.map(Value::Bool)),
-        ("enabled", "boolean", b(m.enabled)),
-        ("autonomous", "boolean", b(m.autonomous)),
-        (
-            "game_specific_message",
-            "string",
-            Some(Value::String(m.game_specific_message.clone())),
+        age_ms,
+    };
+    let motion = m.motion();
+    let clock = m.clock();
+    let path = m.path();
+    let mut out = vec![
+        row(
+            wire::HELLO,
+            "int[]",
+            m.hello().map(|h| {
+                format!(
+                    "[{}, {}, {}, {}, {}, {}]",
+                    h.core_major, h.core_minor, h.season, h.game_rev, h.boot_id, h.caps
+                )
+            }),
+            None,
         ),
-        ("match_phase", "int", int(m.phase as i64)),
-        ("hub_status", "int", int(m.hub as i64)),
-        ("header_color", "int", int(m.header as i64)),
-        ("total_time_remaining_s", "double", f(m.total_time_remaining_s)),
-        ("period_time_remaining_s", "double", f(m.period_time_remaining_s)),
-        ("shift_time_remaining_s", "double", f(m.shift_time_remaining_s)),
-        ("shift_time_with_buffer_s", "double", f(m.shift_time_with_buffer_s)),
-        ("buffer_remaining_s", "double", f(m.buffer_remaining_s)),
-        ("is_shooting", "boolean", b(m.is_shooting)),
-        ("show_shift_indicator", "boolean", b(m.show_shift_indicator)),
-        ("show_buffer", "boolean", b(m.show_buffer)),
-        ("robot_pose_x_m", "double", f(d.pose.x_m)),
-        ("robot_pose_y_m", "double", f(d.pose.y_m)),
-        ("robot_heading_rad", "double", f(d.pose.heading_rad)),
-        ("robot_pose_valid", "boolean", b(d.pose.valid)),
-        ("auto_align_active", "boolean", b(d.align.active)),
-        ("auto_align_distance_m", "double", f(d.align.distance_m)),
-        ("auto_align_ready", "boolean", b(d.align.ready)),
-        ("driver_override", "boolean", b(d.align.driver_override)),
-        ("aim_mode", "int", int(m.aim as i64)),
-        (
-            "camera_topic",
+        row(
+            wire::STATE,
+            "struct:DashState",
+            robot.state.map(|s| {
+                let alliance = match robot.is_red {
+                    Some(true) => "red",
+                    Some(false) => "blue",
+                    None => "unknown",
+                };
+                format!("{} {alliance}", s.name())
+            }),
+            None,
+        ),
+        row(
+            wire::CLOCK,
+            "struct:DashClock",
+            clock.map(|c| {
+                format!(
+                    "{:?} {} s{}",
+                    c.value.period,
+                    c.value.remaining_s,
+                    if c.value.running { "" } else { " stopped" }
+                )
+            }),
+            clock.and_then(|c| age(c.at_us)),
+        ),
+        row(
+            wire::MOTION,
+            "struct:DashMotion",
+            motion.map(|t| {
+                let v = &t.value;
+                format!(
+                    "{:.4} {:.4} {:.4}  v {:.2} {:.2} {:.2}{}",
+                    v.x,
+                    v.y,
+                    v.heading,
+                    v.vx,
+                    v.vy,
+                    v.omega,
+                    if v.localized { "" } else { " not localized" }
+                )
+            }),
+            motion.and_then(|t| age(t.at_us)),
+        ),
+        row(
+            wire::PATH,
+            "struct:DashPathPoint[]",
+            path.map(|p| format!("{} points", p.value.len())),
+            path.and_then(|p| age(p.at_us)),
+        ),
+        row(wire::AUTO_OPTIONS, "string[]", m.auto_options().map(quoted_list), None),
+        row(
+            wire::AUTO_SELECTED,
             "string",
-            d.align.camera_topic.clone().map(Value::String),
+            m.auto_selected().map(|s| format!("\"{s}\"")),
+            None,
+        ),
+        row(
+            wire::ACK,
+            "int[]",
+            m.acks().last().map(|a| format!("[{}, {}]", a.nonce, a.result.to_wire())),
+            None,
         ),
     ];
-    let feed = &d.match_feed;
-    let age = (!feed.clock.is_frozen() && feed.model.has_data())
-        .then(|| ((feed.now_us() - feed.model.last_seq_change_us()).max(0) / 1000) as u128);
-    let mut out: Vec<TopicRow> = match_rows
-        .into_iter()
-        .map(|(k, kind, value)| TopicRow {
-            name: format!("{MATCH}{k}"),
-            kind,
-            age_ms: value.as_ref().and(age),
-            value,
-        })
-        .collect();
-
-    out.push(row(
-        dash_core::nt::topics::FMS_CONTROL_DATA,
-        "int",
-        m.control_word.map(Value::Int),
-    ));
-    let p = &d.pathplanner;
-    let sel = &d.auto_selection.link;
-    out.extend([
-        row(format!("{RO}IntakeSubsystem/WristPosition"), "double", dbl(d.joints.wrist)),
-        row(format!("{RO}Turret/PositionRot"), "double", dbl(d.joints.turret_rot)),
-        row(
-            format!("{RO}Climber/CurrentHeightMeters"),
-            "double",
-            dbl(d.joints.climber_height_m),
-        ),
-        row(
-            format!("{RO}SwerveSubsystem/AdjustingVelocity"),
-            "boolean",
-            boolean(d.lane.adjusting_velocity),
-        ),
-        row(
-            format!("{RO}PathPlanner/CurrentSelectedAuto"),
-            "string",
-            p.current_selected_auto.clone().map(Value::String),
-        ),
-        row(
-            format!("{RO}PathPlanner/SelectedAutoValid"),
-            "boolean",
-            boolean(p.selected_auto_valid),
-        ),
-        row(
-            format!("{RO}PathPlanner/ValidNames/Autos"),
-            "string[]",
-            p.valid_autos.clone().map(Value::StringArray),
-        ),
-        row(
-            format!("{RO}PathPlanner/DeployHash"),
-            "string",
-            p.deploy_hash.clone().map(Value::String),
-        ),
-    ]);
-    let nt = d.nt_link.as_ref().map(|l| l.borrow());
-    let request = |topic: &str, mock: Option<Value>| match &nt {
-        Some(nt) => nt.desired(topic).and_then(NtValue::to_control_value),
-        None => mock,
-    };
-    let state = |topic: &str, mock: Option<Value>| match &nt {
-        Some(nt) => nt.get(topic).and_then(NtValue::to_control_value),
-        None => mock,
-    };
-    let string = |v: &Option<String>| v.clone().map(Value::String);
-    out.extend([
-        row(sel.topics.request.clone(), "string", request(&sel.topics.request, string(&sel.request))),
-        row(sel.topics.state.clone(), "string", state(&sel.topics.state, string(&sel.state))),
-    ]);
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.sort_by(|a, b| a.name.cmp(b.name));
     out
-}
-
-/// DebugOverlay.format_value.
-pub fn format_value(v: Option<&Value>) -> String {
-    match v {
-        None => "-".into(),
-        Some(Value::Double(x)) => format!("{x:.4}"),
-        Some(Value::Int(i)) => i.to_string(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::String(s)) => format!("\"{s}\""),
-        Some(Value::StringArray(a)) => {
-            let s = format!(
-                "[{}]",
-                a.iter()
-                    .map(|x| format!("\"{x}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            if s.chars().count() <= 80 {
-                s
-            } else {
-                s.chars().take(77).collect::<String>() + "..."
-            }
-        }
-    }
 }
 
 pub fn header_lines(d: &MockData, topic_count: usize) -> [String; 4] {
@@ -309,9 +252,9 @@ pub fn layer(data: &Entity<MockData>, window: &mut Window, cx: &mut App) -> AnyE
         let live = r.value.is_some();
         table = table.child(table_row(
             [
-                r.name,
+                r.name.into(),
                 r.kind.into(),
-                format_value(r.value.as_ref()),
+                r.value.unwrap_or_else(|| "-".into()),
                 r.age_ms.map(|a| a.to_string()).unwrap_or_else(|| "-".into()),
                 "-".into(),
             ],
@@ -365,29 +308,18 @@ mod tests {
     use crate::mock::Scenario;
 
     #[std::prelude::v1::test]
-    fn format_value_matches_godot() {
-        assert_eq!(format_value(None), "-");
-        assert_eq!(format_value(Some(&Value::Double(3.14159265))), "3.1416");
-        assert_eq!(format_value(Some(&Value::Int(-7))), "-7");
-        assert_eq!(format_value(Some(&Value::Bool(true))), "true");
-        assert_eq!(format_value(Some(&Value::String("a".into()))), "\"a\"");
-        let short = Value::StringArray(vec!["a".into(), "b".into()]);
-        assert_eq!(format_value(Some(&short)), "[\"a\", \"b\"]");
-        let long = Value::StringArray((0..30).map(|i| format!("auto {i}")).collect());
-        let s = format_value(Some(&long));
-        assert_eq!(s.chars().count(), 80);
-        assert!(s.ends_with("..."));
-    }
-
-    #[std::prelude::v1::test]
-    fn every_topic_listed_once_and_sorted() {
-        let d = MockData::new(Scenario::ShiftActive);
+    fn every_dash_topic_listed_once_and_sorted() {
+        let d = MockData::new(Scenario::Teleop);
         let rows = topics(&d);
-        assert_eq!(rows.iter().filter(|r| r.name.starts_with(MATCH)).count(), 28);
-        assert_eq!(rows.len(), 28 + 3 + 1 + 1 + 4 + 2);
+        assert_eq!(rows.len(), 8);
         assert!(rows.windows(2).all(|w| w[0].name < w[1].name));
-        let camera = rows.iter().find(|r| r.name.ends_with("camera_topic")).unwrap();
-        assert!(camera.value.is_none(), "the FIR robot never publishes it");
-        assert!(rows.iter().any(|r| r.name == "/Shared/PathPlanner/SelectedPath/State"));
+        assert!(rows.iter().all(|r| r.name.starts_with("/dash/")));
+        let hello = rows.iter().find(|r| r.name == wire::HELLO).unwrap();
+        assert_eq!(hello.value.as_deref(), Some("[1, 0, 2027, 0, 123456789, 1]"));
+        let state = rows.iter().find(|r| r.name == wire::STATE).unwrap();
+        assert_eq!(state.value.as_deref(), Some("HUMAN blue"));
+        assert_eq!(quoted_list(&["a".into(), "b".into()]), "[\"a\", \"b\"]");
+        let long: Vec<String> = (0..30).map(|i| format!("auto {i}")).collect();
+        assert!(quoted_list(&long).ends_with("...") && quoted_list(&long).chars().count() == 80);
     }
 }

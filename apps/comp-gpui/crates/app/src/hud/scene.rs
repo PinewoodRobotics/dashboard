@@ -6,7 +6,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-use dash_core::drive_state::DriveState;
+use dash_core::dash::DriveState;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use host::view3d::View3d;

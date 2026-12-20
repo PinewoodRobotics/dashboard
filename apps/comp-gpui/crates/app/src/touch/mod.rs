@@ -354,7 +354,7 @@ impl Render for TouchScreen {
             }
         });
 
-        let connected = self.data.read(cx).nt_connected;
+        let connected = self.data.read(cx).nt_connected();
         let root = div()
             .relative()
             .w(u(W))

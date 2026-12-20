@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use dash_core::settings::connection::ENV_PATH;
 use dash_core::settings::worker::{self, Changed, Event};
 use dash_core::settings::{
-    ConnectionSettings, ControlsSettings, LayoutSettings, SettingsClient, SettingsService,
+    ConnectionSettings, LayoutSettings, SettingsClient, SettingsService,
     SharedSettingsStore, VisualSettings, WindowsSettings, default_app_settings_path,
     legacy_layout_path,
 };
@@ -134,7 +134,6 @@ pub fn install(data: &Entity<MockData>, loading: Loading, cx: &mut App) {
                 receive(event, cx);
                 if late {
                     eprintln!("comp-gpui: settings read after {:.1?}", started.elapsed());
-                    crate::autos::settings_arrived(cx);
                     crate::windows::settings_arrived(cx);
                 }
             });
@@ -230,17 +229,4 @@ pub fn layout(cx: &App) -> LayoutSettings {
 
 pub fn set_layout(layout: &LayoutSettings, cx: &mut App) {
     update(cx, |c| c.set_layout(layout));
-}
-
-pub fn selected_auto(cx: &App) -> String {
-    cx.try_global::<Settings>()
-        .map(|s| s.client.app.controls.selected_auto.clone())
-        .unwrap_or_default()
-}
-
-pub fn set_selected_auto(auto: &str, cx: &mut App) {
-    let controls = ControlsSettings {
-        selected_auto: auto.to_owned(),
-    };
-    update(cx, |c| c.set_controls(&controls));
 }

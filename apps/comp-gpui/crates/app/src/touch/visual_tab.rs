@@ -90,7 +90,7 @@ fn renderer_rows(data: &MockData, window: &Window, cx: &App) -> Vec<(&'static st
         Some(i) => format!("{} of {}", i + 1, displays.len()),
         None => format!("unknown of {}", displays.len()),
     };
-    let nt = if data.nt_connected {
+    let nt = if data.nt_connected() {
         match data.nt.rtt_ms() {
             Some(r) => format!("{} ({r:.1} ms)", data.nt.state.name()),
             None => data.nt.state.name().to_owned(),
@@ -303,7 +303,7 @@ pub fn render(
 
     page(
         ("visual-page", key),
-        data.nt_connected,
+        data.nt_connected(),
         header("Visual Settings", None, vec![reset, save]),
         vec![
             ("Rendering", rendering),

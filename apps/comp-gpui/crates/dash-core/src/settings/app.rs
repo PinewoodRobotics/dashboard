@@ -188,50 +188,18 @@ impl LayoutSettings {
     }
 }
 
-/// `selected_auto`: "" = nothing chosen, "NONE" = No Auto, else an auto name.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ControlsSettings {
-    pub selected_auto: String,
-}
-
-impl ControlsSettings {
-    pub fn normalize(raw: Option<&Value>) -> Self {
-        let Some(raw) = obj(raw) else {
-            return Self::default();
-        };
-        Self {
-            selected_auto: raw
-                .get("selected_auto")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_owned())
-                .unwrap_or_default(),
-        }
-    }
-
-    pub fn normalized(&self) -> Self {
-        Self::normalize(Some(&self.to_json()))
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("selected_auto".into(), self.selected_auto.clone().into());
-        Value::Object(m)
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppSettings {
     pub visual: VisualSettings,
     pub layout: LayoutSettings,
-    pub controls: ControlsSettings,
     pub windows: WindowsSettings,
     /// Every other top-level key, in file order (`migrations` among them).
     pub extra: Map<String, Value>,
 }
 
-const SECTIONS: [&str; 4] = ["visual", "layout", "controls", "windows"];
+const SECTIONS: [&str; 3] = ["visual", "layout", "windows"];
 /// Sections of removed features, dropped on load so they cannot linger.
-const RETIRED: [&str; 1] = ["map"];
+const RETIRED: [&str; 2] = ["map", "controls"];
 const MIGRATIONS: &str = "migrations";
 
 impl AppSettings {
@@ -242,7 +210,6 @@ impl AppSettings {
         Self {
             visual: VisualSettings::normalize(raw.get("visual")),
             layout: LayoutSettings::normalize(raw.get("layout")),
-            controls: ControlsSettings::normalize(raw.get("controls")),
             windows: WindowsSettings::normalize(raw.get("windows")),
             extra: raw
                 .iter()
@@ -258,7 +225,6 @@ impl AppSettings {
         let mut m = Map::new();
         m.insert("visual".into(), self.visual.to_json());
         m.insert("layout".into(), self.layout.to_json());
-        m.insert("controls".into(), self.controls.to_json());
         m.insert("windows".into(), self.windows.to_json());
         for (k, v) in &self.extra {
             m.insert(k.clone(), v.clone());
@@ -391,13 +357,6 @@ mod tests {
     }
 
     #[test]
-    fn controls_normalization() {
-        assert_eq!(ControlsSettings::normalize(None), ControlsSettings::default());
-        assert_eq!(n(ControlsSettings::normalize, json!({"selected_auto": "  Left 3  "})).selected_auto, "Left 3");
-        assert_eq!(ControlsSettings::default().to_json(), json!({"selected_auto": ""}));
-    }
-
-    #[test]
     fn settings_of_removed_features_are_dropped() {
         let s = AppSettings::normalize(Some(&json!({
             "map": {"mode": "driver", "angle": 0.9, "zoom": 0.0},
@@ -405,7 +364,7 @@ mod tests {
         })));
         let out = s.to_json();
         assert!(out.get("map").is_none(), "a saved driver camera is gone");
-        assert_eq!(out["controls"], json!({"selected_auto": "A"}), "and so is the intake speed");
+        assert!(out.get("controls").is_none(), "and so is the auto once kept here");
     }
 
     #[test]
@@ -424,7 +383,7 @@ mod tests {
         assert!(s.has_migration("m1") && !s.has_migration("m2"));
         let out = s.to_json();
         let keys: Vec<&String> = out.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["visual", "layout", "controls", "windows", "zzz", "migrations"]);
+        assert_eq!(keys, ["visual", "layout", "windows", "zzz", "migrations"]);
         assert_eq!(out["zzz"], json!({"a": 1}));
         assert_eq!(AppSettings::normalize(Some(&out)), s, "round trip");
         assert_eq!(AppSettings::normalize(Some(&json!([1]))), AppSettings::default());

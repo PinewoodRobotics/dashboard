@@ -4,10 +4,10 @@
 //! and Select button; and the list, nearest the hand: "No Auto", then every
 //! exported auto, then the autos the robot lists that the export lacks
 //! (selectable, no preview). A tap on the list views an auto, Select chooses
-//! it. Everything above the list has a fixed height, so rows never move under
-//! a finger. A popup covers the tab when another dashboard fights over the
-//! selection. Selection logic lives in `dash_core::selection_sync`; the
-//! export summary and Reload Autos are on the Settings tab ([`export_box`]).
+//! it, sending one `/dash/cmd` the robot must acknowledge. Everything above
+//! the list has a fixed height, so rows never move under a finger. Selection
+//! logic lives in `dash_core::dash::auto_select`; the export summary and
+//! Reload Autos are on the Settings tab ([`export_box`]).
 
 mod choice;
 mod export_box;
@@ -20,21 +20,21 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_core::autos::FreshnessLevel;
-use dash_core::selection_sync::{NONE, find_match, same_auto};
+use dash_core::dash::auto_select::{NONE, find_match};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use choice::{Choice, Tone, current_choice, title_of};
 pub(super) use export_box::export_box;
-use kit::{AMBER, Btn, Look, ROSE, ROSE_TEXT, text};
+use kit::{AMBER, Btn, Look, ROSE_TEXT, text};
 use preview::{Notes, PreviewState};
 
 use super::TouchScreen;
-use crate::autos::{AutoService, service};
+use crate::autos::service;
 use crate::icons::lucide;
 use crate::theme::{
-    ACCENT, BLACK, CARD, PANEL, SELECTED_FILL, TRANSPARENT, WHITE, ZINC_100, ZINC_300, ZINC_400,
-    ZINC_600, alpha, hex, touch_weight, u,
+    ACCENT, BLACK, CARD, PANEL, SELECTED_FILL, TRANSPARENT, WHITE, ZINC_300, ZINC_400, ZINC_600,
+    hex, u,
 };
 use crate::widgets::{Axis2, OnTap, Scroll, press_state, reveal_in_scroll, tappable};
 
@@ -44,14 +44,7 @@ const NO_AUTO_DETAIL: &str =
 const ROBOT_ONLY_DESC: &str = "On the robot: no preview, not exported";
 const ROBOT_ONLY_DETAIL: &str =
     "The robot has this auto, but the dashboard's export does not, so there is no preview.";
-const UNCONFIRMED_DESC: &str = "Saved choice: not exported, robot list unknown";
-const UNCONFIRMED_DETAIL: &str =
-    "Saved choice, not in the dashboard's export. Held back until a robot that has it connects.";
-const UNAVAILABLE_DESC: &str = "Saved choice: not available on this robot";
-const UNAVAILABLE_DETAIL: &str = "Saved choice, not available on this robot. It stays saved and is sent when a robot that has it connects.";
-const PATHS_DIFFER: &str =
-    "The robot's paths differ from this export: the preview may be out of date";
-const LOCK_TEXT: &str = "Auto selector locked while match is active.";
+const LOCK_TEXT: &str = "Locked: autos change only while the robot is parked";
 const AMBER_BG: Rgba = Rgba {
     r: 0.961,
     g: 0.62,
@@ -390,39 +383,23 @@ pub fn render(
             lib.display_name(n).to_owned()
         })
     };
-    let (
-        robot_only,
-        unconfirmed,
-        unavailable,
-        active,
-        robot_has,
-        locked,
-        conflict,
-        selected,
-        choice,
-    ) = s.read_link(cx, |sync, link| {
-        let active = sync.active_name(link);
-        let robot_only = sync.robot_only_names();
-        let unlisted = sync.held_back() && find_match(&sync.selected, &robot_only).is_none();
+    let (robot_only, active, robot_has, locked, choice) = s.read(cx, |sel, m, now| {
+        let active = sel.active_name(m);
         (
-            robot_only,
-            unlisted.then(|| sync.selected.clone()),
-            sync.unavailable(),
+            sel.robot_only_names(m),
             active.clone(),
-            sync.robot_known(link) && same_auto(&sync.robot_auto(link), &active),
-            sync.locked(link),
-            sync.conflict,
-            sync.selected.clone(),
-            current_choice(sync, link, title),
+            sel.robot_has(m, &active),
+            sel.locked(m),
+            current_choice(&sel.status(m, now), title),
         )
     });
-    let confirmed = robot_has && choice.tone != Tone::Bad;
+    let confirmed = robot_has && matches!(choice.tone, Tone::Good | Tone::Idle);
     let choice_title = if choice.name.is_empty() {
         "None chosen".to_owned()
     } else {
         title(&choice.name)
     };
-    let extra: Vec<String> = robot_only.iter().chain(&unconfirmed).cloned().collect();
+    let extra: Vec<String> = robot_only.clone();
 
     let viewing = state.update(cx, |st, _| {
         let known = |n: &String| n == NONE || names.contains(n) || extra.contains(n);
@@ -454,14 +431,7 @@ pub fn render(
         RowInfo {
             name: n.clone(),
             title: n.clone(),
-            desc: if robot_only.contains(n) {
-                ROBOT_ONLY_DESC
-            } else if unavailable {
-                UNAVAILABLE_DESC
-            } else {
-                UNCONFIRMED_DESC
-            }
-            .into(),
+            desc: ROBOT_ONLY_DESC.into(),
         }
     }));
 
@@ -476,7 +446,7 @@ pub fn render(
         Some(format!("failed:{viewing}"))
     };
 
-    let validity = s.read_link(cx, |sync, link| sync.validity(link, &viewing));
+    let validity = s.read(cx, |sel, m, _| sel.validity(m, &viewing));
     let mut warning = validity.text().to_owned();
     if warning.is_empty() && has_preview && !lib.auto_note(&viewing).is_empty() {
         warning = "Event copy broken: older preview".into();
@@ -484,7 +454,6 @@ pub fn render(
     let fresh = s.freshness(cx);
     if warning.is_empty() {
         match fresh.as_ref().map(|f| f.level) {
-            Some(FreshnessLevel::Differs) => warning = PATHS_DIFFER.into(),
             Some(FreshnessLevel::Old) => warning = export_old(&fresh.as_ref().unwrap().age),
             _ => {}
         }
@@ -492,7 +461,7 @@ pub fn render(
     let start = (s.model.inputs.pre_match && !locked)
         .then(|| s.model.start_check(&viewing))
         .flatten();
-    let button = s.read_link(cx, |sync, link| sync.button_for(link, &viewing));
+    let button = s.read(cx, |sel, m, now| sel.button_for(m, &viewing, now));
     let detail_title = if viewing == NONE {
         "No Auto".to_owned()
     } else {
@@ -502,12 +471,8 @@ pub fn render(
         (names.contains(&viewing) && detail_title != viewing).then(|| format!("{viewing}.auto"));
     let detail_desc = if viewing == NONE {
         NO_AUTO_DETAIL.to_owned()
-    } else if robot_only.contains(&viewing) {
-        ROBOT_ONLY_DETAIL.to_owned()
-    } else if is_extra && unavailable {
-        UNAVAILABLE_DETAIL.to_owned()
     } else if is_extra {
-        UNCONFIRMED_DETAIL.to_owned()
+        ROBOT_ONLY_DETAIL.to_owned()
     } else {
         lib.description(&viewing).to_owned()
     };
@@ -579,6 +544,8 @@ pub fn render(
         (Look::Solid(CARD), Some("lock"))
     } else if !button.enabled {
         (Look::Solid(CARD), None)
+    } else if button.retry {
+        (Look::Primary, Some("refresh-cw"))
     } else if button.selected && confirmed {
         (Look::Accent, Some("check"))
     } else if button.selected {
@@ -595,8 +562,7 @@ pub fn render(
         .on_tap(move |_, cx| {
             let v = select_view.clone();
             select_svc.update(cx, |s, cx| {
-                s.with_link(cx, |sync, link, now| sync.select(link, &v, now));
-                cx.notify();
+                s.select(&v, cx);
             })
         });
     if let Some(icon) = icon {
@@ -697,8 +663,6 @@ pub fn render(
         .child(list_probe)
         .child(list);
 
-    let popup = conflict.then(|| conflict_popup(key, &svc, &selected, locked));
-
     div()
         .relative()
         .size_full()
@@ -712,121 +676,6 @@ pub fn render(
         .child(preview)
         .child(select)
         .child(list_pane)
-        .children(popup)
-}
-
-/// "Auto Sync Conflict Detected": another dashboard keeps changing the
-/// robot's auto away from this one's choice.
-fn conflict_popup(
-    key: u64,
-    svc: &Entity<AutoService>,
-    selected: &str,
-    locked: bool,
-) -> Stateful<Div> {
-    let name = if selected.is_empty() { NONE } else { selected };
-    let lead = "Robot auto changed too many times in a short window while this dashboard was trying to enforce ";
-    let body = format!("{lead}{name}.");
-    let body = StyledText::new(body).with_highlights(vec![(
-        lead.len()..lead.len() + name.len(),
-        HighlightStyle {
-            font_weight: Some(touch_weight(600)),
-            ..Default::default()
-        },
-    )]);
-    let dismiss_svc = svc.clone();
-    let resync_svc = svc.clone();
-    let dismiss = Btn::new(("auto-dismiss", key), Look::Dialog)
-        .text("Dismiss")
-        .size(0., SELECT_H)
-        .full_width()
-        .on_tap(move |_, cx| {
-            dismiss_svc.update(cx, |s, cx| {
-                s.sync.dismiss_conflict();
-                s.sync.take_events();
-                cx.notify();
-            })
-        });
-    let resync = Btn::new(("auto-resync", key), Look::DialogPrimary)
-        .text("Resync Now")
-        .size(0., SELECT_H)
-        .full_width()
-        .disabled(locked)
-        .on_tap(move |_, cx| {
-            resync_svc.update(cx, |s, cx| {
-                s.with_link(cx, |sync, link, now| sync.resync(link, now));
-                cx.notify();
-            })
-        });
-    let shadow: Hsla = alpha(BLACK, 0.25).into();
-    div()
-        .id(("auto-conflict", key))
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .occlude()
-        .bg(alpha(BLACK, 0.7))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(u(24.))
-        .child(
-            div()
-                .w_full()
-                .bg(hex(0x1f1f1f))
-                .border(u(2.))
-                .border_color(alpha(ROSE, 0.7))
-                .p(u(24.))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(25.), shadow)
-                        .blur_radius(px(50.))
-                        .spread_radius(px(-12.)),
-                ])
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(u(16.))
-                        .child(div().mt(u(4.)).child(lucide("triangle-alert", 32., ROSE_TEXT)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(text("Auto Sync Conflict Detected", 34., 600, WHITE, 40.))
-                                .child(
-                                    div()
-                                        .mt(u(12.))
-                                        .text_size(u(24.))
-                                        .line_height(u(31.))
-                                        .text_color(ZINC_100)
-                                        .child(body),
-                                )
-                                .child(
-                                    text(
-                                        "Another dashboard is likely connected and fighting for auto selection.",
-                                        22.,
-                                        400,
-                                        ZINC_300,
-                                        27.5,
-                                    )
-                                    .mt(u(8.)),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt(u(24.))
-                        .flex()
-                        .flex_row()
-                        .gap(u(12.))
-                        .child(div().flex_1().min_w_0().child(dismiss))
-                        .child(div().flex_1().min_w_0().child(resync)),
-                ),
-        )
 }
 
 #[cfg(test)]

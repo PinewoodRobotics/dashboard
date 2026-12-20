@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use super::app::{
-    AppSettings, ControlsSettings, LayoutSettings, VisualSettings, WindowsSettings,
+    AppSettings, LayoutSettings, VisualSettings, WindowsSettings,
 };
 use super::connection::ConnectionSettings;
 use super::service::SettingsService;
@@ -26,7 +26,6 @@ pub enum Edit {
     HudScreen(i32),
     TouchScreen(i32),
     Layout(LayoutSettings),
-    Controls(ControlsSettings),
 }
 
 impl Edit {
@@ -37,7 +36,6 @@ impl Edit {
             Edit::HudScreen(v) => d.windows.hud_screen = *v,
             Edit::TouchScreen(v) => d.windows.touch_screen = *v,
             Edit::Layout(v) => d.layout = v.normalized(),
-            Edit::Controls(v) => d.controls = v.normalized(),
         }
         d.visual = d.visual.normalized();
         d.windows = d.windows.normalized();
@@ -141,7 +139,6 @@ fn run(
 pub struct Changed {
     pub visual: bool,
     pub layout: bool,
-    pub controls: bool,
     pub windows: bool,
     pub connection: bool,
 }
@@ -198,10 +195,6 @@ impl SettingsClient {
 
     pub fn set_layout(&mut self, v: &LayoutSettings) -> Changed {
         self.edit(vec![Edit::Layout(v.clone())])
-    }
-
-    pub fn set_controls(&mut self, v: &ControlsSettings) -> Changed {
-        self.edit(vec![Edit::Controls(v.clone())])
     }
 
     fn edit(&mut self, edits: Vec<Edit>) -> Changed {
@@ -262,7 +255,6 @@ impl SettingsClient {
         Changed {
             visual: self.app.visual != old.visual,
             layout: self.app.layout != old.layout,
-            controls: self.app.controls != old.controls,
             windows: self.app.windows != old.windows,
             connection: false,
         }
@@ -305,7 +297,6 @@ mod tests {
             let saved = json!({
                 "visual": {"render_scale": 0.5, "backdrop_blur": false},
                 "layout": {"pinned": ["howard"]},
-                "controls": {"selected_auto": "Saved"},
                 "windows": {"hud_screen": 2, "touch_screen": 1},
             });
             fs::write(&app, saved.to_string()).unwrap();
@@ -347,7 +338,7 @@ mod tests {
         assert!(!w.client.loaded());
         let changed = w.finish_loading();
         assert!(w.client.loaded());
-        assert!(changed.visual && changed.layout && changed.controls);
+        assert!(changed.visual && changed.layout);
         assert!(changed.windows && changed.connection);
         assert_eq!(w.client.app.layout.pinned, ["howard"]);
         assert_eq!(w.client.connection.nt.host, "10.0.0.9");
@@ -356,19 +347,18 @@ mod tests {
     #[test]
     fn edits_made_while_loading_win_and_the_rest_of_the_file_survives() {
         let mut w = World::new("worker-early");
-        let auto = ControlsSettings { selected_auto: "Picked".into() };
-        assert!(w.client.set_controls(&auto).controls);
+        let layout = LayoutSettings { pinned: Vec::new(), ..LayoutSettings::default() };
+        assert!(w.client.set_layout(&layout).layout);
         let windows = WindowsSettings { hud_screen: 0, ..WindowsSettings::default() };
         assert!(w.client.set_windows(&windows).windows);
         let changed = w.finish_loading();
-        assert!(!changed.controls, "what is on screen stays");
-        assert_eq!(w.client.app.controls, auto);
+        assert!(!changed.layout, "what is on screen stays");
+        assert_eq!(w.client.app.layout, layout);
         assert_eq!(w.client.app.windows, WindowsSettings { hud_screen: 0, touch_screen: 1 });
         assert!(w.client.flush(SOON));
         let file = w.file();
-        assert_eq!(file["controls"]["selected_auto"], "Picked");
+        assert_eq!(file["layout"]["pinned"], json!([]));
         assert_eq!(file["windows"], json!({"hud_screen": 0, "touch_screen": 1}));
-        assert_eq!(file["layout"]["pinned"], json!(["howard"]));
         assert_eq!(file["visual"]["render_scale"], 0.5);
     }
 
@@ -386,11 +376,11 @@ mod tests {
     fn quitting_waits_for_unsaved_edits_only() {
         let mut w = World::new("worker-quit");
         assert!(w.client.flush(Duration::ZERO), "nothing to save, nothing to wait for");
-        w.client.set_controls(&ControlsSettings { selected_auto: "A".into() });
+        w.client.set_layout(&LayoutSettings { pinned: Vec::new(), ..LayoutSettings::default() });
         assert!(!w.client.flush(Duration::ZERO), "the file is still being read");
         w.finish_loading();
         assert!(w.client.flush(SOON));
-        assert_eq!(w.file()["controls"]["selected_auto"], "A");
+        assert_eq!(w.file()["layout"]["pinned"], json!([]));
     }
 
     #[test]
