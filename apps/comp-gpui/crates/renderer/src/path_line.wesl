@@ -13,11 +13,21 @@ struct PathLine {
     start_fade: f32,
     // Meters before `end` over which it fades out.
     fade: f32,
+    // Shares of the width missing on either side at `start`, and the meters in which they come in.
+    cut_off: vec2<f32>,
+    widen: f32,
     // How much of each vertex's `drift` is left.
     drift: f32,
     // Meters above the carpet, or above the bump it crosses.
     lift: f32,
+    // How much nearer to the camera it counts for the depth test, as a share of its distance.
+    nearer: f32,
 }
+
+// Earlier parts of a path count as above later ones where it crosses itself, in this many meters
+// ahead of the robot.
+const ORDERED_M = 15.0;
+const NEARER_PER_M = 2.0e-5;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> line: PathLine;
 
@@ -39,16 +49,30 @@ fn vertex(
     let world = mesh_position_local_to_world(get_world_from_local(instance), local);
     var out: Fragment;
     out.clip = position_world_to_clip(world.xyz);
+    out.clip.z *= 1.0 + line.nearer + clamp(ORDERED_M + line.start - uv.x, 0.0, ORDERED_M) * NEARER_PER_M;
     out.uv = uv;
     return out;
 }
 
-@fragment
-fn fragment(in: Fragment) -> @location(0) vec4<f32> {
+fn coverage(in: Fragment) -> f32 {
     let along = clamp((in.uv.x - line.start) / fwidth(in.uv.x) + 0.5, 0.0, 1.0);
-    let edge = min(in.uv.y, 1.0 - in.uv.y);
+    let cut_off = line.cut_off * (1.0 - smoothstep(0.0, 1.0, (in.uv.x - line.start) / line.widen));
+    let edge = min(in.uv.y - cut_off.x, 1.0 - cut_off.y - in.uv.y);
     let across = clamp(edge / fwidth(in.uv.y) + 0.5, 0.0, 1.0);
     let open = smoothstep(0.0, 1.0, (in.uv.x - line.start) / max(line.start_fade, 1e-4));
     let ahead = smoothstep(0.0, 1.0, (line.end - in.uv.x) / line.fade);
-    return vec4(line.color.rgb, line.color.a * along * across * open * ahead);
+    return along * across * open * ahead;
+}
+
+@fragment
+fn fragment(in: Fragment) -> @location(0) vec4<f32> {
+    return vec4(line.color.rgb, line.color.a * coverage(in));
+}
+
+@fragment
+fn depth_only(in: Fragment) -> @location(0) vec4<f32> {
+    if coverage(in) < 0.999 {
+        discard;
+    }
+    return vec4<f32>(0.0);
 }

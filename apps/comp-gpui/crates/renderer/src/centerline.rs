@@ -5,9 +5,16 @@ const STEP_M: f64 = 0.02;
 const SMOOTHING_M: f64 = 0.18;
 /// Longer than any drive across the field; a garbled path must not exhaust memory.
 const MAX_LENGTH_M: f64 = 100.0;
-const ROBOT_HALF_M: f64 = 0.44;
+pub const ROBOT_HALF_M: f64 = 0.44;
 /// How far the ribbon reaches in under the robot, whose bumper then covers the cut.
 const TUCK_M: f64 = 0.12;
+/// How much of the cut the side of the robot covers where it reaches past it.
+const SIDE_TUCK_M: f64 = 0.03;
+/// How far behind its front edge on the path the robot may have the cut.
+const CUT_REACH_M: f64 = 0.9;
+/// How strongly the cut avoids showing, against staying near the front of the robot. Enough for a
+/// robot at 45 degrees, where each meter back hides 0.7 m more.
+const HIDING: f64 = 2.0;
 const ON_PATH_M: f64 = 0.5;
 /// Two paths at most this far apart are one path that was corrected.
 const SAME_PATH_M: f64 = 0.15;
@@ -27,6 +34,27 @@ impl Pose {
         let (sin, cos) = self.heading.sin_cos();
         let (x, y) = (x - self.x, y - self.y);
         (x * cos + y * sin).abs().max((y * cos - x * sin).abs()) - ROBOT_HALF_M
+    }
+
+    /// Which part of the line through `point`, in meters along `direction`, the robot covers.
+    /// Beside the robot it is empty, at the end nearer to it.
+    pub fn covers(&self, point: Point, direction: Point, [from, to]: [f64; 2]) -> [f64; 2] {
+        let (sin, cos) = self.heading.sin_cos();
+        let (x, y) = (point[0] - self.x, point[1] - self.y);
+        let [dx, dy] = direction;
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        for (at, change) in [
+            (x * cos + y * sin, dx * cos + dy * sin),
+            (y * cos - x * sin, dy * cos - dx * sin),
+        ] {
+            let half = ROBOT_HALF_M - SIDE_TUCK_M;
+            let change = change.abs().max(1e-9) * if change < 0.0 { -1.0 } else { 1.0 };
+            let (a, b) = ((-half - at) / change, (half - at) / change);
+            low = low.max(a.min(b));
+            high = high.min(a.max(b));
+        }
+        let middle = (low + high) / 2.0;
+        [low.min(middle), high.max(middle)].map(|end| end.clamp(from, to))
     }
 }
 
@@ -81,14 +109,22 @@ impl Centerline {
     }
 
     pub fn at(&self, along: f64) -> Point {
+        self.between(&self.points, along)
+    }
+
+    pub fn left_at(&self, along: f64) -> Point {
+        self.between(&self.left, along)
+    }
+
+    fn between(&self, values: &[Point], along: f64) -> Point {
         let next = self.along.partition_point(|&a| a < along);
         if next == 0 {
-            return self.points[0];
+            return values[0];
         }
-        if next == self.points.len() {
-            return self.points[next - 1];
+        if next == values.len() {
+            return values[next - 1];
         }
-        let (a, b) = (self.points[next - 1], self.points[next]);
+        let (a, b) = (values[next - 1], values[next]);
         let t = (along - self.along[next - 1]) / (self.along[next] - self.along[next - 1]);
         [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
@@ -125,11 +161,39 @@ impl Centerline {
         }
     }
 
-    pub fn leaves_robot_at(&self, travelled: f64, robot: Pose) -> f64 {
-        let mut before = (travelled, robot.distance_to(self.at(travelled)));
-        if before.1 > 0.0 {
+    /// Where to cut off a ribbon this wide so that the robot covers the cut: close to where the
+    /// path leaves it, but with both corners of the cut under it as well.
+    pub fn starts_at(&self, travelled: f64, robot: Pose, half_width: f64) -> f64 {
+        if robot.distance_to(self.at(travelled)) > 0.0 {
             return travelled;
         }
+        let front = self.leaves_robot_at(travelled, robot);
+        let cost = |along: f64| {
+            let (middle, left) = (self.at(along), self.left_at(along));
+            let shows = [-half_width, half_width]
+                .map(|aside| [0, 1].map(|axis| middle[axis] + left[axis] * aside))
+                .map(|corner| robot.distance_to(corner) + TUCK_M)
+                .into_iter()
+                .fold(0.0, f64::max);
+            HIDING * shows + (front - along).powi(2)
+        };
+        let steps = (front.min(CUT_REACH_M) / STEP_M) as usize;
+        let costs: Vec<f64> = (0..=steps)
+            .map(|i| cost(front - i as f64 * STEP_M))
+            .collect();
+        let best = (1..=steps).fold(0, |best, i| if costs[i] < costs[best] { i } else { best });
+        let refined = if best > 0 && best < steps {
+            let (before, after) = (costs[best - 1], costs[best + 1]);
+            let bend = (before + after - 2.0 * costs[best]).max(1e-12);
+            best as f64 + (before - after) / (2.0 * bend)
+        } else {
+            best as f64
+        };
+        front - refined * STEP_M
+    }
+
+    fn leaves_robot_at(&self, travelled: f64, robot: Pose) -> f64 {
+        let mut before = (travelled, robot.distance_to(self.at(travelled)));
         let first = self.along.partition_point(|&along| along <= travelled);
         for (&point, &along) in self.points[first..].iter().zip(&self.along[first..]) {
             let distance = robot.distance_to(point);
@@ -286,6 +350,8 @@ fn smooth(points: &[Point]) -> Vec<Point> {
 mod tests {
     use super::*;
 
+    const HALF_WIDTH: f64 = 0.35;
+
     fn line(points: &[[f32; 2]]) -> Centerline {
         Centerline::new(points).unwrap()
     }
@@ -350,18 +416,73 @@ mod tests {
         for i in 0..400 {
             let x = f64::from(i) * 0.01;
             let pose = robot(x, 0.0, 0.0);
-            let start = path.leaves_robot_at(path.follow(0.0, pose), pose);
+            let start = path.starts_at(path.follow(0.0, pose), pose, HALF_WIDTH);
             assert!((start - (x + ROBOT_HALF_M - TUCK_M)).abs() < 1e-6);
             if let Some(before) = before.replace(start) {
                 assert!((start - before - 0.01).abs() < 1e-6);
             }
         }
-        let turned = path.leaves_robot_at(1.0, robot(1.0, 0.0, std::f64::consts::FRAC_PI_4));
-        assert!((turned - (1.0 + ROBOT_HALF_M * 2f64.sqrt() - TUCK_M)).abs() < 1e-6);
         assert_eq!(
-            path.leaves_robot_at(5.9, robot(5.9, 0.0, 0.0)),
+            path.starts_at(5.9, robot(5.9, 0.0, 0.0), HALF_WIDTH),
             path.length()
         );
+    }
+
+    fn corners_outside(path: &Centerline, start: f64, robot: Pose) -> f64 {
+        let (middle, left) = (path.at(start), path.left_at(start));
+        [-HALF_WIDTH, HALF_WIDTH]
+            .map(|aside| [0, 1].map(|axis| middle[axis] + left[axis] * aside))
+            .map(|corner| robot.distance_to(corner))
+            .into_iter()
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    #[test]
+    fn the_cut_is_under_the_robot_however_it_is_turned() {
+        let straight = line(&[[0.0, 0.0], [6.0, 0.0]]);
+        let bent = line(&[[0.0, 0.0], [2.0, 0.0], [2.5, 0.5], [2.5, 4.0]]);
+        for path in [straight, bent] {
+            for turn in 0..360 {
+                let along = 1.0 + f64::from(turn) * 0.005;
+                let [x, y] = path.at(along);
+                let pose = robot(x, y, f64::from(turn).to_radians());
+                let start = path.starts_at(along, pose, HALF_WIDTH);
+                let outside = corners_outside(&path, start, pose);
+                assert!(outside < -0.04, "{turn} {start} {outside}");
+                assert!(start > along - 0.2, "{turn} {along} {start}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cut_glides_while_the_robot_spins_beside_its_path() {
+        let path = line(&[[0.0, 0.0], [6.0, 0.0]]);
+        for aside in [0.0, 0.05, 0.1, 0.2, 0.3] {
+            let mut before: Option<f64> = None;
+            for i in 0..720 {
+                let pose = robot(2.0, aside, (f64::from(i) * 0.5).to_radians());
+                let start = path.starts_at(2.0, pose, HALF_WIDTH);
+                if let Some(before) = before.replace(start) {
+                    assert!((start - before).abs() < 0.03, "{aside} {i}");
+                }
+                assert!(robot(2.0, aside, pose.heading).distance_to(path.at(start)) < 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_robot_covers_the_part_of_the_cut_that_is_under_it() {
+        let half = ROBOT_HALF_M - SIDE_TUCK_M;
+        let covers = |x: f64, y: f64, heading: f64| {
+            robot(x, y, heading).covers([0.0, 0.0], [0.0, 1.0], [-0.35, 0.35])
+        };
+        assert_eq!(covers(0.1, 0.0, 0.0), [-0.35, 0.35]);
+        let [low, high] = covers(0.0, 0.2, 0.0);
+        assert!((low - (0.2 - half)).abs() < 1e-9 && high == 0.35);
+        let [low, high] = covers(half, 0.0, std::f64::consts::FRAC_PI_4);
+        let reach = half * (2f64.sqrt() - 1.0);
+        assert!((low + reach).abs() < 1e-9 && (high - reach).abs() < 1e-9);
+        assert_eq!(covers(0.0, 1.0, 0.0), [0.35, 0.35]);
     }
 
     #[test]

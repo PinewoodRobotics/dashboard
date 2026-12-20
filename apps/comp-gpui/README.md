@@ -210,7 +210,10 @@ host sends with `Bridge3d::set_drive` and `set_planned_path`. Only `drive-sim` f
   it stands over the path, and is gone before the camera swings through it. `field_parts.rs` finds
   them by position, so it fits the 2026 field only.
 - `field-contact-shadow.png`, the darker carpet beside structures, is baked from the 2026 field too.
-- The path is 0.70 m wide. A replan within 15 cm slides into place, any other crossfades.
+- The path is 0.70 m wide. A replan within 15 cm slides into place, any other crossfades. It starts
+  where the robot covers both corners of its square end, and narrower if the robot is beside it.
+- On a bump the robot is raised and tilted until its bumper clears the ground. That comes from its
+  pose alone (`ground.rs`), and the camera does not follow it. The bumps are the 2026 field's.
 - One finger or the left mouse button turns the view around the robot, two fingers, the wheel or a
   trackpad pinch zoom it. It holds while a finger is down, and goes home 1 s after the last one
   lifts. The glide and return are the Electron dashboard's (`camera-rig/src/peek.rs`). A person

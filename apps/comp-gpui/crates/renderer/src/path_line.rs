@@ -8,7 +8,8 @@ use bevy::mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, Primit
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, VertexFormat,
+    AsBindGroup, ColorWrites, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    VertexFormat,
 };
 use bevy::shader::{Shader, ShaderRef};
 use dash_core::field::frame;
@@ -24,8 +25,9 @@ const WIDTH_M: f64 = 0.7;
 /// Enough that it bends over the edges of a bump.
 const SPANS_ACROSS: usize = 8;
 const LIFT_M: f32 = 0.012;
-/// Keeps a new path above the one it replaces.
-const NEWER_LIFT_M: f32 = 0.0005;
+/// Keeps a new path in front of the one it replaces, as a share of the distance to the camera. It
+/// is more than `path_line.wesl` sets the parts of one path apart by.
+const NEWER_IS_NEARER: f32 = 4.0e-4;
 /// The inner edge of a turn stops this close to its center, where it would begin to fold over.
 const INNER_EDGE: f64 = 0.98;
 const FADE_M: f64 = 1.4;
@@ -33,6 +35,9 @@ const FADE_SHARE: f64 = 0.35;
 /// Where a path starts away from the robot, because it is not driving it, that end fades as well.
 const LOOSE_FADE_M: f64 = 0.7;
 const LOOSE_AT_M: f64 = 0.3;
+/// A robot beside its path covers only part of the width at the start, so the ribbon starts that
+/// narrow and gets its full width in this length.
+const WIDEN_M: f64 = 0.6;
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
 /// A new path appears over the old one in this time, and then the old one goes as fast, so that
@@ -51,15 +56,34 @@ struct PathUniform {
     end: f32,
     start_fade: f32,
     fade: f32,
+    cut_off: Vec2,
+    widen: f32,
     drift: f32,
     lift: f32,
+    nearer: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+#[bind_group_data(Pass)]
 struct PathMaterial {
     #[uniform(0)]
     line: PathUniform,
     sort_bias: f32,
+    pass: Pass,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Pass {
+    /// Keeps a translucent path that crosses itself from showing twice at the crossing.
+    Depth,
+    #[default]
+    Surface,
+}
+
+impl From<&PathMaterial> for Pass {
+    fn from(material: &PathMaterial) -> Self {
+        material.pass
+    }
 }
 
 impl Material for PathMaterial {
@@ -71,8 +95,8 @@ impl Material for PathMaterial {
         SHADER.into()
     }
 
-    /// Depth is tested but not written, so a path that crosses itself stays solid: whatever is
-    /// drawn over it there has its color.
+    /// The surface does not write depth, so that the soft edges of a path that crosses itself lie
+    /// on the part below and not on the carpet.
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Blend
     }
@@ -89,7 +113,7 @@ impl Material for PathMaterial {
         _: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.vertex.buffers = vec![layout.0.get_layout(&[
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
@@ -98,6 +122,20 @@ impl Material for PathMaterial {
         ])?];
         descriptor.vertex.entry_point = Some("vertex".into());
         descriptor.primitive.cull_mode = None;
+        let is_depth = key.bind_group_data == Pass::Depth;
+        if let Some(fragment) = &mut descriptor.fragment {
+            fragment.entry_point = Some(if is_depth { "depth_only" } else { "fragment" }.into());
+            if is_depth {
+                for target in fragment.targets.iter_mut().flatten() {
+                    target.write_mask = ColorWrites::empty();
+                }
+            }
+        }
+        if is_depth && let Some(depth) = &mut descriptor.depth_stencil {
+            depth.depth_write_enabled = Some(true);
+            // As for the field: a hair behind the surface that is drawn after it.
+            depth.bias.constant = -8;
+        }
         Ok(())
     }
 }
@@ -186,9 +224,14 @@ impl PathLine {
     }
 }
 
-struct Ribbon {
+struct Layer {
+    pass: Pass,
     entity: Entity,
     material: Handle<PathMaterial>,
+}
+
+struct Ribbon {
+    layers: [Layer; 2],
     line: Option<Centerline>,
     /// Meters to the left of each point where the path ran before its last correction, of which
     /// `drift` is still to be made up.
@@ -199,33 +242,41 @@ struct Ribbon {
     travelled: f64,
     start: Option<f64>,
     start_fade: f64,
+    /// The shares of the width on the right and on the left that are missing at the start.
+    cut_off: [f64; 2],
     presence: f64,
     remaining: f64,
 }
 
 impl Ribbon {
     fn new(layers: &RenderLayers, world: &mut World) -> Self {
-        let material = world
-            .resource_mut::<Assets<PathMaterial>>()
-            .add(PathMaterial::default());
         let placeholder = Centerline::new(&[[0.0, 0.0], [1.0, 0.0]]).expect("two points");
         let left = vec![0.0; placeholder.points.len()];
         let mesh = world
             .resource_mut::<Assets<Mesh>>()
             .add(mesh(&placeholder, &left));
-        let entity = world
-            .spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material.clone()),
-                Transform::from_xyz(0.0, CARPET_Y, 0.0),
-                Visibility::Hidden,
-                NoFrustumCulling,
-                layers.clone(),
-            ))
-            .id();
+        let layers = [Pass::Depth, Pass::Surface].map(|pass| {
+            let material = world
+                .resource_mut::<Assets<PathMaterial>>()
+                .add(PathMaterial { pass, ..default() });
+            let entity = world
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(0.0, CARPET_Y, 0.0),
+                    Visibility::Hidden,
+                    NoFrustumCulling,
+                    layers.clone(),
+                ))
+                .id();
+            Layer {
+                pass,
+                entity,
+                material,
+            }
+        });
         Self {
-            entity,
-            material,
+            layers,
             line: None,
             left: Vec::new(),
             drift: 0.0,
@@ -233,6 +284,7 @@ impl Ribbon {
             travelled: 0.0,
             start: None,
             start_fade: 0.0,
+            cut_off: [0.0; 2],
             presence: 0.0,
             remaining: 1.0,
         }
@@ -274,7 +326,9 @@ impl Ribbon {
         let mesh = world
             .resource_mut::<Assets<Mesh>>()
             .add(mesh(&line, &self.left));
-        world.entity_mut(self.entity).insert(Mesh3d(mesh));
+        for layer in &self.layers {
+            world.entity_mut(layer.entity).insert(Mesh3d(mesh.clone()));
+        }
         self.line = Some(line);
         self.drift = 1.0;
         self.travelled = 0.0;
@@ -294,14 +348,29 @@ impl Ribbon {
                 Some(_) => line.follow(self.travelled, robot),
                 None => line.find(robot),
             };
-            let wanted = line.leaves_robot_at(self.travelled, robot);
+            let aside = line.left_at(self.travelled);
+            let here = line.along.partition_point(|&along| along < self.travelled);
+            let drift = self.left[here.min(self.left.len() - 1)] * self.drift;
+            // The same as moving the line to where it is drawn.
+            let robot = Pose {
+                x: robot.x - aside[0] * drift,
+                y: robot.y - aside[1] * drift,
+                ..robot
+            };
+            let half_width = WIDTH_M / 2.0;
+            let wanted = line.starts_at(self.travelled, robot, half_width);
             let most = RETRACT_M_PER_S * dt;
             let start = match self.start {
                 Some(start) => start + (wanted - start).clamp(-most, most),
                 None => wanted,
             };
-            let outside = robot.distance_to(line.at(start));
-            self.start_fade = LOOSE_FADE_M * (outside / LOOSE_AT_M).clamp(0.0, 1.0);
+            let middle = line.at(start);
+            let loose = (robot.distance_to(middle) / LOOSE_AT_M).clamp(0.0, 1.0);
+            self.start_fade = LOOSE_FADE_M * loose;
+            let [right, left] =
+                robot.covers(middle, line.left_at(start), [-half_width, half_width]);
+            self.cut_off =
+                [half_width + right, half_width - left].map(|m| m / WIDTH_M * (1.0 - loose));
             self.start = Some(start);
         }
         let left = (-dt / CORRECTION_S).exp();
@@ -327,37 +396,52 @@ impl Ribbon {
 
     fn show(&self, look: &camera_rig::PathLine, is_newest: bool, warm_up: bool, world: &mut World) {
         let opacity = look.opacity * self.presence * self.remaining;
-        let visible = opacity > 0.0 || warm_up;
-        let visibility = if visible {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if world.get(self.entity) != Some(&visibility) {
-            world.entity_mut(self.entity).insert(visibility);
-        }
-        if !visible {
-            return;
-        }
         let [r, g, b] = look.color.map(|c| c as f32);
         let start = self.start.unwrap_or(0.0);
         let above = if is_newest { 1.0 } else { 0.0 };
-        if let Some(mut material) = world
-            .resource_mut::<Assets<PathMaterial>>()
-            .get_mut(&self.material)
-        {
-            *material = PathMaterial {
-                line: PathUniform {
-                    color: Color::srgba(r, g, b, opacity as f32).into(),
-                    start: start as f32,
-                    start_fade: self.start_fade as f32,
-                    end: self.end() as f32,
-                    fade: fade(start, self.end()) as f32,
-                    drift: self.drift as f32,
-                    lift: LIFT_M + above * NEWER_LIFT_M,
-                },
-                sort_bias: PATH_SORT_BIAS + above * 1.0e3,
+        let line = PathUniform {
+            color: Color::srgba(r, g, b, opacity as f32).into(),
+            start: start as f32,
+            start_fade: self.start_fade as f32,
+            end: self.end() as f32,
+            fade: fade(start, self.end()) as f32,
+            cut_off: Vec2::from(self.cut_off.map(|share| share as f32)),
+            widen: WIDEN_M as f32,
+            drift: self.drift as f32,
+            lift: LIFT_M,
+            nearer: above * NEWER_IS_NEARER,
+        };
+        for layer in &self.layers {
+            let needed = match layer.pass {
+                Pass::Depth => opacity > 0.0 && opacity < 1.0,
+                Pass::Surface => opacity > 0.0,
             };
+            let visible = needed || warm_up;
+            let visibility = if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if world.get(layer.entity) != Some(&visibility) {
+                world.entity_mut(layer.entity).insert(visibility);
+            }
+            if !visible {
+                continue;
+            }
+            let order = match layer.pass {
+                Pass::Depth => 0.0,
+                Pass::Surface => 0.5e3,
+            };
+            if let Some(mut material) = world
+                .resource_mut::<Assets<PathMaterial>>()
+                .get_mut(&layer.material)
+            {
+                *material = PathMaterial {
+                    line,
+                    sort_bias: PATH_SORT_BIAS + above * 1.0e3 + order,
+                    pass: layer.pass,
+                };
+            }
         }
     }
 }
