@@ -37,7 +37,8 @@ struct Leap {
     sample: RobotPose,
     robot: RobotPose,
     glide: bool,
-    on_view_change: bool,
+    /// A cut the robot fades through: one it could not have driven, as the view changes.
+    fade: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -410,7 +411,7 @@ impl CameraRig {
                 sample: p,
                 robot: p,
                 glide: seen && reach <= PoseSmoother::SNAP_DISTANCE_M,
-                on_view_change: false,
+                fade: false,
             });
         }
         let last = self.sample_to;
@@ -435,7 +436,10 @@ impl CameraRig {
                     heading: at.heading + turned,
                 },
                 glide: false,
-                on_view_change: changing_view,
+                fade: changing_view
+                    && (reach > PoseSmoother::SNAP_DISTANCE_M
+                        || moved > LEAP_M
+                        || turned.abs() > LEAP_RAD),
             });
         }
         self.sample_to = p;
@@ -479,7 +483,7 @@ impl CameraRig {
             let turned = old_goal.minus(self.goal(self.view, &self.now))[AZIMUTH];
             self.offset[AZIMUTH].value += turned;
             self.turn_the_short_way();
-            if leap.on_view_change {
+            if leap.fade {
                 self.start_cut(drawn_heading);
             }
         }

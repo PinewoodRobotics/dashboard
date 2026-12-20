@@ -206,7 +206,7 @@ fn an_auto_preview_ending_away_from_the_robot_fades_it_out_as_it_was_and_in_wher
 }
 
 #[test]
-fn a_robot_is_never_faded_where_it_cuts_unseen_or_while_driving() {
+fn a_robot_is_never_faded_where_it_cuts_unseen_while_driving_or_in_a_spin() {
     let real = pose(5.0, 4.0, -2.0);
     let mut sim = Sim::new(FPS, input(Mode::Parked, real));
     sim.hold(1.0, input(Mode::Parked, real));
@@ -214,6 +214,13 @@ fn a_robot_is_never_faded_where_it_cuts_unseen_or_while_driving() {
     views.extend(sim.hold(1.0, input(Mode::Ai, pose(9.0, 2.0, 1.0))));
     views.extend(sim.hold(1.0, input(Mode::Human, pose(9.0, 2.0, 1.0))));
     views.extend(sim.hold(1.0, input(Mode::Human, pose(6.0, 6.0, -1.0))));
+    let spin = |mode, t: f64| {
+        let t = (t * 25.0).floor() / 25.0;
+        input(mode, pose(6.0, 6.0, wrap(-1.0 + 8.0 * t, -PI, PI)))
+    };
+    let change_s = 1.0 - 1.0 / FPS;
+    views.extend(sim.run(change_s, |t| spin(Mode::Ai, t)));
+    views.extend(sim.run(1.0, |t| spin(Mode::Human, change_s + t)));
     for (n, v) in views.iter().enumerate() {
         let r = v.robot_shown.unwrap();
         assert_eq!(r.opacity, 1.0, "frame {n}");
