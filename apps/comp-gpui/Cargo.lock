@@ -7364,6 +7364,7 @@ dependencies = [
  "png 0.18.1",
  "protocol",
  "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]

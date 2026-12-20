@@ -15,6 +15,8 @@ pub struct Options {
     pub gpu_frames: usize,
     pub color_bars: bool,
     pub log_stats: bool,
+    /// Direct3D 12 only: checks every GPU call, and prints the errors and a running count.
+    pub debug_layer: bool,
     /// Every frame moves the heads-up scene on by 1 / this many seconds, however long it took,
     /// which renders the same frames on any machine.
     pub step_hz: Option<f64>,
@@ -30,6 +32,7 @@ impl Options {
             gpu_frames: DEFAULT_GPU_FRAMES,
             color_bars: false,
             log_stats: false,
+            debug_layer: false,
             step_hz: None,
         };
         let mut args = args.into_iter();
@@ -43,6 +46,7 @@ impl Options {
                 "--gpu-frames" => options.gpu_frames = value()?.parse::<usize>()?.max(1),
                 "--color-bars" => options.color_bars = true,
                 "--log-stats" => options.log_stats = true,
+                "--debug-layer" => options.debug_layer = true,
                 "--step-hz" => options.step_hz = Some(value()?.parse()?),
                 // Orbit camera behavior; no camera here takes input.
                 "--no-idle-return" => {}
@@ -74,11 +78,13 @@ mod tests {
             "--field",
             "/models/field.glb",
             "--no-idle-return",
+            "--debug-layer",
         ])
         .unwrap();
         assert_eq!(options.port, 4242);
         assert_eq!(options.robot, Some("/models/robot one.glb".into()));
         assert_eq!(options.gpu_frames, DEFAULT_GPU_FRAMES);
+        assert!(options.debug_layer);
     }
 
     #[test]

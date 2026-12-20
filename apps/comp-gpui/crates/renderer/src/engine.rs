@@ -40,6 +40,8 @@ pub fn start() -> App {
                 ..default()
             })
             .set(RenderPlugin {
+                #[cfg(windows)]
+                render_creation: crate::d3d12::settings().into(),
                 synchronous_pipeline_compilation: true,
                 ..default()
             }),
@@ -77,6 +79,11 @@ pub fn start() -> App {
     }
     app.finish();
     app.cleanup();
+    #[cfg(windows)]
+    if let Err(error) = crate::d3d12::check(&app) {
+        eprintln!("renderer: {error:#}");
+        std::process::exit(1);
+    }
     app
 }
 
@@ -104,11 +111,14 @@ fn copy_to_slot(view: ViewQuery<(&ViewTarget, &CopyTo)>, mut context: RenderCont
     if source.size() != copy.slot.size() {
         return;
     }
-    context.command_encoder().copy_texture_to_texture(
+    let encoder = context.command_encoder();
+    encoder.copy_texture_to_texture(
         source.as_image_copy(),
         copy.slot.as_image_copy(),
         source.size(),
     );
+    #[cfg(windows)]
+    crate::slot::release_to_host(encoder, &copy.slot);
     copy.encoded_us.store(protocol::now_us(), Ordering::Relaxed);
 }
 
@@ -119,4 +129,6 @@ fn raise_thread_priority() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
+    #[cfg(windows)]
+    crate::d3d12::keep_full_speed();
 }

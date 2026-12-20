@@ -2,6 +2,10 @@
 //! rings of GPU textures it shares with this process. No window, no winit, no event loop.
 
 pub mod color_bars;
+#[cfg(windows)]
+mod d3d12;
+#[cfg(any(windows, test))]
+mod debug_log;
 mod engine;
 mod field_fade;
 mod heads_up;
@@ -17,5 +21,11 @@ mod view;
 pub use options::Options;
 
 pub fn run(options: Options) -> anyhow::Result<()> {
+    if options.debug_layer {
+        #[cfg(windows)]
+        d3d12::enable_debug_layer();
+        #[cfg(not(windows))]
+        anyhow::bail!("--debug-layer is for Direct3D 12; on macOS set MTL_DEBUG_LAYER=1 instead");
+    }
     producer::Producer::start(options)?.run()
 }

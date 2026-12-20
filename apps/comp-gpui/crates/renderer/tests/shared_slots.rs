@@ -1,12 +1,12 @@
 //! The renderer process against a stand-in host. Needs a GPU, and no models.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 mod common;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use common::{FakeHost, Image, read_slot};
+use common::{FakeHost, Image, Ring};
 use protocol::{
     DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, Scene, ToHost, ToProducer,
 };
@@ -44,7 +44,7 @@ fn colors_survive_the_trip_into_every_slot_and_through_a_resize() {
     slots.sort();
     assert_eq!(slots, [0, 1, 2, 3]);
     for slot in slots {
-        assert_bars(&read_slot(ring.ids[slot as usize]));
+        assert_bars(&ring.read(slot));
     }
 
     host.send(&ToProducer::Resize {
@@ -59,7 +59,7 @@ fn colors_survive_the_trip_into_every_slot_and_through_a_resize() {
         (2, 1001, 333)
     );
     let frame = host.frame(1, 2, TIMEOUT);
-    let image = read_slot(resized.ids[frame.slot as usize]);
+    let image = resized.read(frame.slot);
     assert_eq!((image.width, image.height), (1001, 333));
     assert_bars(&image);
 }
@@ -72,10 +72,11 @@ fn views_at_different_rates_are_complete_from_their_first_frame() {
     let mut rings = HashMap::new();
     let mut frames = [0; 2];
     while frames[1] < 30 {
-        match host.next(Instant::now() + TIMEOUT).expect("stalled") {
-            ToHost::Surfaces { view, ids, .. } => {
-                rings.insert(view, ids);
-            }
+        let message = host.next(Instant::now() + TIMEOUT).expect("stalled");
+        if let Some(ring) = Ring::from_message(host.child.id(), &message) {
+            rings.insert(ring.view, ring);
+        }
+        match message {
             ToHost::Frame {
                 view,
                 generation,
@@ -83,7 +84,7 @@ fn views_at_different_rates_are_complete_from_their_first_frame() {
                 seq,
                 ..
             } => {
-                assert_bars(&read_slot(rings[&view][slot as usize]));
+                assert_bars(&rings[&view].read(slot));
                 frames[view as usize - 1] += 1;
                 host.send(&ToProducer::Ack {
                     view,
@@ -92,7 +93,7 @@ fn views_at_different_rates_are_complete_from_their_first_frame() {
                     seq,
                 });
             }
-            ToHost::Status { .. } => {}
+            ToHost::Surfaces { .. } | ToHost::Status { .. } => {}
         }
     }
     assert!(frames[0] > frames[1] * 2, "{frames:?}");
@@ -209,7 +210,7 @@ fn inactive_views_send_nothing_and_reopened_ones_start_over() {
     let ring = host.ring(1, TIMEOUT);
     assert_eq!((ring.width, ring.height), (200, 320));
     let frame = host.frame(1, ring.generation, TIMEOUT);
-    assert_bars(&read_slot(ring.ids[frame.slot as usize]));
+    assert_bars(&ring.read(frame.slot));
 }
 
 #[test]
@@ -275,7 +276,7 @@ fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
             slot = host.frame(1, 1, TIMEOUT).slot;
         }
         // About 1.7 m ahead of the robot, seen from behind it.
-        let pixel = read_slot(ring.ids[slot as usize]).pixel(320, 144);
+        let pixel = ring.read(slot).pixel(320, 144);
         for (got, want) in pixel.into_iter().zip(want) {
             assert!(got.abs_diff(want) <= 1, "{mode:?}: {pixel:?}");
         }

@@ -2,24 +2,31 @@
 //! every frame acked at once.
 //!
 //! cargo run --release -p renderer --example fake_host -- robot|minimap|heads-up|cube WxH FPS SECONDS OUT.png
-//!     [renderer flags such as --robot PATH --field PATH]
+//!     [--compare] [renderer flags such as --robot PATH --field PATH]
+//!
+//! --compare reads every frame back and saves the ones that differ from the first, which a camera
+//! and robot at rest (robot, cube) never should. It costs frame rate.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn main() {
     use std::time::{Duration, Instant};
 
     use protocol::Scene;
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let compare = args.iter().any(|arg| arg == "--compare");
+    args.retain(|arg| arg != "--compare");
     let [scene, size, fps, seconds, out, flags @ ..] = args.as_slice() else {
         panic!(
-            "usage: fake_host robot|minimap|heads-up|cube WxH FPS SECONDS OUT.png [renderer flags]"
+            "usage: fake_host robot|minimap|heads-up|cube WxH FPS SECONDS OUT.png [--compare] \
+             [renderer flags]"
         );
     };
+    let out = std::path::Path::new(out);
     let scene = match scene.as_str() {
         "robot" => Scene::Robot,
         "minimap" => Scene::Minimap,
@@ -27,9 +34,15 @@ fn main() {
         _ => Scene::Cube,
     };
     let (width, height) = size.split_once('x').expect("size as WxH");
-    let renderer = std::env::current_exe()
-        .unwrap()
-        .with_file_name("../comp-renderer");
+    let exe = format!("comp-renderer{}", std::env::consts::EXE_SUFFIX);
+    let here = std::env::current_exe().unwrap();
+    let renderer = here
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .map(|folder| folder.join(&exe))
+        .find(|path| path.exists())
+        .expect("comp-renderer is neither beside this program nor one folder up");
     let launched = Instant::now();
     let mut host = common::FakeHost::launch(renderer.to_str().unwrap(), flags);
     if scene == Scene::HeadsUp {
@@ -50,14 +63,29 @@ fn main() {
         launched.elapsed().as_millis()
     );
 
-    let first_image = common::read_slot(ring.ids[first.slot as usize]);
+    let first_image = ring.read(first.slot);
 
     let start = Instant::now();
     let mut gpu_ms = Vec::new();
     let mut last = first;
+    let mut differing = 0;
     while start.elapsed().as_secs_f32() < seconds.parse().unwrap() {
         last = host.frame(1, ring.generation, Duration::from_secs(5));
         gpu_ms.push(last.gpu_ms);
+        if compare {
+            let image = ring.read(last.slot);
+            if image.rgba != first_image.rgba {
+                differing += 1;
+                println!(
+                    "frame {} differs, at {:.1} s",
+                    last.seq,
+                    start.elapsed().as_secs_f32()
+                );
+                if differing <= 20 {
+                    image.save(&out.with_extension(format!("{}.png", last.seq)));
+                }
+            }
+        }
     }
     if !gpu_ms.is_empty() {
         gpu_ms.sort_by(f32::total_cmp);
@@ -68,13 +96,16 @@ fn main() {
             gpu_ms[gpu_ms.len() * 95 / 100]
         );
     }
-    let image = common::read_slot(ring.ids[last.slot as usize]);
+    if compare {
+        println!("{differing} of {} frames differ", gpu_ms.len());
+    }
+    let image = ring.read(last.slot);
     if scene == Scene::Robot {
         let same = image.rgba == first_image.rgba;
         println!("first and last frame identical: {same}");
     }
-    image.save(std::path::Path::new(out));
+    image.save(out);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() {}

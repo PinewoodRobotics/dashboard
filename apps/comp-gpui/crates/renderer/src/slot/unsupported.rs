@@ -3,7 +3,13 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 
 use super::Slot;
 
-pub fn create(_device: &RenderDevice, _width: u32, _height: u32) -> Result<Slot> {
+pub fn create(
+    _device: &RenderDevice,
+    _view: u32,
+    _generation: u32,
+    _width: u32,
+    _height: u32,
+) -> Result<Slot> {
     bail!("the Bevy renderer has no shared textures on this platform yet")
 }
 

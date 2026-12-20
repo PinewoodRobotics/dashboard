@@ -2,15 +2,22 @@
 //! slots from this process the way the host's GPU does.
 #![allow(dead_code)]
 
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac::read;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win::read;
+
 use std::io::{BufReader, BufWriter};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command};
-use std::ptr;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 use protocol::{Scene, ToHost, ToProducer};
 
 pub struct FakeHost {
@@ -21,10 +28,39 @@ pub struct FakeHost {
 
 #[derive(Debug, Clone)]
 pub struct Ring {
+    pub producer_pid: u32,
+    pub view: u32,
     pub generation: u32,
     pub width: u32,
     pub height: u32,
     pub ids: Vec<u32>,
+}
+
+impl Ring {
+    pub fn from_message(producer_pid: u32, message: &ToHost) -> Option<Self> {
+        let ToHost::Surfaces {
+            view,
+            generation,
+            width,
+            height,
+            ids,
+        } = message
+        else {
+            return None;
+        };
+        Some(Self {
+            producer_pid,
+            view: *view,
+            generation: *generation,
+            width: *width,
+            height: *height,
+            ids: ids.clone(),
+        })
+    }
+
+    pub fn read(&self, slot: u32) -> Image {
+        read(self, slot)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -113,23 +149,14 @@ impl FakeHost {
     pub fn ring(&self, view: u32, timeout: Duration) -> Ring {
         let deadline = Instant::now() + timeout;
         loop {
-            match self.next(deadline).expect("no surfaces in time") {
-                ToHost::Surfaces {
-                    view: v,
-                    generation,
-                    width,
-                    height,
-                    ids,
-                } if v == view => {
-                    return Ring {
-                        generation,
-                        width,
-                        height,
-                        ids,
-                    };
-                }
-                ToHost::Status { message } => eprintln!("status: {message}"),
-                _ => {}
+            let message = self.next(deadline).expect("no surfaces in time");
+            if let Some(ring) = Ring::from_message(self.child.id(), &message)
+                && ring.view == view
+            {
+                return ring;
+            }
+            if let ToHost::Status { message } = message {
+                eprintln!("status: {message}");
             }
         }
     }
@@ -177,25 +204,5 @@ impl Drop for FakeHost {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-pub fn read_slot(id: u32) -> Image {
-    let surface = IOSurfaceRef::lookup(id).expect("the slot's IOSurface is not global");
-    let (width, height) = (surface.width(), surface.height());
-    let mut rgba = Vec::with_capacity(width * height * 4);
-    unsafe {
-        surface.lock(IOSurfaceLockOptions::ReadOnly, ptr::null_mut());
-        let base = surface.base_address().as_ptr().cast::<u8>();
-        for y in 0..height {
-            let row = base.add(y * surface.bytes_per_row());
-            rgba.extend_from_slice(std::slice::from_raw_parts(row, width * 4));
-        }
-        surface.unlock(IOSurfaceLockOptions::ReadOnly, ptr::null_mut());
-    }
-    Image {
-        width: width as u32,
-        height: height as u32,
-        rgba,
     }
 }

@@ -110,12 +110,13 @@ impl View {
             return Ok(None);
         }
         let device = world.resource::<RenderDevice>().clone();
+        let generation = self.generation + 1;
         self.slots = (0..RING_SLOTS)
-            .map(|_| slot::create(&device, size.x, size.y))
+            .map(|_| slot::create(&device, self.id, generation, size.x, size.y))
             .collect::<Result<_>>()?;
         self.ring = RingState::new(self.slots.len(), self.max_ahead);
         self.size = size;
-        self.generation += 1;
+        self.generation = generation;
 
         // Only the size and format of a camera's target matter when its output is skipped.
         let placeholder = device.create_texture(&TextureDescriptor {

@@ -27,7 +27,7 @@ mod run {
     use drive_sim::{DURATION_S, DriveSim};
     use protocol::{Scene, ToProducer};
 
-    use super::common::{FakeHost, read_slot};
+    use super::common::FakeHost;
 
     pub fn main() {
         let mut args = std::env::args().skip(1);
@@ -74,7 +74,7 @@ mod run {
         for index in 0..count {
             let t = from + f64::from(index) / f64::from(fps);
             let frame = host.unacked_frame(1, ring.generation, Duration::from_secs(60));
-            let image = read_slot(ring.ids[frame.slot as usize]);
+            let image = ring.read(frame.slot);
             if let Some(encoder) = &mut encoder {
                 let pipe = encoder.stdin.as_mut().unwrap();
                 pipe.write_all(&image.rgba).unwrap();

@@ -43,7 +43,13 @@ fn create_surface(width: u32, height: u32) -> Result<CFRetained<IOSurfaceRef>> {
     unsafe { IOSurfaceRef::new(properties.as_opaque()) }.context("IOSurfaceCreate failed")
 }
 
-pub fn create(device: &RenderDevice, width: u32, height: u32) -> Result<Slot> {
+pub fn create(
+    device: &RenderDevice,
+    _view: u32,
+    _generation: u32,
+    width: u32,
+    height: u32,
+) -> Result<Slot> {
     let surface = create_surface(width, height)?;
     let descriptor = MTLTextureDescriptor::new();
     unsafe {
