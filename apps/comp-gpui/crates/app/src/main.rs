@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod anim;
 mod assets;
@@ -12,6 +13,7 @@ mod edge_swipes;
 mod hud;
 mod icons;
 mod input;
+mod log_file;
 mod match_feed;
 mod mock;
 mod nt_source;
@@ -128,6 +130,28 @@ fn parse_args() -> anyhow::Result<Args> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let log = log_file::capture_if_detached();
+    #[cfg(windows)]
+    host::win_log::install_stderr_logger();
+    let result = run();
+    if let (Err(error), Some(log)) = (&result, &log) {
+        show_fatal(&format!("{error:#}\n\nLog: {}", log.display()));
+    }
+    result
+}
+
+#[cfg(windows)]
+fn show_fatal(text: &str) {
+    use ::windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use ::windows::core::{HSTRING, w};
+    let text = HSTRING::from(text);
+    unsafe { MessageBoxW(None, &text, w!("PWRUP Dashboard"), MB_ICONERROR | MB_OK) };
+}
+
+#[cfg(not(windows))]
+fn show_fatal(_: &str) {}
+
+fn run() -> anyhow::Result<()> {
     let args = parse_args()?;
     input::set_mouse_as_touch(args.mouse_as_touch);
     let renderer = args

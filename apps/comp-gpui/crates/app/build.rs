@@ -10,6 +10,9 @@ fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_icon();
+    }
 
     let mut gifs: Vec<PathBuf> = fs::read_dir(&src)
         .map(|rd| {
@@ -43,6 +46,20 @@ fn main() {
     }
     table.push(']');
     fs::write(out.join("path_overview.rs"), table).unwrap();
+}
+
+fn embed_icon() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows");
+    for file in ["comp-gpui.rc", "comp-gpui.ico"] {
+        println!("cargo:rerun-if-changed={}", dir.join(file).display());
+    }
+    embed_resource::compile_for(
+        dir.join("comp-gpui.rc"),
+        ["comp-gpui"],
+        embed_resource::NONE,
+    )
+    .manifest_optional()
+    .unwrap();
 }
 
 /// The GIF's first frame composited onto a transparent canvas, as PNG: the

@@ -33,6 +33,8 @@ pub struct Renderer {
 /// Starts the renderer. It needs no GPUI, so it can load while the app does.
 pub fn launch() -> Option<Renderer> {
     let config = GodotConfig::heads_up_from_env();
+    let (robot, field) = (config.robot_glb.display(), config.field_glb.display());
+    eprintln!("comp-gpui: 3D models {robot} and {field}");
     let mut has_models = true;
     for path in [&config.robot_glb, &config.field_glb] {
         if !path.exists() {

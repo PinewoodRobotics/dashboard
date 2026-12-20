@@ -278,12 +278,14 @@ dependencies = [
  "anyhow",
  "dash-core",
  "drive-sim",
+ "embed-resource",
  "futures",
  "gif 0.14.2",
  "gpui-kit",
  "gpui-pre",
  "host",
  "image",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -293,6 +295,14 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "app-icon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "resvg 0.45.1",
 ]
 
 [[package]]
@@ -1845,6 +1855,13 @@ name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
+name = "bundle"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+]
 
 [[package]]
 name = "bytemuck"

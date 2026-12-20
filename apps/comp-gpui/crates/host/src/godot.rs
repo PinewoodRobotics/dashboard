@@ -94,36 +94,23 @@ impl GodotConfig {
         }
     }
 
-    /// comp-renderer with the lighter models in `models/light`, or with the originals if those
-    /// are missing or `PWRUP_MODELS=original`. `PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` still win.
+    /// comp-renderer with the lighter models: a packaged build's `models` folder first, then
+    /// `models/light`, or comp-godot's originals if neither is there or `PWRUP_MODELS=original`.
+    /// `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` still win.
     pub fn heads_up_from_env() -> Self {
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let light = ["robot-close.glb", "robot-drive.glb", "field.glb"]
-            .map(|name| app.join("models/light").join(name));
-        let merged =
-            ["robot.glb", "field.glb"].map(|name| app.join("../comp-godot/assets/models").join(name));
-        let mut config = Self {
+        let config = Self::from_env();
+        let models = HeadsUpModels::find(
+            |key| std::env::var_os(key),
+            &bundled_model_dirs(&config.lib_dir),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        );
+        Self {
             renderer: Renderer::Bevy,
-            ..Self::from_env()
-        };
-        let wants_original = std::env::var_os("PWRUP_MODELS").is_some_and(|v| v == "original");
-        let (robot, far, field) = if !wants_original && light.iter().all(|path| path.exists()) {
-            let [close, drive, field] = light;
-            (close, Some(drive), field)
-        } else if merged.iter().all(|path| path.exists()) {
-            let [robot, field] = merged;
-            (robot, None, field)
-        } else {
-            return config;
-        };
-        if std::env::var_os("PWRUP_ROBOT_GLB").is_none() {
-            config.robot_glb = robot;
-            config.robot_far_glb = far;
+            robot_glb: models.robot,
+            robot_far_glb: models.robot_far,
+            field_glb: models.field,
+            ..config
         }
-        if std::env::var_os("PWRUP_FIELD_GLB").is_none() {
-            config.field_glb = field;
-        }
-        config
     }
 
     fn command(&self, port: u16) -> Command {
@@ -141,6 +128,8 @@ impl GodotConfig {
             command.arg("--robot-far").arg(far);
         }
         command.args(&self.extra_args);
+        #[cfg(windows)]
+        hide_console(&mut command);
         command
     }
 
@@ -161,6 +150,73 @@ impl GodotConfig {
             command.env("DYLD_INSERT_LIBRARIES", hook);
         }
         command
+    }
+}
+
+/// A console child of a host without a console would open a console window of its own.
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    use windows::Win32::System::{Console::GetConsoleWindow, Threading::CREATE_NO_WINDOW};
+    if unsafe { GetConsoleWindow() }.0.is_null() {
+        command.creation_flags(CREATE_NO_WINDOW.0);
+    }
+}
+
+/// Where a packaged build keeps the light set: beside the executable, or in the app bundle's
+/// `Contents/Resources`.
+fn bundled_model_dirs(exe_dir: &Path) -> [PathBuf; 2] {
+    [exe_dir.join("models"), exe_dir.join("../Resources/models")]
+}
+
+#[derive(Debug, PartialEq)]
+struct HeadsUpModels {
+    robot: PathBuf,
+    robot_far: Option<PathBuf>,
+    field: PathBuf,
+}
+
+impl HeadsUpModels {
+    const LIGHT: [&str; 3] = ["robot-close.glb", "robot-drive.glb", "field.glb"];
+
+    fn find(env: impl Fn(&str) -> Option<OsString>, bundled: &[PathBuf], app: &Path) -> Self {
+        let wants_original = env("PWRUP_MODELS").is_some_and(|v| v == "original");
+        let light_dirs = bundled.iter().cloned().chain([app.join("models/light")]);
+        let light = light_dirs
+            .filter(|_| !wants_original)
+            .map(|dir| Self::LIGHT.map(|name| dir.join(name)))
+            .find(|set| set.iter().all(|path| path.exists()))
+            .map(|[close, drive, field]| (close, Some(drive), field));
+        let merged = || {
+            let set = ["robot.glb", "field.glb"]
+                .map(|name| app.join("../comp-godot/assets/models").join(name));
+            set.iter().all(|path| path.exists()).then(|| {
+                let [robot, field] = set;
+                (robot, None, field)
+            })
+        };
+        let (mut robot, mut robot_far, mut field) = light.or_else(merged).unwrap_or_else(|| {
+            (
+                app.join("models/Robot-Full.glb"),
+                None,
+                app.join("../comp/cad-assets/field-2026.glb"),
+            )
+        });
+        if let Some(path) = env("PWRUP_ROBOT_GLB") {
+            robot = path.into();
+            robot_far = None;
+        }
+        if let Some(path) = env("PWRUP_ROBOT_DRIVE_GLB") {
+            robot_far = Some(path.into());
+        }
+        if let Some(path) = env("PWRUP_FIELD_GLB") {
+            field = path.into();
+        }
+        Self {
+            robot,
+            robot_far,
+            field,
+        }
     }
 }
 
@@ -448,4 +504,137 @@ fn newest_source_mtime(dir: &Path) -> Result<SystemTime> {
         }
     }
     Ok(newest)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("host-models-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("app")).unwrap();
+            fs::create_dir_all(root.join("bundle/MacOS")).unwrap();
+            Self(root)
+        }
+
+        fn touch(&self, files: &[impl AsRef<Path>]) {
+            for file in files {
+                let path = self.0.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"").unwrap();
+            }
+        }
+
+        fn light(&self, dir: &str) {
+            self.touch(&HeadsUpModels::LIGHT.map(|name| format!("{dir}/{name}")));
+        }
+
+        fn find(&self, env: &[(&str, &str)]) -> HeadsUpModels {
+            let env: HashMap<String, OsString> = env
+                .iter()
+                .map(|(k, v)| (k.to_string(), OsString::from(v)))
+                .collect();
+            let bundled = bundled_model_dirs(&self.0.join("bundle/MacOS"));
+            HeadsUpModels::find(|key| env.get(key).cloned(), &bundled, &self.0.join("app"))
+        }
+
+        fn path(&self, path: &str) -> PathBuf {
+            self.0.join(path)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_bundle_beats_the_developer_models() {
+        let tree = Tree::new("bundle");
+        tree.light("bundle/Resources/models");
+        tree.light("app/models/light");
+        let found = tree.find(&[]);
+        assert_eq!(
+            found.robot,
+            tree.path("bundle/MacOS/../Resources/models/robot-close.glb")
+        );
+        assert_eq!(
+            found.robot_far,
+            Some(tree.path("bundle/MacOS/../Resources/models/robot-drive.glb"))
+        );
+        assert_eq!(
+            found.field,
+            tree.path("bundle/MacOS/../Resources/models/field.glb")
+        );
+
+        tree.light("bundle/MacOS/models");
+        assert_eq!(
+            tree.find(&[]).field,
+            tree.path("bundle/MacOS/models/field.glb")
+        );
+    }
+
+    #[test]
+    fn an_incomplete_bundle_falls_back_to_the_developer_models() {
+        let tree = Tree::new("incomplete");
+        tree.touch(&["bundle/MacOS/models/field.glb"]);
+        tree.light("app/models/light");
+        assert_eq!(
+            tree.find(&[]).field,
+            tree.path("app/models/light/field.glb")
+        );
+    }
+
+    #[test]
+    fn original_skips_every_light_set() {
+        let tree = Tree::new("original");
+        tree.light("bundle/MacOS/models");
+        tree.touch(&[
+            "comp-godot/assets/models/robot.glb",
+            "comp-godot/assets/models/field.glb",
+        ]);
+        let found = tree.find(&[("PWRUP_MODELS", "original")]);
+        assert_eq!(
+            found.robot,
+            tree.path("app/../comp-godot/assets/models/robot.glb")
+        );
+        assert_eq!(found.robot_far, None);
+    }
+
+    #[test]
+    fn variables_win_per_file() {
+        let tree = Tree::new("variables");
+        tree.light("bundle/MacOS/models");
+        let found = tree.find(&[("PWRUP_ROBOT_GLB", "/r.glb")]);
+        assert_eq!(found.robot, PathBuf::from("/r.glb"));
+        assert_eq!(found.robot_far, None);
+        assert_eq!(found.field, tree.path("bundle/MacOS/models/field.glb"));
+
+        let found = tree.find(&[
+            ("PWRUP_ROBOT_DRIVE_GLB", "/d.glb"),
+            ("PWRUP_FIELD_GLB", "/f.glb"),
+        ]);
+        assert_eq!(
+            found.robot,
+            tree.path("bundle/MacOS/models/robot-close.glb")
+        );
+        assert_eq!(found.robot_far, Some(PathBuf::from("/d.glb")));
+        assert_eq!(found.field, PathBuf::from("/f.glb"));
+    }
+
+    #[test]
+    fn nothing_found_names_the_missing_defaults() {
+        let tree = Tree::new("nothing");
+        let found = tree.find(&[]);
+        assert_eq!(found.robot, tree.path("app/models/Robot-Full.glb"));
+        assert!(!found.robot.exists());
+    }
 }

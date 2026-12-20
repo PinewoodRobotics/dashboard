@@ -30,9 +30,10 @@ started again; if it or the models are missing, a small note says so and the res
   `crates/app/src/chime.rs` (NSSound on macOS, PlaySound on Windows); `--mute` turns it off and
   `cargo run -p dash-core --example chime_wav -- DIR` writes both as WAV files.
 - **Models** are not in git. The default is the lighter set, `models/light/robot-close.glb` (parked
-  or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`.
-  `PWRUP_MODELS=original`, or a missing light set, uses comp-godot's merged originals;
-  `PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` name any other file.
+  or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`. A packaged build looks
+  for the same three files in `models` beside the executable, or in the app's `Contents/Resources/models`,
+  before `models/light`. `PWRUP_MODELS=original`, or no light set, uses comp-godot's merged
+  originals; `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
 - `--log-3d=SECONDS` prints frame rates, GPU time and frame age of the view, and how many presents
   since launch showed the same 3D frame as the one before (`repeated total`).
 - The still has to be drawn again when the parked camera, the look or the robot changes:
@@ -58,6 +59,30 @@ rasterize the same on macOS and Windows. `uv run tools/sf-symbols/export.py` reg
 `crates/app/src/icons/glyphs.rs` from the bundled `SF-Pro-400.ttf` after a code point is added to
 the `sf` module in `crates/app/src/icons.rs`. SF Pro stays bundled as a text font for the
 placeholder screen.
+
+## Packaging
+
+```sh
+cargo build --release --target aarch64-apple-darwin -p app -p renderer
+cargo run -p bundle -- --target aarch64-apple-darwin --models models/light --out dist
+```
+
+`crates/bundle` makes `pwrup-dashboard-<version>-<os>-<arch>.zip` from a release build, the version
+being `crates/app`'s. For macOS (on a Mac, `aarch64-apple-darwin` or `x86_64-apple-darwin`) it holds
+an ad-hoc signed `PWRUP Dashboard.app` with `comp-renderer` and the models inside, and a README.
+For Windows (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`) it holds a `PWRUP Dashboard`
+folder with both executables, `models`, a README and, given `--dxc-dir`, `dxcompiler.dll` and `dxil.dll`.
+`--bin-dir` points at the binaries when they are not in `target/<triple>/release`; `--help` lists the rest.
+The user READMEs are `packaging/*/README.txt`.
+
+A release `comp-gpui.exe` is a GUI program: no console window, and `comp-renderer` starts without one
+either. Started from Explorer or Finder (no stderr), the app writes its output and the renderer's to
+`%LOCALAPPDATA%\PWRUP Dashboard\logs\comp-gpui.log` or `~/Library/Logs/PWRUP Dashboard/comp-gpui.log`,
+keeping the run before as `comp-gpui.previous.log`. Debug builds stay console programs.
+
+The icons come from `packaging/icon.svg` (the dock logo on a plate): `cargo run -p app-icon` renders
+`packaging/macos/AppIcon.icns` and `packaging/windows/comp-gpui.ico`, which `crates/app/build.rs`
+embeds in `comp-gpui.exe`.
 
 ## 3D bridge
 
@@ -744,8 +769,8 @@ All commands run in PowerShell from `apps\comp-gpui`.
   because its build script only compiles the HLSL with `fxc.exe` when the build machine is
   Windows (`couldn't find file .../out/shaders_bytes.rs`), and a cross check of `gpui-pre` needs a
   stand-in for `llvm-rc` (on Windows it uses the SDK's `rc.exe`).
-- `comp-gpui.exe` and `host.exe` are console programs, so starting them from Explorer or a
-  shortcut also opens a console window.
+- `host.exe` and debug builds of `comp-gpui.exe` are console programs, so starting them from
+  Explorer or a shortcut also opens a console window.
 - Closing a host window logs a few `Invalid window handle` errors from GPUI's own window
   teardown (`RevokeDragDrop` and `DestroyWindow` on a window that is already gone); harmless.
 - In the host shell, a click on the drawer button of an inactive window activated it without
