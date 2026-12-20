@@ -148,7 +148,7 @@ mod run {
     fn draw_finger(image: &mut Image, [x, y]: [f32; 2]) {
         let scale = image.width as f32 / touches::VIEW[0];
         let (x, y, radius) = (x * scale, y * scale, 18.0 * scale);
-        for (index, pixel) in image.rgba.chunks_exact_mut(4).enumerate() {
+        for (index, pixel) in image.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let index = index as u32;
             let (px, py) = (index % image.width, index / image.width);
             let distance = (px as f32 - x).hypot(py as f32 - y);

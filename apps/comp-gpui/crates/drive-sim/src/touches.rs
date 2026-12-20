@@ -70,9 +70,8 @@ impl Finger {
         self.way.windows(2).find_map(|leg| {
             let [(t0, x0, y0), (t1, x1, y1)] = [leg[0], leg[1]];
             let share = ((t - t0) / (t1 - t0)) as f32;
-            (t0..t1)
-                .contains(&t)
-                .then(|| [x0 + (x1 - x0) * share, y0 + (y1 - y0) * share])
+            let down = (t0..t1).contains(&t);
+            down.then(|| [x0 + (x1 - x0) * share, y0 + (y1 - y0) * share])
         })
     }
 
