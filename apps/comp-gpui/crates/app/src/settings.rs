@@ -1,5 +1,5 @@
 //! The settings service as a GPUI global. Screens keep reading the mirrored
-//! values from `MockData` (`connection`, `map`, `visual`); writes go through
+//! values from `MockData` (`connection`, `visual`); writes go through
 //! here so they are normalized, persisted and mirrored back in one step.
 
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use dash_core::settings::connection::ENV_PATH;
 use dash_core::settings::{
-    ConnectionSettings, LayoutSettings, MapSettings, Section, SettingsService,
+    ConnectionSettings, LayoutSettings, Section, SettingsService,
     SharedSettingsStore, VisualSettings, WindowsSettings, default_app_settings_path,
     legacy_layout_path,
 };
@@ -83,7 +83,7 @@ pub fn install(data: &Entity<MockData>, opts: Options, cx: &mut App) {
         data: data.clone(),
         epoch: Instant::now(),
     });
-    mirror(cx, &[Section::Connection, Section::Map, Section::Visual]);
+    mirror(cx, &[Section::Connection, Section::Visual]);
 
     cx.spawn(async move |cx| {
         loop {
@@ -118,13 +118,8 @@ fn mirror(cx: &mut App, sections: &[Section]) {
                         d.nt.host = conn.nt.host.clone();
                         d.nt.port = conn.nt.port;
                     }
-                    let table_moved = d.connection.nt.shared_table != conn.nt.shared_table;
                     d.connection = conn.clone();
-                    if table_moved {
-                        crate::mock_link::set_shared_table(d, &conn.nt.shared_table);
-                    }
                 }
-                Section::Map => d.map = app.map.clone(),
                 Section::Visual => d.visual = app.visual.clone(),
                 Section::Layout | Section::Controls | Section::Windows => {}
             }
@@ -156,10 +151,6 @@ pub fn reset_connection(cx: &mut App) -> Result<(), String> {
     save_connection(&ConnectionSettings::default(), cx)
 }
 
-pub fn set_map(map: &MapSettings, cx: &mut App) {
-    update(cx, Section::Map, |s, now| s.set_map(map, now));
-}
-
 pub fn set_visual(visual: &VisualSettings, cx: &mut App) {
     update(cx, Section::Visual, |s, now| s.set_visual(visual, now));
 }
@@ -178,7 +169,7 @@ pub fn set_windows(w: &WindowsSettings, cx: &mut App) {
     update(cx, Section::Windows, |s, now| s.set_windows(w, now));
 }
 
-/// The rail and dock lists; the touchscreen reads them when it opens, so a
+/// The dock and tray lists; the touchscreen reads them when it opens, so a
 /// re-tiled window keeps them.
 pub fn layout(cx: &App) -> LayoutSettings {
     cx.try_global::<Settings>()

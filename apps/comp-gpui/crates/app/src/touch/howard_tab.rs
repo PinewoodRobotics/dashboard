@@ -153,8 +153,8 @@ struct HowardState {
     rng: Rng,
 }
 
-/// HowardTab.tsx: a third-width column with the title, the picture's caption
-/// and "More Howard", and the picture letterboxed in a rounded box beside it.
+/// HowardTab.tsx, stacked for a portrait screen: the title and the picture's
+/// caption, the picture letterboxed in a rounded box, and "More Howard".
 pub fn render(
     ts: &TouchScreen,
     key: u64,
@@ -177,7 +177,7 @@ pub fn render(
     let Some(entry) = state.read(cx).index.and_then(|i| list.get(i)) else {
         return div()
             .size_full()
-            .bg(PANEL)
+            .bg(BLACK)
             .flex()
             .items_center()
             .justify_center()
@@ -222,28 +222,20 @@ pub fn render(
     div()
         .size_full()
         .flex()
-        .bg(PANEL)
-        .child(
-            div()
-                .flex_none()
-                .w(relative(1. / 3.))
-                .h_full()
-                .p(u(PAD))
-                .flex()
-                .flex_col()
-                .justify_between()
-                .items_start()
-                .child(text_col)
-                .child(more),
-        )
+        .flex_col()
+        .gap(u(PAD))
+        .p(u(PAD))
+        .pb(u(64.))
+        .bg(BLACK)
+        .child(text_col)
         .child(
             div()
                 .flex_1()
-                .min_w_0()
-                .h_full()
-                .p(u(PAD))
-                .child(image_box(entry, PANEL)),
+                .min_h_0()
+                .w_full()
+                .child(image_box(entry, BLACK)),
         )
+        .child(div().flex().justify_center().child(more))
 }
 
 fn more_button(
@@ -258,9 +250,9 @@ fn more_button(
     let el = div()
         .id(id)
         .flex_none()
-        .px(u(10.))
-        .py(u(4.))
-        .bg(if pressed { ZINC_800 } else { BLACK })
+        .px(u(32.))
+        .py(u(16.))
+        .bg(if pressed { ZINC_800 } else { PANEL })
         .font_family(INTER)
         .text_size(u(34.))
         .line_height(u(34.))

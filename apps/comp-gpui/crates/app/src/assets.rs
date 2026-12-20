@@ -32,6 +32,9 @@ const LUCIDE_PREFIX: &str = "lucide/";
 const SONNER_SUCCESS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" height="20" width="20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd"/></svg>"#;
 const SONNER_ERROR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" height="20" width="20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>"#;
 
+const DOCK_LOGO: &[u8] = include_bytes!("../assets/dock/logo.svg");
+const DOCK_APPS: &[u8] = include_bytes!("../assets/dock/apps.svg");
+
 pub fn register_fonts(cx: &mut App) -> anyhow::Result<()> {
     cx.text_system()
         .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
@@ -64,6 +67,8 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
             "sonner/success.svg" => return Ok(Some(Cow::Borrowed(SONNER_SUCCESS.as_bytes()))),
+            "dock/logo.svg" => return Ok(Some(Cow::Borrowed(DOCK_LOGO))),
+            "dock/apps.svg" => return Ok(Some(Cow::Borrowed(DOCK_APPS))),
             "sonner/error.svg" => return Ok(Some(Cow::Borrowed(SONNER_ERROR.as_bytes()))),
             _ => {}
         }

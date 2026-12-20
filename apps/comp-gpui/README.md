@@ -245,7 +245,7 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
 cargo test -p app --bin comp-gpui input::         # primary-touch routing
 target/debug/comp-gpui --screen=touch --windowed --design-size \
-  --script="touch-tap 1877,118; wait 600; touch-drag 1500,350 1880,350 200; pinch 960,250 100 300"
+  --script="touch-tap 316,1868; wait 600; touch-drag 360,300 360,1000 200; pinch 360,900 100 300"
 target/debug/host --demo-touch --no-idle-return   # one-finger rotate, pinch, two-finger pan
 ```
 
@@ -292,12 +292,12 @@ logon, and their `\\.\DISPLAYn` names can change between runs, so pick monitors 
 1. Run `comp-gpui --touch-test` on the touch display. Rings sit under each fingertip, also in the
    corners and while dragging (an offset means the coordinate flip is wrong; a 2x error means a
    scale was applied). Three fingers show #0 #1 #2; lifting #0 and touching again reuses #0.
-2. Tap the settings rail button once: the drawer opens once, the mouse cursor does not jump to
+2. Tap the apps button in the dock once: the tray opens once, the mouse cursor does not jump to
    the finger and nothing flashes a hover or a second click (mouse promotion suppressed).
-3. Drag the Intake Speed slider, scroll the drawer with a flick (it keeps gliding), swipe the
-   drawer right to close it, swipe an open app layer down to dismiss it.
-4. With the dock open, a quick drag on an icon does nothing; hold about half a second, then drag
-   it onto the rail.
+3. Drag the Render Scale slider in Visual Settings, scroll that page with a flick (it keeps
+   gliding), swipe an open app down to dismiss it.
+4. With the tray open, a quick drag on an icon does nothing; hold about half a second, then drag
+   it onto the dock.
 5. Tap the NT Port field: it focuses and the hardware keyboard types into it.
 6. Put two fingers on the dashboard and move them: only the first acts; after lifting both, a
    new single tap works normally.
@@ -326,10 +326,10 @@ the checklist below is for the laptop and isolates one layer per step.
   clear has no optimized clear value, and `CreateCommittedResource` ignores the `RENDER_TARGET`
   initial state because simultaneous-access resources always start in `COMMON`. So the
   legacy-barrier path below starts in `COMMON` in practice too.
-- **Dashboard**: every HUD fixture and touch tab, `--panel=map|intake` and `--dock`, at
+- **Dashboard**: every HUD fixture and touch tab (in the earlier landscape touch layout), at
   `--windowed --design-size`, matches the macOS screenshots except for glyph antialiasing
   (DirectWrite against Core Text): layout, Inter weights, Roboto Mono, SF Symbol SVGs, lucide
-  icons, images, the minimap raster and the dock's frosted ghosts all agree. The Visual tab's
+  icons, images and the minimap raster all agree. The Visual tab's
   diagnostics read `DirectX 11, GPUI` and the adapter name. Settings fields take Windows
   shortcuts: Ctrl+A, Home, Shift+End, Ctrl+C/X/V (through the Windows clipboard), Ctrl+Left,
   Ctrl+Shift+Left, Ctrl+Backspace, Tab between fields. A click on an inactive dashboard window

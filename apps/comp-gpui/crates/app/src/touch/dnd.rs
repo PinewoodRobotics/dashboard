@@ -1,16 +1,15 @@
-//! Rail/dock editor drags (useTouchscreenDnd.ts on dnd-kit; Godot
-//! `touch_dnd.gd` and `drag_ghost.gd`). A press on a rail or dock item becomes
-//! a tap or, through the drag gate, a drag. The ghost is the source's box
-//! moved by the pointer's travel since the press; the item under it is the
-//! slot center of every rail and dock item closest to the ghost's center
-//! (closestCenter over all sortables, wherever the pointer is). Items of the
-//! source's own list make room while it hovers, the lists change on release,
-//! and the ghost then glides onto the source's new slot. Positions are design
-//! pixels of the touch window.
+//! Dragging apps between the tray and the dock (useTouchscreenDnd.ts on
+//! dnd-kit; Godot `touch_dnd.gd` and `drag_ghost.gd`). A press on an icon
+//! becomes a tap or, through the drag gate, a drag. The ghost is the icon
+//! moved by the pointer's travel since the press. Over the dock it aims at
+//! the nearest slot, anywhere above at the nearest tray app; the other icons
+//! already stand where that drop would put them. The lists change on release
+//! and the ghost glides onto its app's new place. Positions are icon centers
+//! in design pixels of the touch window.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dash_core::dnd::{self as rules, DragGate, GateState, Target, Zone};
 use gpui_kit::prelude::FluentBuilder;
@@ -20,38 +19,32 @@ use super::{TabId, TouchScreen, chrome};
 use crate::anim::Tween;
 use crate::icons::sf_symbol;
 use crate::input::{self, Phase, Pointer, TAP_SLOP};
-use crate::theme::{ICON, WHITE, alpha, u};
+use crate::theme::{ACCENT, DOCK_TOP, ICON, WHITE, alpha, u};
 
 const SORT_S: f32 = 0.2;
 const DROP_S: f32 = 0.25;
+const NOTICE: Duration = Duration::from_secs(3);
 
 type Key = (Zone, TabId);
 
 #[derive(Default)]
 struct Ghost {
-    visible: bool,
     symbol: u32,
-    rect: Bounds<f32>,
-    from: Point<f32>,
-    to: Point<f32>,
-    t: Option<Tween>,
+    at: Point<f32>,
+    landing: Option<(Key, Point<f32>, Tween)>,
 }
 
 impl Ghost {
-    fn dropping(&self) -> bool {
-        self.visible && self.t.is_some_and(|t| t.running())
-    }
-
-    fn origin(&self) -> Point<f32> {
-        match self.t {
-            Some(t) => {
+    fn center(&self) -> Point<f32> {
+        match &self.landing {
+            Some((_, to, t)) => {
                 let k = t.value();
                 point(
-                    self.from.x + (self.to.x - self.from.x) * k,
-                    self.from.y + (self.to.y - self.from.y) * k,
+                    self.at.x + (to.x - self.at.x) * k,
+                    self.at.y + (to.y - self.at.y) * k,
                 )
             }
-            None => self.rect.origin,
+            None => self.at,
         }
     }
 }
@@ -60,31 +53,35 @@ impl Ghost {
 pub struct Dnd {
     gate: DragGate,
     source: Option<Key>,
-    /// Rail items outside edit mode: taps only, a moving press is cancelled.
+    /// While the tray is closed the dock only takes taps; a moving press is
+    /// cancelled.
     tap_only: bool,
-    source_rect: Bounds<f32>,
-    last_target: Option<Target<TabId>>,
+    source_center: Point<f32>,
+    target: Option<Target<TabId>>,
     shifts: HashMap<Key, (Tween, Tween)>,
-    ghost: Ghost,
-    landing: Option<Key>,
+    ghost: Option<Ghost>,
 }
 
 impl Dnd {
-    pub fn offset(&self, zone: Zone, tab: TabId) -> Point<f32> {
+    fn offset(&self, key: Key) -> Point<f32> {
         self.shifts
-            .get(&(zone, tab))
+            .get(&key)
             .map(|(x, y)| point(x.value(), y.value()))
             .unwrap_or_default()
     }
 
-    /// The drag source's placeholder (opacity 0.3).
-    pub fn faded(&self, zone: Zone, tab: TabId) -> bool {
-        self.source == Some((zone, tab)) && self.gate.is_dragging()
-    }
-
-    /// Hidden while the ghost glides onto it.
-    pub fn landing_hidden(&self, zone: Zone, tab: TabId) -> bool {
-        self.landing == Some((zone, tab))
+    fn opacity(&self, key: Key) -> f32 {
+        let landing = self.ghost.as_ref().and_then(|g| g.landing.as_ref());
+        if landing.is_some_and(|(to, _, _)| *to == key) {
+            return 0.0;
+        }
+        if self.source != Some(key) || !self.gate.is_dragging() {
+            return 1.0;
+        }
+        match (key.0, &self.target) {
+            (Zone::Dock, Some(Target::Tray(_))) => 0.0,
+            _ => 0.3,
+        }
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -92,7 +89,10 @@ impl Dnd {
     }
 
     fn running(&self) -> bool {
-        self.ghost.dropping()
+        self.ghost
+            .as_ref()
+            .and_then(|g| g.landing.as_ref())
+            .is_some_and(|(_, _, t)| t.running())
             || self
                 .shifts
                 .values()
@@ -111,61 +111,36 @@ fn pt(p: Point<f32>) -> rules::Pt {
     (p.x, p.y)
 }
 
-fn center(b: &Bounds<f32>) -> Point<f32> {
-    point(
-        b.origin.x + b.size.width * 0.5,
-        b.origin.y + b.size.height * 0.5,
-    )
-}
-
 impl TouchScreen {
-    fn list(&self, zone: Zone) -> &[TabId] {
-        match zone {
-            Zone::Rail => &self.state.rail,
-            Zone::Dock => &self.state.dock,
-        }
+    fn centers(&self, zone: Zone, list: &[TabId]) -> Vec<(Key, Point<f32>)> {
+        let top = self.tray_top();
+        list.iter()
+            .enumerate()
+            .map(|(i, t)| ((zone, *t), chrome::icon_center(zone, i, list.len(), top)))
+            .collect()
     }
 
-    /// Item boxes in window coordinates, unshifted (rail buttons, dock spans).
-    fn slots(&self, zone: Zone) -> Vec<(TabId, Bounds<f32>)> {
-        match zone {
-            Zone::Rail => self
-                .state
-                .rail
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (*t, chrome::rail_slot(i)))
-                .collect(),
-            Zone::Dock => {
-                let (items, height) = chrome::dock_layout(&self.state);
-                let o = chrome::dock_origin(self, height);
-                items
-                    .into_iter()
-                    .map(|(t, b)| {
-                        (
-                            t,
-                            Bounds::new(point(o.x + b.origin.x, o.y + b.origin.y), b.size),
-                        )
-                    })
-                    .collect()
-            }
-        }
+    /// Every icon's resting place.
+    fn places(&self) -> Vec<(Key, Point<f32>)> {
+        let mut out = self.centers(Zone::Dock, &self.state.pinned);
+        out.extend(self.centers(Zone::Tray, &self.state.tray));
+        out
     }
 
-    fn slot_rect(&self, key: Key) -> Option<Bounds<f32>> {
-        self.slots(key.0)
+    fn place(&self, key: Key) -> Option<Point<f32>> {
+        self.places()
             .into_iter()
-            .find(|(t, _)| *t == key.1)
-            .map(|(_, b)| b)
+            .find(|(k, _)| *k == key)
+            .map(|(_, c)| c)
     }
 
-    pub(super) fn dnd_press(&mut self, zone: Zone, tab: TabId, p: &Pointer) {
-        self.dnd.source = Some((zone, tab));
+    fn dnd_press(&mut self, key: Key, p: &Pointer) {
+        self.dnd.source = Some(key);
         self.dnd.tap_only = !self.state.can_drag();
         self.dnd.gate.begin(pt(p.pos), ms(p.at), p.is_touch());
     }
 
-    pub(super) fn dnd_pointer(&mut self, p: &Pointer, cx: &mut Context<Self>) {
+    fn dnd_pointer(&mut self, p: &Pointer, cx: &mut Context<Self>) {
         match p.phase {
             Phase::Down => {}
             Phase::Move => self.dnd_move(p),
@@ -187,46 +162,35 @@ impl TouchScreen {
         }
         let was = self.dnd.gate.is_dragging();
         self.dnd.gate.moved(pt(p.pos), ms(p.at));
-        if self.dnd.gate.is_dragging() && !was {
-            self.start_drag();
-        }
         if self.dnd.gate.is_dragging() {
+            if !was {
+                self.start_drag();
+            }
             self.track(p.pos);
         }
     }
 
-    fn dnd_release(&mut self, p: &Pointer, cx: &mut App) {
+    fn dnd_release(&mut self, p: &Pointer, cx: &mut Context<Self>) {
         let Some(key) = self.dnd.source else {
             return;
         };
-        let s = self.dnd.gate.end();
-        if s == GateState::Dragging {
+        let dragged = self.dnd.gate.is_dragging();
+        if dragged {
             self.track(p.pos);
         }
+        let state = self.dnd.gate.end();
         self.dnd.source = None;
-        match s {
-            GateState::Dragging => {
-                let target = self.dnd.last_target.take();
-                self.dnd.shifts.clear();
-                self.drop_on(key, target.as_ref(), cx);
-                self.land(key);
-            }
-            GateState::Pending => {
-                self.state.switch_tab(key.1);
-                self.sync();
-            }
-            _ => {}
+        if dragged {
+            let target = self.dnd.target.take();
+            self.drop_on(key, target, cx);
+        } else if state == GateState::Pending {
+            self.state.switch_tab(key.1);
+            self.sync();
         }
     }
 
     pub(super) fn dnd_cancel(&mut self) {
-        self.dnd.source = None;
-        self.dnd.gate.end();
-        self.dnd.last_target = None;
-        self.dnd.shifts.clear();
-        self.dnd.ghost.visible = false;
-        self.dnd.ghost.t = None;
-        self.dnd.landing = None;
+        self.dnd = Dnd::default();
     }
 
     /// The touch hold has no moves to drive it, so frames do.
@@ -237,10 +201,14 @@ impl TouchScreen {
                 self.start_drag();
             }
         }
-        if self.dnd.ghost.visible && self.dnd.ghost.t.is_some() && !self.dnd.ghost.dropping() {
-            self.dnd.ghost.visible = false;
-            self.dnd.ghost.t = None;
-            self.dnd.landing = None;
+        let landed = self
+            .dnd
+            .ghost
+            .as_ref()
+            .and_then(|g| g.landing.as_ref())
+            .is_some_and(|(_, _, t)| !t.running());
+        if landed {
+            self.dnd.ghost = None;
         }
         self.dnd
             .shifts
@@ -252,162 +220,168 @@ impl TouchScreen {
         let Some(key) = self.dnd.source else {
             return;
         };
-        self.dnd.landing = None;
-        self.dnd.source_rect = self
-            .slot_rect(key)
-            .unwrap_or_else(|| Bounds::new(point(0.0, 0.0), size(0.0, 0.0)));
-        self.dnd.ghost = Ghost {
-            visible: true,
+        self.dock_full_notice = false;
+        self.dnd.source_center = self.place(key).unwrap_or_default();
+        self.dnd.ghost = Some(Ghost {
             symbol: key.1.info().symbol,
-            rect: self.dnd.source_rect,
-            ..Ghost::default()
-        };
-        self.dnd.last_target = Some(Target {
-            zone: key.0,
-            over: Some(key.1),
+            at: self.dnd.source_center,
+            landing: None,
         });
     }
 
-    fn ghost_rect(&self, pos: Point<f32>) -> Bounds<f32> {
-        let (sx, sy) = self.dnd.gate.start_pos;
-        let r = self.dnd.source_rect;
-        Bounds::new(
-            point(r.origin.x + pos.x - sx, r.origin.y + pos.y - sy),
-            r.size,
-        )
-    }
-
     fn track(&mut self, pos: Point<f32>) {
-        let Some((zone, tab)) = self.dnd.source else {
+        let Some(key) = self.dnd.source else {
             return;
         };
-        let r = self.ghost_rect(pos);
-        if !self.dnd.ghost.dropping() {
-            self.dnd.ghost.rect = r;
+        let (sx, sy) = self.dnd.gate.start_pos;
+        let c = self.dnd.source_center;
+        let at = point(c.x + pos.x - sx, c.y + pos.y - sy);
+        if let Some(g) = self.dnd.ghost.as_mut() {
+            g.at = at;
         }
-        let target = self.target_at(center(&r));
-        let over = target
-            .as_ref()
-            .filter(|t| t.zone == zone)
-            .and_then(|t| t.over);
-        self.dnd.last_target = target;
-        self.preview_order(zone, tab, over);
-    }
-
-    /// The sortable strategies: while `active` is over `over`, each item of
-    /// the list moves to the slot it would take in the reordered list.
-    fn preview_order(&mut self, zone: Zone, active: TabId, over: Option<TabId>) {
-        let slots = self.slots(zone);
-        let list = self.list(zone);
-        let from = list.iter().position(|t| *t == active);
-        let to = over.and_then(|o| list.iter().position(|t| *t == o));
-        let order = match (from, to) {
-            (Some(f), Some(t)) => rules::preview_slots(slots.len(), f, t),
-            _ => (0..slots.len()).collect(),
+        let Some(target) = self.target_at(key, at) else {
+            return;
         };
-        for (i, (tab, own)) in slots.iter().enumerate() {
-            let target = slots[order[i]].1.origin;
-            let (dx, dy) = (target.x - own.origin.x, target.y - own.origin.y);
+        let after = self.state.after_drop(key.0, key.1, &target);
+        let mut goals: HashMap<Key, Point<f32>> = HashMap::new();
+        goals.extend(self.centers(Zone::Dock, &after.pinned));
+        goals.extend(self.centers(Zone::Tray, &after.tray));
+        for (k, own) in self.places() {
+            let goal = goals.get(&k).copied().unwrap_or(own);
             let e = self
                 .dnd
                 .shifts
-                .entry((zone, *tab))
+                .entry(k)
                 .or_insert_with(|| (Tween::new(0.0), Tween::new(0.0)));
-            e.0.retarget(dx, SORT_S);
-            e.1.retarget(dy, SORT_S);
+            e.0.retarget(goal.x - own.x, SORT_S);
+            e.1.retarget(goal.y - own.y, SORT_S);
         }
+        self.dnd.target = Some(target);
     }
 
-    /// Rail items while the dock is open (edit mode), dock items while it is
-    /// shown.
-    fn target_at(&self, at: Point<f32>) -> Option<Target<TabId>> {
-        let mut items: Vec<(Key, rules::Pt)> = Vec::new();
-        if self.state.can_drag() {
-            for (t, b) in self.slots(Zone::Rail) {
-                items.push(((Zone::Rail, t), pt(center(&b))));
+    fn target_at(&self, (_, tab): Key, at: Point<f32>) -> Option<Target<TabId>> {
+        if at.y >= DOCK_TOP {
+            let pinned = &self.state.pinned;
+            let n = pinned.len() + usize::from(!pinned.contains(&tab));
+            return Some(Target::Dock(rules::slot_at(
+                at.x,
+                n,
+                chrome::DOCK_MIDDLE,
+                chrome::DOCK_PITCH,
+            )));
+        }
+        let items: Vec<(TabId, rules::Pt)> = self
+            .centers(Zone::Tray, &self.state.tray)
+            .into_iter()
+            .map(|((_, t), c)| (t, pt(c)))
+            .collect();
+        rules::closest(&items, pt(at)).map(Target::Tray)
+    }
+
+    /// Every icon keeps the place it was drawn at and eases to its new one.
+    fn drop_on(&mut self, key: Key, target: Option<Target<TabId>>, cx: &mut Context<Self>) {
+        let drawn: HashMap<Key, Point<f32>> = self
+            .places()
+            .into_iter()
+            .map(|(k, c)| {
+                let o = self.dnd.offset(k);
+                (k, point(c.x + o.x, c.y + o.y))
+            })
+            .collect();
+        let mut landing = (Zone::Tray, key.1);
+        if let Some(target) = target {
+            let after = self.state.after_drop(key.0, key.1, &target);
+            if after.full {
+                self.show_dock_full(cx);
+            }
+            if matches!(target, Target::Dock(_)) && after.pinned.contains(&key.1) {
+                landing.0 = Zone::Dock;
+            }
+            if after.pinned != self.state.pinned || after.tray != self.state.tray {
+                self.state.pinned = after.pinned;
+                self.state.tray = after.tray;
+                crate::settings::set_layout(&self.state.layout(), cx);
             }
         }
-        if self.dock_visible() {
-            for (t, b) in self.slots(Zone::Dock) {
-                items.push(((Zone::Dock, t), pt(center(&b))));
+        self.dnd.shifts.clear();
+        for (k, c) in self.places() {
+            if let Some(from) = drawn.get(&k).filter(|from| **from != c) {
+                let mut shift = (Tween::new(0.0), Tween::new(0.0));
+                shift.0.play(from.x - c.x, 0.0, SORT_S);
+                shift.1.play(from.y - c.y, 0.0, SORT_S);
+                self.dnd.shifts.insert(k, shift);
             }
         }
-        rules::closest(&items, pt(at)).map(|(zone, t)| Target {
-            zone,
-            over: Some(t),
-        })
-    }
-
-    fn drop_on(&mut self, (zone, tab): Key, target: Option<&Target<TabId>>, cx: &mut App) {
-        let res = rules::apply_drop(&self.state.rail, &self.state.dock, zone, &tab, target);
-        if res.changed {
-            self.set_lists(res.rail, res.dock, cx);
+        match (self.place(landing), self.dnd.ghost.as_mut()) {
+            (Some(to), Some(g)) => {
+                let mut t = Tween::new(0.0);
+                t.play(0.0, 1.0, DROP_S);
+                g.landing = Some((landing, to, t));
+            }
+            _ => self.dnd.ghost = None,
         }
     }
 
-    pub(super) fn set_lists(&mut self, rail: Vec<TabId>, dock: Vec<TabId>, cx: &mut App) {
-        if self.state.set_lists(&rail, &dock) {
-            crate::settings::set_layout(&self.state.layout(), cx);
-        }
-    }
-
-    fn land(&mut self, key: Key) {
-        let Some(home) = self.slot_rect(key) else {
-            self.dnd.ghost.visible = false;
-            return;
-        };
-        self.dnd.landing = Some(key);
-        let from = self.dnd.ghost.rect.origin;
-        let mut t = Tween::new(0.0);
-        t.play(0.0, 1.0, DROP_S);
-        self.dnd.ghost.from = from;
-        self.dnd.ghost.to = home.origin;
-        self.dnd.ghost.t = Some(t);
+    fn show_dock_full(&mut self, cx: &mut Context<Self>) {
+        self.dock_full_notice = true;
+        self.notice_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.dock_full_notice = false;
+                cx.notify();
+            });
+        }));
     }
 }
 
-/// A rail or dock item: its symbol centered in `bx` (parent coordinates),
-/// moved by its sortable shift, faded while it is the drag source.
-pub(super) fn sortable_icon(
+/// An app in the dock or the tray. `hit` is its tap target in the parent, with
+/// the icon centered across it `icon_top` below its top.
+pub(super) fn app_icon(
     ts: &TouchScreen,
     zone: Zone,
     tab: TabId,
-    bx: Bounds<f32>,
-    active: bool,
+    hit: Bounds<f32>,
+    icon_top: f32,
     cx: &mut Context<TouchScreen>,
 ) -> Stateful<Div> {
+    let key = (zone, tab);
     let info = tab.info();
-    let shift = ts.dnd.offset(zone, tab);
-    let color = if active { crate::theme::ACCENT } else { WHITE };
-    let color = if ts.dnd.faded(zone, tab) {
-        alpha(color, 0.3)
+    let shift = ts.dnd.offset(key);
+    let active = ts.state.active_tab == Some(tab);
+    let (symbol, color) = if active {
+        (info.active_symbol, ACCENT)
     } else {
-        color
+        (info.symbol, WHITE)
     };
-    let symbol = if active {
-        info.active_symbol
-    } else {
-        info.symbol
-    };
-    let prefix = match zone {
-        Zone::Rail => "rail",
-        Zone::Dock => "dock",
-    };
+    let icon = Bounds::new(
+        point((hit.size.width - ICON) * 0.5, icon_top),
+        size(ICON, ICON),
+    );
     let entity = cx.entity();
-    let rect = Bounds::new(point(bx.origin.x + shift.x, bx.origin.y + shift.y), bx.size);
+    let id = match zone {
+        Zone::Dock => format!("dock-{}", tab.key()),
+        Zone::Tray => format!("tray-{}", tab.key()),
+    };
     div()
-        .id(SharedString::from(format!("{prefix}-{}", tab.key())))
+        .id(SharedString::from(id))
         .absolute()
-        .left(u(rect.origin.x))
-        .top(u(rect.origin.y))
-        .w(u(rect.size.width))
-        .h(u(rect.size.height))
-        .when(!ts.dnd.landing_hidden(zone, tab), |d| {
-            d.child(sf_symbol(symbol, ICON, color).centered_in(rect))
-        })
+        .left(u(hit.origin.x + shift.x))
+        .top(u(hit.origin.y + shift.y))
+        .w(u(hit.size.width))
+        .h(u(hit.size.height))
+        .opacity(ts.dnd.opacity(key))
+        .child(
+            div()
+                .absolute()
+                .left(u(icon.origin.x))
+                .top(u(icon.origin.y))
+                .size(u(ICON))
+                .child(sf_symbol(symbol, ICON, color).centered()),
+        )
+        .when(zone == Zone::Tray, |d| d.child(chrome::tray_label(tab)))
         .on_mouse_down(MouseButton::Left, move |e, window, cx| {
             let p = input::pointer(Phase::Down, e.position, window);
-            entity.update(cx, |this, _| this.dnd_press(zone, tab, &p));
+            entity.update(cx, |this, _| this.dnd_press(key, &p));
             let e = entity.clone();
             input::capture(window, move |p, _, cx| {
                 e.update(cx, |this, cx| this.dnd_pointer(p, cx))
@@ -415,21 +389,16 @@ pub(super) fn sortable_icon(
         })
 }
 
-/// TouchscreenDragGhost.tsx: the bare white outline symbol at 80% opacity,
-/// centered in a box the size of the dragged element.
+/// TouchscreenDragGhost.tsx: the bare white outline symbol at 80% opacity.
 pub(super) fn ghost(ts: &TouchScreen) -> Option<Div> {
-    let g = &ts.dnd.ghost;
-    if !g.visible {
-        return None;
-    }
-    let rect = Bounds::new(g.origin(), g.rect.size);
+    let g = ts.dnd.ghost.as_ref()?;
+    let c = g.center();
     Some(
         div()
             .absolute()
-            .left(u(rect.origin.x))
-            .top(u(rect.origin.y))
-            .w(u(rect.size.width))
-            .h(u(rect.size.height))
-            .child(sf_symbol(g.symbol, ICON, alpha(WHITE, 0.8)).centered_in(rect)),
+            .left(u(c.x - ICON * 0.5))
+            .top(u(c.y - ICON * 0.5))
+            .size(u(ICON))
+            .child(sf_symbol(g.symbol, ICON, alpha(WHITE, 0.8)).centered()),
     )
 }

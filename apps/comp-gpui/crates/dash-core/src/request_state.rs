@@ -1,9 +1,8 @@
-//! The robot-control handshake shared by auto selection (L3) and the intake
-//! speed and aim trim controls (L4): the dashboard publishes a Request, the
-//! value stays pending until the robot echoes it on State, then it is
-//! confirmed. Ports the common core of Godot's `control_link.gd`,
-//! `intake_speed.gd`, `aim_trim.gd` and `auto_selection_sync.gd`, and of the
-//! web's `usePathNetworkTable` / `useIntakeSpeedNetworkTable`.
+//! The robot-control handshake behind auto selection (L3): the dashboard
+//! publishes a Request, the value stays pending until the robot echoes it on
+//! State, then it is confirmed. Ports the common core of Godot's
+//! `control_link.gd` and `auto_selection_sync.gd`, and of the web's
+//! `usePathNetworkTable`.
 
 use std::collections::HashMap;
 
@@ -163,7 +162,7 @@ pub fn approx_eq(a: &f64, b: &f64) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     /// On disconnect, `forget` the Request topic so the link does not re-send
-    /// it to a rebooted robot (aim trim).
+    /// it to a rebooted robot.
     pub forget_on_disconnect: bool,
     /// Drop a pending request the robot has not echoed after this long
     /// (auto selection: 1.5 s).
@@ -196,7 +195,7 @@ pub struct UpdateEvents {
 }
 
 /// One Request/State pair. `held` is an override kept across reconnects and
-/// re-published on each (intake speed, the chosen auto); `pending` is the
+/// re-published on each (the chosen auto); `pending` is the
 /// last publish the robot has not echoed yet.
 #[derive(Clone, Debug)]
 pub struct RequestState<T: Wire> {
@@ -274,7 +273,7 @@ impl<T: Wire> RequestState<T> {
     }
 
     /// Clears the override and any pending request, publishing `sentinel`
-    /// (intake speed's -1, "use the compiled constant") when given.
+    /// when given.
     pub fn clear(&mut self, link: &mut dyn ControlLink, sentinel: Option<T>) {
         self.held = None;
         self.pending = None;

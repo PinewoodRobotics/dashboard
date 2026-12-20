@@ -1,8 +1,8 @@
 use gpui_kit::*;
 
-use super::{TabId, TouchScreen, auto_tab, howard_tab, robot3d_tab, settings_tab, visual_tab};
+use super::{TabId, TouchScreen, auto_tab, howard_tab, settings_tab, visual_tab};
 use crate::icons::sf;
-use crate::theme::{PANEL, SF, WHITE, ZINC_400, u};
+use crate::theme::{PANEL, WHITE, ZINC_400, u};
 use crate::widgets::{
     Axis2, Button, ButtonStyle, Scroll, Selector, SelectorOption, Slider, SliderHint, TextInput,
     label, toggle,
@@ -17,40 +17,11 @@ pub fn render_tab(
 ) -> AnyElement {
     match id {
         TabId::Settings => settings_tab::render(ts, key, window, cx).into_any_element(),
-        TabId::Effects => coming_soon("Special effects tab").into_any_element(),
         TabId::Auto => auto_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Howard => howard_tab::render(ts, key, window, cx).into_any_element(),
-        TabId::Robot3d => robot3d_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Visual => visual_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Gallery => gallery(key, window, cx).into_any_element(),
     }
-}
-
-/// PlaceholderScreen.tsx.
-fn coming_soon(title: &str) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(SF)
-        .text_size(u(48.))
-        .line_height(u(72.))
-        .text_color(WHITE)
-        .child(format!("{title} is coming soon\u{2122}"))
-}
-
-pub(super) fn not_ported(id: TabId) -> Div {
-    div()
-        .size_full()
-        .bg(PANEL)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(u(8.))
-        .child(label(id.info().label, 28., 600, WHITE))
-        .child(label("Not ported to GPUI yet", 16., 400, ZINC_400))
 }
 
 #[derive(Default)]
@@ -148,7 +119,6 @@ fn gallery(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl
                 .decimals(1)
                 .label("Aim Trim")
                 .value_label("{v} deg")
-                .reversed(true)
                 .on_change(set(|s, v| s.trim = v))
                 .into_any_element(),
             Slider::new(("g-disabled", key), 0.3)
@@ -165,15 +135,15 @@ fn gallery(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl
             Selector::new(
                 ("g-mode", key),
                 vec![
-                    SelectorOption::new(sf::MODE_DRIVER)
-                        .filled(sf::MODE_DRIVER_FILL)
-                        .hint("Driver aligned"),
-                    SelectorOption::new(sf::MODE_FOLLOW)
-                        .filled(sf::MODE_FOLLOW_FILL)
-                        .hint("Follow robot"),
-                    SelectorOption::new(sf::MAP)
-                        .filled(sf::MAP_FILL)
-                        .hint("Field map"),
+                    SelectorOption::new(sf::AUTO)
+                        .filled(sf::AUTO_FILL)
+                        .hint("Auto"),
+                    SelectorOption::new(sf::SETTINGS)
+                        .filled(sf::SETTINGS_FILL)
+                        .hint("Connection"),
+                    SelectorOption::new(sf::HOWARD)
+                        .filled(sf::HOWARD_FILL)
+                        .hint("Howard"),
                 ],
                 s.mode,
             )
@@ -263,19 +233,6 @@ fn gallery(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl
                     Button::new(("g-primary-off", key), "Save", ButtonStyle::Primary)
                         .disabled(true),
                 )
-                .into_any_element(),
-            Button::new(("g-block", key), "Reset", ButtonStyle::OutlineBlock).into_any_element(),
-            div()
-                .flex()
-                .gap(u(8.))
-                .children((0..4).map(|i| {
-                    Button::new(
-                        ("g-pill", i as usize),
-                        format!("{}", i + 1),
-                        ButtonStyle::Pill,
-                    )
-                    .selected(i == 0)
-                }))
                 .into_any_element(),
             label(format!("Taps: {presses}"), 16., 400, ZINC_400).into_any_element(),
             div()

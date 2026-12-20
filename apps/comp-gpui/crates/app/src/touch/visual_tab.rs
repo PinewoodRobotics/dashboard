@@ -1,13 +1,13 @@
 use dash_core::settings::{RENDER_SCALES, VisualSettings, WindowsSettings};
 use gpui_kit::*;
 
-use super::settings_tab::{column, header, info_box};
+use super::settings_tab::{header, info_box, page};
 use super::{TabId, TouchScreen, TouchStart};
 use crate::mock::MockData;
 use crate::settings;
-use crate::theme::{PANEL, ZINC_400, u};
+use crate::theme::{ZINC_400, u};
 use crate::widgets::{
-    Axis2, Button, ButtonStyle, Scroll, Selector, SelectorOption, Slider, SliderHint, toggle,
+    Button, ButtonStyle, Selector, SelectorOption, Slider, SliderHint,
 };
 use crate::windows;
 
@@ -40,7 +40,6 @@ struct DraftState {
 
 fn same(a: &Draft, b: &Draft) -> bool {
     a.windows == b.windows
-        && a.visual.backdrop_blur == b.visual.backdrop_blur
         && (a.visual.render_scale - b.visual.render_scale).abs() < 1e-4
 }
 
@@ -112,15 +111,7 @@ fn renderer_rows(data: &MockData, window: &Window, cx: &App) -> Vec<(&'static st
         ("Display", display),
         (
             "Effective quality",
-            format!(
-                "{} scale, blur {}",
-                scale_text(data.visual.render_scale),
-                if data.visual.backdrop_blur {
-                    "on"
-                } else {
-                    "off"
-                }
-            ),
+            format!("{} scale", scale_text(data.visual.render_scale)),
         ),
         ("NetworkTables", nt),
     ]
@@ -148,8 +139,8 @@ fn screen_selector(
     .on_change(move |i, _, cx| on_change(SCREEN_OPTIONS[i].0, cx))
 }
 
-/// VisualTab.tsx as the Godot port shows it, keeping the columns that mean
-/// something in GPUI: Rendering (Backdrop Blur, Render Scale; Log Depth is
+/// VisualTab.tsx as the Godot port shows it, keeping the sections that mean
+/// something in GPUI: Rendering (Render Scale; Backdrop Blur and Log Depth are
 /// dropped), Displays (which display each window takes, Re-tile) and the
 /// renderer Diagnostics. Edits go to a draft; Save (enabled while the draft
 /// differs) persists it, Reset restores the rendering defaults at once.
@@ -209,21 +200,11 @@ pub fn render(
             .into_any_element()
     };
 
-    let blur_edit = edit(&state, |d, i: usize| d.visual.backdrop_blur = i == 1);
     let scale_edit = edit(&state, |d, v: f32| d.visual.render_scale = v);
     let hud_edit = edit(&state, |d, v: i32| d.windows.hud_screen = v);
     let touch_edit = edit(&state, |d, v: i32| d.windows.touch_screen = v);
 
     let rendering = vec![
-        toggle(
-            ("visual-blur", key),
-            draft.visual.backdrop_blur,
-            "Solid panels (better GPU performance)",
-            "Frosted glass blur effect",
-        )
-        .label("Backdrop Blur")
-        .on_change(move |i, _, cx| blur_edit(i, cx))
-        .into_any_element(),
         Slider::new(("visual-scale", key), draft.visual.render_scale)
             .label("Render Scale")
             .snap_points(RENDER_SCALES.to_vec())
@@ -319,31 +300,13 @@ pub fn render(
         info_box("Renderer", renderer_rows(&data, window, cx)).into_any_element(),
     ];
 
-    let columns = div()
-        .flex()
-        .flex_row()
-        .h_full()
-        .child(column(("visual-col-rendering", key), "Rendering", false, rendering))
-        .child(column(("visual-col-displays", key), "Displays", false, displays))
-        .child(column(
-            ("visual-col-diag", key),
-            "Diagnostics",
-            false,
-            diagnostics,
-        ));
-
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .bg(PANEL)
-        .child(header("Visual Settings", None, vec![reset, save]))
-        .child(
-            div().flex_1().min_h_0().child(
-                Scroll::new(("visual-strip", key), Axis2::Horizontal)
-                    .track(PANEL)
-                    .content(div().flex().flex_row().h_full())
-                    .child(columns),
-            ),
-        )
+    page(
+        ("visual-page", key),
+        header("Visual Settings", None, vec![reset, save]),
+        vec![
+            ("Rendering", rendering),
+            ("Displays", displays),
+            ("Diagnostics", diagnostics),
+        ],
+    )
 }

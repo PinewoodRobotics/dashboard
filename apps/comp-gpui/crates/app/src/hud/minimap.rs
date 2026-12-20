@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dash_core::autos::{HudOverlay, PathOverlay};
-use dash_core::field::{CameraMode, MapView, MinimapCamera, PoseSmoother, frame};
+use dash_core::field::{MapView, MinimapCamera, PoseSmoother, frame};
 use gpui_kit::*;
 
-use crate::mock::{MapMode, MockData};
+use crate::mock::MockData;
 use crate::theme::u;
 
 const MINIMAP: Bounds<f32> = Bounds {
@@ -149,16 +149,13 @@ impl Minimap {
                 ((s.x, s.y, s.heading), data.matchs.is_red_alliance)
             }
         };
-        let view = MapView {
-            mode: match data.map.mode {
-                MapMode::Follow => CameraMode::Follow,
-                MapMode::Driver => CameraMode::Driver,
-            },
-            angle: data.map.angle as f64,
-            zoom: data.map.zoom as f64,
-        };
-        self.camera
-            .step(dt, frame::to_world(pose.0, pose.1), pose.2, view, alliance);
+        self.camera.step(
+            dt,
+            frame::to_world(pose.0, pose.1),
+            pose.2,
+            MapView::default(),
+            alliance,
+        );
         (pose, alliance)
     }
 

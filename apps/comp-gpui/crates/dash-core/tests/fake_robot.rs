@@ -15,6 +15,8 @@ const AUTO_REQ: &str = "/Shared/PathPlanner/SelectedPath/Request";
 const AUTO_STATE: &str = "/Shared/PathPlanner/SelectedPath/State";
 const INTAKE_REQ: &str = "/Shared/Intake/Speed/Request";
 const INTAKE_STATE: &str = "/Shared/Intake/Speed/State";
+const TRIM_REQ: &str = "/Tuning/Turret/AimTrimDeg";
+const TRIM_STATE: &str = "/AdvantageKit/NetworkInputs/Tuning/Turret/AimTrimDeg";
 
 struct Robot {
     child: Child,
@@ -86,7 +88,11 @@ impl Drop for Robot {
 
 fn client(port: u16, extra: Vec<SubscriptionGroup>) -> NtService {
     let nt = dash_core::nt::spawn(Clock::real());
-    let mut groups = topics::subscription_groups(AUTO_STATE, INTAKE_STATE);
+    let mut groups = topics::subscription_groups(AUTO_STATE);
+    groups.push(SubscriptionGroup {
+        topics: vec![INTAKE_STATE.into(), TRIM_STATE.into()],
+        options: SubOptions::default(),
+    });
     groups.extend(extra);
     nt.set_subscriptions(groups);
     nt.configure("127.0.0.1", port, 2.0);
@@ -157,7 +163,7 @@ fn connects_decodes_every_type_and_echoes_requests() {
     let seq = |nt: &NtService| get(nt, "/matchhud/state/seq").and_then(|v| v.as_i64()).unwrap_or(0);
     let first = seq(&nt);
     wait_for(&mut nt, Duration::from_secs(1), |nt| seq(nt) >= first + 10).expect("seq advances at 50 Hz");
-    for t in topics::JOINT_TOPICS.iter().take(2).chain(topics::READOUT_TOPICS.iter()) {
+    for t in topics::JOINT_TOPICS.iter().take(2) {
         assert!(nt.is_live(t), "{t} live");
     }
     assert_eq!(
@@ -167,13 +173,13 @@ fn connects_decodes_every_type_and_echoes_requests() {
 
     assert!(nt.publish(AUTO_REQ, Value::String("Stay And Shoot".into())));
     assert!(nt.publish(INTAKE_REQ, Value::Double(0.42)));
-    assert!(nt.publish(topics::AIM_TRIM_PUBLISH, Value::Double(1.5)));
+    assert!(nt.publish(TRIM_REQ, Value::Double(1.5)));
     wait_for(&mut nt, Duration::from_secs(2), |nt| {
         get(nt, AUTO_STATE) == Some(NtValue::String("Stay And Shoot".into()))
             && get(nt, topics::PP_SELECTED_AUTO_VALID) == Some(NtValue::Bool(true))
             && get(nt, topics::PP_CURRENT_SELECTED_AUTO) == Some(NtValue::String("Stay And Shoot".into()))
             && get(nt, INTAKE_STATE) == Some(NtValue::Double(0.42))
-            && get(nt, topics::AIM_TRIM_READBACK) == Some(NtValue::Double(1.5))
+            && get(nt, TRIM_STATE) == Some(NtValue::Double(1.5))
     })
     .expect("robot echoes all three requests");
 

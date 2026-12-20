@@ -1,8 +1,9 @@
 //! Where each window goes, as a pure function of the display list
 //! (apps/comp-godot/app/window_placement.gd):
 //! - an override display index from the settings wins when it exists;
-//! - otherwise the HUD takes the display that is exactly 1920x1080 and the
-//!   touchscreen the one that is exactly 1920x515, fullscreen;
+//! - otherwise each window takes the display of exactly its design size,
+//!   [`HUD_SIZE`] or [`TOUCH_SIZE`], fullscreen. The portrait touchscreen
+//!   matches only once the OS rotates it: a window cannot rotate itself;
 //! - two windows sharing a single display both stay windowed (a dev laptop);
 //! - a display is never given to two windows: the first claim wins (HUD first).
 //!
@@ -10,6 +11,11 @@
 //! size times a common Windows scale factor is the design size.
 
 use super::app::WindowsSettings;
+
+pub const HUD_SIZE: (f32, f32) = (1920.0, 1080.0);
+/// The touchscreen's resolution. Its window, layout and display matching all
+/// follow this one value.
+pub const TOUCH_SIZE: (f32, f32) = (720.0, 1920.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKey {
@@ -22,8 +28,8 @@ impl WindowKey {
 
     pub fn design(self) -> (f32, f32) {
         match self {
-            WindowKey::Hud => (1920.0, 1080.0),
-            WindowKey::Touch => (1920.0, 515.0),
+            WindowKey::Hud => HUD_SIZE,
+            WindowKey::Touch => TOUCH_SIZE,
         }
     }
 
@@ -119,8 +125,8 @@ mod tests {
     use WindowKey::{Hud, Touch};
 
     const LAPTOP: (f32, f32) = (1366.0, 768.0);
-    const HUD: (f32, f32) = (1920.0, 1080.0);
-    const TOUCH: (f32, f32) = (1920.0, 515.0);
+    const HUD: (f32, f32) = HUD_SIZE;
+    const TOUCH: (f32, f32) = TOUCH_SIZE;
     const BOTH: [WindowKey; 2] = [Hud, Touch];
 
     fn auto() -> WindowsSettings {
@@ -189,7 +195,7 @@ mod tests {
     fn missing_display_leaves_that_window_windowed() {
         let p = plan(&[LAPTOP, HUD], &BOTH, &auto());
         assert_eq!(screen(get(&p, Hud)), Some(1));
-        assert_eq!(*get(&p, Touch), Plan::Windowed { reason: "no 1920x515 display".into() });
+        assert_eq!(*get(&p, Touch), Plan::Windowed { reason: "no 720x1920 display".into() });
     }
 
     #[test]
@@ -209,7 +215,7 @@ mod tests {
     fn a_screen_is_never_given_twice() {
         let p = plan(&[HUD, TOUCH], &BOTH, &ov(1, 1));
         assert_eq!(screen(get(&p, Hud)), Some(1), "first claim wins");
-        assert_eq!(screen(get(&p, Touch)), None, "touch's 1920x515 display is taken");
+        assert_eq!(screen(get(&p, Touch)), None, "touch's own display is taken");
         let q = plan(&[HUD, HUD, TOUCH], &BOTH, &ov(-1, 0));
         assert_eq!(screen(get(&q, Touch)), Some(0));
         assert_eq!(screen(get(&q, Hud)), Some(1), "HUD takes the next exact match");
@@ -224,7 +230,18 @@ mod tests {
     #[test]
     fn scaled_displays_match_by_logical_size() {
         assert!(fits_design((1536.0, 864.0), Hud), "1920x1080 at 125%");
-        assert!(fits_design((1280.0, 343.33), Touch), "1920x515 at 150%");
+        assert!(fits_design((480.0, 1280.0), Touch), "720x1920 at 150%");
         assert!(!fits_design(LAPTOP, Hud));
+    }
+
+    #[test]
+    fn the_touchscreen_matches_in_portrait_only() {
+        let sideways = (TOUCH.1, TOUCH.0);
+        assert!(!fits_design(sideways, Touch), "not rotated in the OS yet");
+        let p = plan(&[HUD, sideways], &BOTH, &auto());
+        assert_eq!(screen(get(&p, Hud)), Some(0));
+        assert_eq!(screen(get(&p, Touch)), None);
+        let strip = (1920.0, 515.0);
+        assert_eq!(screen(get(&plan(&[HUD, strip], &BOTH, &auto()), Touch)), None, "the old landscape strip");
     }
 }

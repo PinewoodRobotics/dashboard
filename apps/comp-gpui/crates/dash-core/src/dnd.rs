@@ -1,80 +1,85 @@
-//! Rail/dock editor drags (useTouchscreenDnd.ts on dnd-kit; Godot
-//! `dnd_rules.gd` and `drag_gate.gd`). The dock is the master list (order
-//! only); the rail is a user subset of it.
+//! Arranging the apps (useTouchscreenDnd.ts on dnd-kit; Godot `dnd_rules.gd`
+//! and `drag_gate.gd`). The tray is the master list (order only); the dock is
+//! the user's pinned subset of it, up to a limit.
 
 pub type Pt = (f32, f32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Zone {
-    Rail,
     Dock,
+    Tray,
 }
 
-/// What a drop lands on: an item of a zone, or the zone itself (`over` None).
+/// What a drop lands on: a slot of the dock, or an app of the tray.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target<T> {
-    pub zone: Zone,
-    pub over: Option<T>,
+pub enum Target<T> {
+    Dock(usize),
+    Tray(T),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropResult<T> {
-    pub rail: Vec<T>,
-    pub dock: Vec<T>,
-    pub changed: bool,
+    pub pinned: Vec<T>,
+    pub tray: Vec<T>,
+    /// The dock already held `max` apps, so nothing moved.
+    pub full: bool,
 }
 
-/// handleDragEnd. `target` None is a drop on nothing.
+/// The lists after dropping `src`. A drag previews the dock with the same
+/// call, so the gap it opens is where the app will land.
 pub fn apply_drop<T: Clone + PartialEq>(
-    rail: &[T],
-    dock: &[T],
-    src_zone: Zone,
+    pinned: &[T],
+    tray: &[T],
+    zone: Zone,
     src: &T,
-    target: Option<&Target<T>>,
+    target: &Target<T>,
+    max: usize,
 ) -> DropResult<T> {
-    let mut r = rail.to_vec();
-    let mut d = dock.to_vec();
-    if let Some(t) = target {
-        let over = t.over.as_ref();
-        match (src_zone, t.zone) {
-            (Zone::Rail, Zone::Rail) => move_before(&mut r, src, over),
-            (Zone::Dock, Zone::Dock) => move_before(&mut d, src, over),
-            (Zone::Dock, Zone::Rail) => {
-                if !r.contains(src) {
-                    match over.and_then(|o| r.iter().position(|x| x == o)) {
-                        Some(at) => r.insert(at, src.clone()),
-                        None => r.push(src.clone()),
-                    }
+    let mut out = DropResult {
+        pinned: pinned.to_vec(),
+        tray: tray.to_vec(),
+        full: false,
+    };
+    let at = pinned.iter().position(|x| x == src);
+    match (zone, target) {
+        (Zone::Dock, Target::Dock(slot)) => {
+            if let Some(at) = at {
+                let item = out.pinned.remove(at);
+                out.pinned.insert((*slot).min(out.pinned.len()), item);
+            }
+        }
+        (Zone::Tray, Target::Dock(slot)) => {
+            if at.is_none() {
+                if pinned.len() >= max {
+                    out.full = true;
+                } else {
+                    out.pinned.insert((*slot).min(pinned.len()), src.clone());
                 }
             }
-            (Zone::Rail, Zone::Dock) => r.retain(|x| x != src),
+        }
+        (Zone::Dock, Target::Tray(_)) => out.pinned.retain(|x| x != src),
+        (Zone::Tray, Target::Tray(over)) => {
+            let from = tray.iter().position(|x| x == src);
+            let to = tray.iter().position(|x| x == over);
+            if let (Some(from), Some(to)) = (from, to) {
+                let item = out.tray.remove(from);
+                out.tray.insert(to, item);
+            }
         }
     }
-    let changed = r != rail || d != dock;
-    DropResult {
-        rail: r,
-        dock: d,
-        changed,
-    }
+    out
 }
 
-/// arrayMove(list, from, index of over); no `over` moves to the end.
-fn move_before<T: Clone + PartialEq>(list: &mut Vec<T>, id: &T, over: Option<&T>) {
-    let Some(from) = list.iter().position(|x| x == id) else {
-        return;
-    };
-    if over == Some(id) {
-        return;
-    }
-    let to = match over {
-        Some(o) => match list.iter().position(|x| x == o) {
-            Some(i) => i,
-            None => return,
-        },
-        None => list.len() - 1,
-    };
-    let item = list.remove(from);
-    list.insert(to, item);
+/// The center of slot `i` of `n` slots `pitch` apart, centered as a group on
+/// `middle`.
+pub fn slot_center(i: usize, n: usize, middle: f32, pitch: f32) -> f32 {
+    middle + (i as f32 - (n as f32 - 1.0) * 0.5) * pitch
+}
+
+/// The slot of the same row nearest to `x`.
+pub fn slot_at(x: f32, n: usize, middle: f32, pitch: f32) -> usize {
+    let i = ((x - slot_center(0, n, middle, pitch)) / pitch).round();
+    (i.max(0.0) as usize).min(n.saturating_sub(1))
 }
 
 /// The key whose center is nearest the point (dnd-kit closestCenter).
@@ -89,18 +94,6 @@ pub fn closest<K: Clone>(items: &[(K, Pt)], point: Pt) -> Option<K> {
         }
     }
     best
-}
-
-/// The sortable strategies while item `from` is dragged over item `to`:
-/// item i takes slot `out[i]`. verticalListSortingStrategy and
-/// rectSortingStrategy agree on this (arrayMove(slots, to, from)).
-pub fn preview_slots(n: usize, from: usize, to: usize) -> Vec<usize> {
-    let mut out: Vec<usize> = (0..n).collect();
-    if from < n && to < n {
-        let s = out.remove(to);
-        out.insert(from, s);
-    }
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,106 +197,93 @@ impl DragGate {
 mod tests {
     use super::*;
 
-    const RAIL: [&str; 3] = ["auto", "settings", "visual"];
-    const DOCK: [&str; 6] = ["auto", "settings", "effects", "howard", "robot3d", "visual"];
+    const PINNED: [&str; 3] = ["auto", "settings", "visual"];
+    const TRAY: [&str; 6] = ["auto", "settings", "howard", "visual", "x", "y"];
 
     fn drop(
-        src: Zone,
+        zone: Zone,
         id: &'static str,
-        zone: Option<Zone>,
-        over: &'static str,
+        target: Target<&'static str>,
     ) -> DropResult<&'static str> {
-        let target = zone.map(|zone| Target {
-            zone,
-            over: (!over.is_empty()).then_some(over),
-        });
-        apply_drop(&RAIL, &DOCK, src, &id, target.as_ref())
+        apply_drop(&PINNED, &TRAY, zone, &id, &target, 5)
     }
 
     #[test]
-    fn rail_reorder() {
-        let r = drop(Zone::Rail, "visual", Some(Zone::Rail), "auto");
-        assert_eq!(r.rail, ["visual", "auto", "settings"]);
-        assert_eq!(r.dock, DOCK);
+    fn dock_reorders_by_slot() {
+        let r = drop(Zone::Dock, "visual", Target::Dock(0));
+        assert_eq!(r.pinned, ["visual", "auto", "settings"]);
+        assert_eq!(r.tray, TRAY);
         assert_eq!(
-            drop(Zone::Rail, "auto", Some(Zone::Rail), "visual").rail,
+            drop(Zone::Dock, "auto", Target::Dock(9)).pinned,
             ["settings", "visual", "auto"]
         );
         assert_eq!(
-            drop(Zone::Rail, "auto", Some(Zone::Rail), "").rail,
-            ["settings", "visual", "auto"],
-            "over the zone moves to the end"
-        );
-    }
-
-    #[test]
-    fn dock_reorder() {
-        let r = drop(Zone::Dock, "howard", Some(Zone::Dock), "auto");
-        assert_eq!(
-            r.dock,
-            ["howard", "auto", "settings", "effects", "robot3d", "visual"]
-        );
-        assert_eq!(r.rail, RAIL);
-    }
-
-    #[test]
-    fn dock_to_rail_inserts_at_target_without_duplicates() {
-        assert_eq!(
-            drop(Zone::Dock, "howard", Some(Zone::Rail), "settings").rail,
-            ["auto", "howard", "settings", "visual"]
-        );
-        assert_eq!(
-            drop(Zone::Dock, "howard", Some(Zone::Rail), "").rail,
-            ["auto", "settings", "visual", "howard"],
-            "over the zone appends"
-        );
-        let dup = drop(Zone::Dock, "visual", Some(Zone::Rail), "auto");
-        assert_eq!(dup.rail, RAIL, "already in the rail: no duplicate");
-        assert!(!dup.changed);
-        assert_eq!(
-            drop(Zone::Dock, "howard", Some(Zone::Rail), "settings").dock,
-            DOCK,
-            "dock order unchanged"
-        );
-        let empty = apply_drop(
-            &[],
-            &DOCK,
-            Zone::Dock,
-            &"effects",
-            Some(&Target {
-                zone: Zone::Rail,
-                over: None,
-            }),
-        );
-        assert_eq!(empty.rail, ["effects"], "empty rail");
-    }
-
-    #[test]
-    fn rail_to_dock_removes() {
-        let r = drop(Zone::Rail, "settings", Some(Zone::Dock), "howard");
-        assert_eq!(r.rail, ["auto", "visual"]);
-        assert_eq!(r.dock, DOCK);
-        assert_eq!(
-            drop(Zone::Rail, "settings", Some(Zone::Dock), "settings").rail,
-            ["auto", "visual"],
-            "even over its own dock item"
-        );
-    }
-
-    #[test]
-    fn drop_on_nothing_is_a_no_op() {
-        let r = drop(Zone::Dock, "howard", None, "");
-        assert!(!r.changed);
-        assert_eq!(r.rail, RAIL);
-        assert!(!drop(Zone::Rail, "auto", None, "").changed);
-        assert!(
-            !drop(Zone::Rail, "auto", Some(Zone::Rail), "auto").changed,
+            drop(Zone::Dock, "auto", Target::Dock(0)).pinned,
+            PINNED,
             "onto itself"
         );
     }
 
     #[test]
-    fn targets_from_positions() {
+    fn tray_reorders_onto_an_app() {
+        let r = drop(Zone::Tray, "howard", Target::Tray("auto"));
+        assert_eq!(r.tray, ["howard", "auto", "settings", "visual", "x", "y"]);
+        assert_eq!(r.pinned, PINNED);
+    }
+
+    #[test]
+    fn tray_to_dock_inserts_at_the_slot_without_duplicates() {
+        let r = drop(Zone::Tray, "howard", Target::Dock(1));
+        assert_eq!(r.pinned, ["auto", "howard", "settings", "visual"]);
+        assert_eq!(r.tray, TRAY, "still in the tray");
+        let dup = drop(Zone::Tray, "visual", Target::Dock(0));
+        assert_eq!(dup.pinned, PINNED);
+        assert!(!dup.full, "already pinned is not a full dock");
+        let empty = apply_drop(&[], &TRAY, Zone::Tray, &"howard", &Target::Dock(0), 5);
+        assert_eq!(empty.pinned, ["howard"]);
+    }
+
+    #[test]
+    fn a_full_dock_takes_no_sixth_app() {
+        let five = ["auto", "settings", "howard", "visual", "x"];
+        let r = apply_drop(&five, &TRAY, Zone::Tray, &"y", &Target::Dock(2), 5);
+        assert!(r.full);
+        assert_eq!(r.pinned, five, "no gap opens");
+        assert_eq!(r.tray, TRAY);
+        let fifth = apply_drop(&five[..4], &TRAY, Zone::Tray, &"x", &Target::Dock(4), 5);
+        assert!(!fifth.full);
+        assert_eq!(fifth.pinned, five);
+        let moved = apply_drop(&five, &TRAY, Zone::Dock, &"x", &Target::Dock(0), 5);
+        assert!(!moved.full, "a full dock still reorders");
+        assert_eq!(moved.pinned[0], "x");
+        let removed = apply_drop(&five, &TRAY, Zone::Dock, &"x", &Target::Tray("y"), 5);
+        assert_eq!(removed.pinned, five[..4], "and still lets apps go");
+    }
+
+    #[test]
+    fn dock_to_tray_removes() {
+        let r = drop(Zone::Dock, "settings", Target::Tray("settings"));
+        assert_eq!(r.pinned, ["auto", "visual"]);
+        assert_eq!(r.tray, TRAY);
+    }
+
+    #[test]
+    fn dock_slots_are_centered() {
+        let centers = |n: usize| {
+            (0..n)
+                .map(|i| slot_center(i, n, 360.0, 88.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(centers(2), [316.0, 404.0]);
+        assert_eq!(centers(5), [184.0, 272.0, 360.0, 448.0, 536.0]);
+        assert_eq!(slot_at(0.0, 5, 360.0, 88.0), 0);
+        assert_eq!(slot_at(310.0, 5, 360.0, 88.0), 1);
+        assert_eq!(slot_at(700.0, 5, 360.0, 88.0), 4);
+        assert_eq!(slot_at(700.0, 1, 360.0, 88.0), 0);
+    }
+
+    #[test]
+    fn closest_by_center() {
         assert_eq!(closest::<&str>(&[], (40.0, 100.0)), None);
         let items = [
             ("auto", (0.0, 0.0)),
@@ -311,22 +291,6 @@ mod tests {
             ("visual", (200.0, 0.0)),
         ];
         assert_eq!(closest(&items, (130.0, 30.0)), Some("settings"));
-    }
-
-    #[test]
-    fn sortable_previews() {
-        assert_eq!(
-            preview_slots(3, 0, 2),
-            [2, 0, 1],
-            "rail auto over visual: siblings move up"
-        );
-        assert_eq!(
-            preview_slots(6, 0, 2),
-            [2, 0, 1, 3, 4, 5],
-            "dock auto over effects: settings takes auto's slot, howard stays"
-        );
-        assert_eq!(preview_slots(3, 2, 0), [1, 2, 0]);
-        assert_eq!(preview_slots(3, 1, 1), [0, 1, 2]);
     }
 
     #[test]

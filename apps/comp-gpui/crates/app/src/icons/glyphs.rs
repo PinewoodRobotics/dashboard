@@ -27,34 +27,10 @@ pub const GLYPHS: &[Glyph] = &[
         svg: include_str!("../../assets/sf/100185.svg"),
     },
     Glyph {
-        code: 0x1002D3,
-        advance: 1991.0,
-        ink: [204.0, -287.0, 1787.0, 1793.0],
-        svg: include_str!("../../assets/sf/1002D3.svg"),
-    },
-    Glyph {
-        code: 0x1002D4,
-        advance: 1991.0,
-        ink: [204.0, -287.0, 1787.0, 1793.0],
-        svg: include_str!("../../assets/sf/1002D4.svg"),
-    },
-    Glyph {
         code: 0x10037A,
         advance: 2727.0,
         ink: [179.0, -304.0, 2548.0, 1747.0],
         svg: include_str!("../../assets/sf/10037A.svg"),
-    },
-    Glyph {
-        code: 0x1003AC,
-        advance: 2398.0,
-        ink: [179.0, -298.0, 2219.0, 1742.0],
-        svg: include_str!("../../assets/sf/1003AC.svg"),
-    },
-    Glyph {
-        code: 0x1003AD,
-        advance: 2398.0,
-        ink: [179.0, -298.0, 2219.0, 1742.0],
-        svg: include_str!("../../assets/sf/1003AD.svg"),
     },
     Glyph {
         code: 0x1003B8,
@@ -69,24 +45,6 @@ pub const GLYPHS: &[Glyph] = &[
         svg: include_str!("../../assets/sf/1003BC.svg"),
     },
     Glyph {
-        code: 0x1003DE,
-        advance: 2868.0,
-        ink: [255.0, -199.0, 2613.0, 1642.0],
-        svg: include_str!("../../assets/sf/1003DE.svg"),
-    },
-    Glyph {
-        code: 0x10064A,
-        advance: 2590.0,
-        ink: [255.0, -265.0, 2335.0, 1708.0],
-        svg: include_str!("../../assets/sf/10064A.svg"),
-    },
-    Glyph {
-        code: 0x10064B,
-        advance: 2590.0,
-        ink: [255.0, -255.0, 2335.0, 1702.0],
-        svg: include_str!("../../assets/sf/10064B.svg"),
-    },
-    Glyph {
         code: 0x10064C,
         advance: 2398.0,
         ink: [179.0, -298.0, 2219.0, 1742.0],
@@ -99,40 +57,16 @@ pub const GLYPHS: &[Glyph] = &[
         svg: include_str!("../../assets/sf/1008F1.svg"),
     },
     Glyph {
-        code: 0x10094E,
-        advance: 3103.0,
-        ink: [179.0, -367.0, 2924.0, 1812.0],
-        svg: include_str!("../../assets/sf/10094E.svg"),
-    },
-    Glyph {
-        code: 0x10094F,
-        advance: 3119.0,
-        ink: [179.0, -375.0, 2940.0, 1817.0],
-        svg: include_str!("../../assets/sf/10094F.svg"),
-    },
-    Glyph {
         code: 0x100A15,
         advance: 2817.0,
         ink: [255.0, -150.0, 2562.0, 1594.0],
         svg: include_str!("../../assets/sf/100A15.svg"),
     },
     Glyph {
-        code: 0x100B28,
-        advance: 2517.0,
-        ink: [255.0, -404.0, 2262.0, 1847.0],
-        svg: include_str!("../../assets/sf/100B28.svg"),
-    },
-    Glyph {
         code: 0x100B31,
         advance: 2269.0,
         ink: [255.0, -362.0, 2014.0, 1802.0],
         svg: include_str!("../../assets/sf/100B31.svg"),
-    },
-    Glyph {
-        code: 0x100CF4,
-        advance: 2517.0,
-        ink: [255.0, -394.0, 2262.0, 1837.0],
-        svg: include_str!("../../assets/sf/100CF4.svg"),
     },
     Glyph {
         code: 0x100DD6,
@@ -157,29 +91,5 @@ pub const GLYPHS: &[Glyph] = &[
         advance: 2398.0,
         ink: [179.0, -298.0, 2219.0, 1742.0],
         svg: include_str!("../../assets/sf/1010AF.svg"),
-    },
-    Glyph {
-        code: 0x10114B,
-        advance: 3010.0,
-        ink: [255.0, -278.0, 2755.0, 1722.0],
-        svg: include_str!("../../assets/sf/10114B.svg"),
-    },
-    Glyph {
-        code: 0x10114C,
-        advance: 3010.0,
-        ink: [255.0, -277.0, 2755.0, 1722.0],
-        svg: include_str!("../../assets/sf/10114C.svg"),
-    },
-    Glyph {
-        code: 0x101FE2,
-        advance: 2398.0,
-        ink: [179.0, -298.0, 2219.0, 1742.0],
-        svg: include_str!("../../assets/sf/101FE2.svg"),
-    },
-    Glyph {
-        code: 0x101FE3,
-        advance: 2398.0,
-        ink: [179.0, -298.0, 2219.0, 1742.0],
-        svg: include_str!("../../assets/sf/101FE3.svg"),
     },
 ];

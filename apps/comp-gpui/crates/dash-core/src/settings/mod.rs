@@ -1,6 +1,6 @@
 //! Settings stores (L5): the connection settings file shared with the
-//! Electron and Godot dashboards, and this dashboard's own map, visual,
-//! layout, controls and window sections.
+//! Electron and Godot dashboards, and this dashboard's own visual, layout,
+//! controls and window sections.
 
 pub mod app;
 pub mod connection;
@@ -10,8 +10,8 @@ pub mod service;
 pub mod shared_store;
 
 pub use app::{
-    AppSettings, ControlsSettings, LayoutSettings, MapMode, MapSettings, RENDER_SCALES,
-    VisualSettings, WindowsSettings, default_app_settings_path, legacy_layout_path,
+    AppSettings, ControlsSettings, LayoutSettings, MAX_PINNED, RENDER_SCALES, VisualSettings,
+    WindowsSettings, default_app_settings_path, legacy_layout_path,
 };
 pub use connection::{ConnectionSettings, NtSettings};
 pub use service::{Section, SettingsService};

@@ -8,11 +8,13 @@ use super::TouchScreen;
 use crate::mock::{ConnectionSettings, MockData};
 use crate::settings;
 use crate::theme::{
-    ACCENT, ERROR, HAIRLINE, MONO, PANEL, WHITE, ZINC_100, ZINC_500, touch_weight, u,
+    ACCENT, BLACK, ERROR, HAIRLINE, MONO, WHITE, ZINC_100, ZINC_500, touch_weight, u,
 };
 use crate::widgets::{Axis2, Button, ButtonStyle, Scroll, Slider, TextInput, label, tracked};
 
 const VALUE_LABEL: &str = "{v}s \u{2014} close stuck connections after this many seconds";
+/// Lets the end of a page scroll clear of the Disconnected pill.
+const PILL_CLEARANCE: f32 = 48.0;
 const WRITE_FAILED: &str = "Could not write the settings file";
 
 /// The drafts and the saved settings they were loaded from: when the saved
@@ -84,23 +86,37 @@ pub(super) fn info_box(caption: &str, rows: Vec<(&'static str, String)>) -> Div 
         )
 }
 
-/// SettingsColumn.tsx.
-pub(super) fn column(
+/// A settings app: its header over full-width sections in one scroller.
+pub(super) fn page(
     id: impl Into<ElementId>,
-    title: &str,
-    bordered: bool,
-    children: Vec<AnyElement>,
+    header: Div,
+    sections: Vec<(&'static str, Vec<AnyElement>)>,
 ) -> Div {
+    let sections = sections
+        .into_iter()
+        .enumerate()
+        .map(|(i, (title, children))| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(28.))
+                .p(u(32.))
+                .when(i > 0, |d| d.border_t(u(2.)).border_color(HAIRLINE))
+                .child(label(title, 24., 600, WHITE))
+                .children(children)
+        });
     div()
-        .flex_none()
-        .w(u(420.))
-        .h_full()
-        .when(bordered, |d| d.border_r(u(2.)).border_color(HAIRLINE))
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(BLACK)
+        .child(header)
         .child(
-            Scroll::new(id, Axis2::Vertical)
-                .content(div().flex().flex_col().gap(u(28.)).p(u(32.)))
-                .child(label(title.to_owned(), 24., 600, WHITE))
-                .children(children),
+            div().flex_1().min_h_0().child(
+                Scroll::new(id, Axis2::Vertical)
+                    .content(div().flex().flex_col().pb(u(PILL_CLEARANCE)))
+                    .children(sections),
+            ),
         )
 }
 
@@ -119,8 +135,8 @@ pub fn header(title: &str, status: Option<(bool, SharedString)>, buttons: Vec<An
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(u(16.))
+                .flex_col()
+                .gap(u(10.))
                 .child(
                     div()
                         .font_weight(touch_weight(600))
@@ -178,8 +194,8 @@ fn after_write(
 }
 
 /// TouchscreenSettingsPanel.tsx as the Godot port shows it: the Autobahn
-/// column is dropped (there is no Autobahn), and Diagnostics and Autos
-/// columns follow the web's. Save and Reset write the shared settings file.
+/// section is dropped (there is no Autobahn), and Diagnostics and Autos
+/// follow the web's. Save and Reset write the shared settings file.
 pub fn render(
     ts: &TouchScreen,
     key: u64,
@@ -274,14 +290,9 @@ pub fn render(
     let diagnostics = snapshot.nt.rows();
 
     let state_timeout = state.clone();
-    let columns = div()
-        .flex()
-        .flex_row()
-        .h_full()
-        .child(column(
-            ("settings-col-nt", key),
+    let sections = vec![
+        (
             "NetworkTables",
-            true,
             vec![
                 field(
                     "settings-host",
@@ -324,11 +335,9 @@ pub fn render(
                 .on_change(set(|d, v| d.selected_path_topic = v))
                 .into_any_element(),
             ],
-        ))
-        .child(column(
-            ("settings-col-connection", key),
+        ),
+        (
             "Connection",
-            false,
             vec![
                 Slider::new(("settings-timeout", key), d.reconnect_timeout_s)
                     .label("Reconnect Timeout")
@@ -344,25 +353,20 @@ pub fn render(
                     })
                     .into_any_element(),
             ],
-        ))
-        .child(column(
-            ("settings-col-preview", key),
+        ),
+        (
             "Preview",
-            false,
             vec![info_box("NT Preview", preview_rows(form.preview.clone())).into_any_element()],
-        ))
-        .child(column(
-            ("settings-col-diag", key),
+        ),
+        (
             "Diagnostics",
-            false,
             vec![info_box("NT Client", diagnostics).into_any_element()],
-        ))
-        .child(column(
-            ("settings-col-autos", key),
+        ),
+        (
             "Autos",
-            false,
             vec![super::auto_tab::export_box(key, cx).into_any_element()],
-        ));
+        ),
+    ];
 
     let ok = connected && save_error.is_empty();
     let status_text = if !save_error.is_empty() {
@@ -372,22 +376,13 @@ pub fn render(
     } else {
         "Disconnected".into()
     };
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .bg(PANEL)
-        .child(header(
+    page(
+        ("settings-page", key),
+        header(
             "Connection Settings",
             Some((ok, SharedString::from(status_text))),
             buttons,
-        ))
-        .child(
-            div().flex_1().min_h_0().child(
-                Scroll::new(("settings-strip", key), Axis2::Horizontal)
-                    .track(PANEL)
-                    .content(div().flex().flex_row().h_full())
-                    .child(columns),
-            ),
-        )
+        ),
+        sections,
+    )
 }

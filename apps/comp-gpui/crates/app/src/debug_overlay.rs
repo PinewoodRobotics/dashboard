@@ -100,9 +100,7 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
         })
         .collect();
 
-    let r = &d.readouts;
     let p = &d.pathplanner;
-    let c = &d.controls;
     let sel = &d.auto_selection.link;
     out.extend([
         row(format!("{RO}IntakeSubsystem/WristPosition"), "double", dbl(d.joints.wrist)),
@@ -112,20 +110,6 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
             "double",
             dbl(d.joints.climber_height_m),
         ),
-        row(format!("{RO}Turret/DistanceToTarget"), "double", dbl(r.distance_to_target_m)),
-        row(format!("{RO}Shooter/RequestedVelocityRPM"), "double", dbl(r.requested_rpm)),
-        row(format!("{RO}Shooter/VelocityRPM"), "double", dbl(r.velocity_rpm)),
-        row(format!("{RO}Shooter/LeaderVelocityRPM"), "double", dbl(r.leader_rpm)),
-        row(format!("{RO}Shooter/FollowerVelocityRPM"), "double", dbl(r.follower_rpm)),
-        row(format!("{RO}Turret/PositionDeg"), "double", dbl(r.turret_position_deg)),
-        row(format!("{RO}Turret/Angle"), "double", dbl(r.turret_angle)),
-        row(format!("{RO}Shooter/IsSpunUp"), "boolean", boolean(r.is_spun_up)),
-        row(
-            format!("{RO}ShooterSubsystem/GPSAssistFeaturesEnabled"),
-            "boolean",
-            boolean(r.gps_assist_enabled),
-        ),
-        row(format!("{RO}MatchStatus/isShooting"), "boolean", boolean(r.is_shooting)),
         row(
             format!("{RO}SwerveSubsystem/AdjustingVelocity"),
             "boolean",
@@ -161,15 +145,11 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
         Some(nt) => nt.get(topic).and_then(NtValue::to_control_value),
         None => mock,
     };
-    let pairs = [
-        (&sel.topics, "string", sel.request.clone().map(Value::String), sel.state.clone().map(Value::String)),
-        (&c.intake.topics, "double", dbl(c.intake.request), dbl(c.intake.state)),
-        (&c.aim_trim.topics, "double", dbl(c.aim_trim.request), dbl(c.aim_trim.state)),
-    ];
-    for (topics, kind, req, st) in pairs {
-        out.push(row(topics.request.clone(), kind, request(&topics.request, req)));
-        out.push(row(topics.state.clone(), kind, state(&topics.state, st)));
-    }
+    let string = |v: &Option<String>| v.clone().map(Value::String);
+    out.extend([
+        row(sel.topics.request.clone(), "string", request(&sel.topics.request, string(&sel.request))),
+        row(sel.topics.state.clone(), "string", state(&sel.topics.state, string(&sel.state))),
+    ]);
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
@@ -399,14 +379,10 @@ mod tests {
         let d = MockData::new(Scenario::ShiftActive);
         let rows = topics(&d);
         assert_eq!(rows.iter().filter(|r| r.name.starts_with(MATCH)).count(), 28);
-        assert_eq!(rows.len(), 28 + 3 + 10 + 1 + 4 + 6);
+        assert_eq!(rows.len(), 28 + 3 + 1 + 4 + 2);
         assert!(rows.windows(2).all(|w| w[0].name < w[1].name));
         let camera = rows.iter().find(|r| r.name.ends_with("camera_topic")).unwrap();
         assert!(camera.value.is_none(), "the FIR robot never publishes it");
-        let intake = rows
-            .iter()
-            .find(|r| r.name == "/Shared/Intake/Speed/State")
-            .unwrap();
-        assert_eq!(intake.value, Some(Value::Double(0.5)));
+        assert!(rows.iter().any(|r| r.name == "/Shared/PathPlanner/SelectedPath/State"));
     }
 }

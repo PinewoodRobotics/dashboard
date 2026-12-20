@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::app::{
-    AppSettings, ControlsSettings, LayoutSettings, MapSettings, VisualSettings, WindowsSettings,
+    AppSettings, ControlsSettings, LayoutSettings, VisualSettings, WindowsSettings,
 };
 use super::connection::{
     ConnectionSettings, DEFAULT_RECONNECT_TIMEOUT_S, LEGACY_DEFAULT_RECONNECT_TIMEOUT_S,
@@ -24,7 +24,6 @@ pub const MIGRATION_LAYOUT_FILE: &str = "layout_json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
-    Map,
     Visual,
     Layout,
     Controls,
@@ -108,9 +107,9 @@ impl SettingsService {
         migrated
     }
 
-    /// Once per install: a rail and dock arranged while they were kept in
-    /// their own file (`legacy`) become the layout section. The old file is
-    /// left where it is and never read again.
+    /// Once per install: a layout arranged while it was kept in its own file
+    /// (`legacy`) becomes the layout section. The old file is left where it is
+    /// and never read again.
     pub fn migrate_layout_file(&mut self, legacy: &Path) -> bool {
         if self.path.is_none() || self.data.has_migration(MIGRATION_LAYOUT_FILE) {
             return false;
@@ -126,11 +125,6 @@ impl SettingsService {
         self.data.add_migration(MIGRATION_LAYOUT_FILE);
         self.save_now();
         migrated
-    }
-
-    pub fn set_map(&mut self, v: &MapSettings, now_ms: u64) -> bool {
-        let v = v.normalized();
-        self.patch(now_ms, |d| replace(&mut d.map, v))
     }
 
     pub fn set_visual(&mut self, v: &VisualSettings, now_ms: u64) -> bool {
@@ -155,7 +149,6 @@ impl SettingsService {
 
     pub fn reset(&mut self, section: Section, now_ms: u64) -> bool {
         match section {
-            Section::Map => self.set_map(&MapSettings::default(), now_ms),
             Section::Visual => self.set_visual(&VisualSettings::default(), now_ms),
             Section::Layout => self.set_layout(&LayoutSettings::default(), now_ms),
             Section::Controls => self.set_controls(&ControlsSettings::default(), now_ms),
@@ -222,7 +215,6 @@ fn replace<T: PartialEq>(slot: &mut T, v: T) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::app::MapMode;
     use crate::settings::test_dir::TestDir;
     use serde_json::{Value, json};
 
@@ -234,30 +226,27 @@ mod tests {
     }
 
     #[test]
-    fn set_map_debounces_and_persists_atomically() {
-        let dir = TestDir::new("svc-map");
+    fn writes_are_debounced_and_persist_atomically() {
+        let dir = TestDir::new("svc-debounce");
         let mut s = service(&dir, "settings.json");
-        let mut m = s.data.map.clone();
-        m.zoom = 0.8;
-        assert!(s.set_map(&m, 1000));
-        assert_eq!(s.data.map.zoom, 0.8);
-        assert!(!s.set_map(&m, 1001), "no change, no save");
+        let v = VisualSettings { render_scale: 0.5, ..VisualSettings::default() };
+        assert!(s.set_visual(&v, 1000));
+        assert_eq!(s.data.visual.render_scale, 0.5);
+        assert!(!s.set_visual(&v, 1001), "no change, no save");
         assert!(!s.tick(1100) && !dir.path().join("settings.json").exists(), "debounced");
         s.tick(1250);
         assert!(!s.save_pending());
         assert_eq!(dir.files(), vec!["settings.json"], "no temp file left behind");
         let s2 = service(&dir, "settings.json");
-        assert_eq!(s2.data.map.zoom, 0.8);
+        assert_eq!(s2.data.visual.render_scale, 0.5);
         let raw: Value = serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap()).unwrap();
-        assert_eq!(raw["map"], json!({"mode": "follow", "angle": 0.3, "zoom": 0.8}));
+        assert_eq!(raw["visual"], json!({"render_scale": 0.5, "backdrop_blur": true}));
     }
 
     #[test]
     fn writes_are_normalized() {
         let dir = TestDir::new("svc-normalize");
         let mut s = service(&dir, "settings.json");
-        assert!(s.set_map(&MapSettings { mode: MapMode::Driver, angle: 3.0, zoom: -2.0 }, 0));
-        assert_eq!(s.data.map, MapSettings { mode: MapMode::Driver, angle: 1.0, zoom: 0.0 });
         assert!(s.set_visual(&VisualSettings { backdrop_blur: false, render_scale: 0.6 }, 0));
         assert_eq!(s.data.visual.render_scale, 1.0, "not a listed scale");
         assert!(s.set_windows(&WindowsSettings { hud_screen: 12, touch_screen: -4 }, 0));
@@ -275,15 +264,15 @@ mod tests {
         let mut s = service(&dir, "settings.json");
         assert_eq!(s.data, AppSettings::default());
         let layout = LayoutSettings {
-            rail: vec!["howard".into(), "record".into()],
-            dock: vec!["record".into(), "visual".into()],
+            pinned: vec!["howard".into(), "robot3d".into()],
+            tray: vec!["robot3d".into(), "visual".into()],
         };
         s.set_layout(&layout, 0);
         s.set_visual(&VisualSettings { backdrop_blur: true, render_scale: 0.25 }, 0);
         assert!(s.save_now());
         let s2 = service(&dir, "settings.json");
-        assert_eq!(s2.data.layout.rail, ["howard"]);
-        assert_eq!(s2.data.layout.dock, ["visual", "auto", "settings", "effects", "howard", "robot3d"]);
+        assert_eq!(s2.data.layout.pinned, ["howard"]);
+        assert_eq!(s2.data.layout.tray, ["visual", "auto", "settings", "howard"]);
         assert_eq!(s2.data.visual.render_scale, 0.25);
     }
 
@@ -291,7 +280,7 @@ mod tests {
     fn no_path_never_touches_disk() {
         let dir = TestDir::new("svc-memory");
         let mut s = SettingsService::open(None, SharedSettingsStore::new(dir.file(), true));
-        assert!(s.set_map(&MapSettings { zoom: 0.9, ..MapSettings::default() }, 0));
+        assert!(s.set_visual(&VisualSettings { render_scale: 0.5, ..VisualSettings::default() }, 0));
         s.tick(10_000);
         s.flush();
         assert!(!s.save_now());
@@ -304,22 +293,22 @@ mod tests {
     fn layout_file_migrates_once_into_the_layout_section() {
         let dir = TestDir::new("svc-layout-migrate");
         let legacy = dir.path().join("layout.json");
-        fs::write(&legacy, json!({"rail": ["visual", "record"], "dock": ["howard", "visual"]}).to_string()).unwrap();
+        fs::write(&legacy, json!({"rail": ["visual", "effects"], "dock": ["howard", "visual"]}).to_string()).unwrap();
         let mut s = service(&dir, "settings.json");
         assert!(s.migrate_layout_file(&legacy));
-        assert_eq!(s.data.layout.rail, ["visual"]);
-        assert_eq!(s.data.layout.dock, ["howard", "visual", "auto", "settings", "effects", "robot3d"]);
+        assert_eq!(s.data.layout.pinned, ["visual"]);
+        assert_eq!(s.data.layout.tray, ["howard", "visual", "auto", "settings"]);
         assert!(!s.save_pending(), "written at once");
         assert!(legacy.exists(), "the old file is left alone");
 
         let mut s2 = service(&dir, "settings.json");
         assert_eq!(s2.data.layout, s.data.layout, "persisted");
-        let moved = LayoutSettings { rail: vec!["auto".into()], dock: s.data.layout.dock.clone() };
+        let moved = LayoutSettings { pinned: vec!["auto".into()], tray: s.data.layout.tray.clone() };
         assert!(s2.set_layout(&moved, 0));
         assert!(s2.save_now());
         let mut s3 = service(&dir, "settings.json");
         assert!(!s3.migrate_layout_file(&legacy), "never imported twice");
-        assert_eq!(s3.data.layout.rail, ["auto"], "a later arrangement wins over the old file");
+        assert_eq!(s3.data.layout.pinned, ["auto"], "a later arrangement wins over the old file");
     }
 
     #[test]

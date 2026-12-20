@@ -1,4 +1,5 @@
-use dash_core::settings::LayoutSettings;
+use dash_core::dnd::{DropResult, Target, Zone, apply_drop};
+use dash_core::settings::{LayoutSettings, MAX_PINNED};
 
 use crate::icons::sf;
 
@@ -6,9 +7,7 @@ use crate::icons::sf;
 pub enum TabId {
     Auto,
     Settings,
-    Effects,
     Howard,
-    Robot3d,
     Visual,
     Gallery,
 }
@@ -20,26 +19,13 @@ pub struct TabInfo {
 }
 
 impl TabId {
-    /// touchscreen/model/defs.ts order; the Record tab is dropped as in the
-    /// Godot port, and the widget gallery is a dev-only tab off the dock.
-    pub const ALL: [TabId; 6] = [
-        TabId::Auto,
-        TabId::Settings,
-        TabId::Effects,
-        TabId::Howard,
-        TabId::Robot3d,
-        TabId::Visual,
-    ];
-
     pub fn info(self) -> TabInfo {
         let (label, symbol, active_symbol) = match self {
             TabId::Auto => ("Auto Select", sf::AUTO, sf::AUTO_FILL),
             TabId::Settings => ("Connection Settings", sf::SETTINGS, sf::SETTINGS_FILL),
-            TabId::Effects => ("Special Effects", sf::EFFECTS, sf::EFFECTS_FILL),
             TabId::Howard => ("Pictures of Howard", sf::HOWARD, sf::HOWARD_FILL),
-            TabId::Robot3d => ("Robot 3D", sf::ROBOT3D, sf::ROBOT3D_FILL),
             TabId::Visual => ("Visual Settings", sf::VISUAL, sf::VISUAL_FILL),
-            TabId::Gallery => ("Widget Gallery", sf::EFFECTS, sf::EFFECTS_FILL),
+            TabId::Gallery => ("Widget Gallery", sf::VISUAL, sf::VISUAL_FILL),
         };
         TabInfo {
             label,
@@ -48,15 +34,11 @@ impl TabId {
         }
     }
 
-    pub const DEFAULT_RAIL: [TabId; 2] = [TabId::Auto, TabId::Settings];
-
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "auto" => TabId::Auto,
             "settings" => TabId::Settings,
-            "effects" => TabId::Effects,
             "howard" => TabId::Howard,
-            "robot3d" => TabId::Robot3d,
             "visual" => TabId::Visual,
             "gallery" => TabId::Gallery,
             _ => return None,
@@ -67,44 +49,9 @@ impl TabId {
         match self {
             TabId::Auto => "auto",
             TabId::Settings => "settings",
-            TabId::Effects => "effects",
             TabId::Howard => "howard",
-            TabId::Robot3d => "robot3d",
             TabId::Visual => "visual",
             TabId::Gallery => "gallery",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PanelId {
-    Map,
-    Intake,
-}
-
-impl PanelId {
-    pub const ALL: [PanelId; 2] = [PanelId::Map, PanelId::Intake];
-
-    pub fn info(self) -> TabInfo {
-        match self {
-            PanelId::Map => TabInfo {
-                label: "Map",
-                symbol: sf::MAP,
-                active_symbol: sf::MAP_FILL,
-            },
-            PanelId::Intake => TabInfo {
-                label: "Intake Speed",
-                symbol: sf::INTAKE,
-                active_symbol: sf::INTAKE_FILL,
-            },
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "map" | "showMap" => Some(PanelId::Map),
-            "intake" | "intakeSpeed" => Some(PanelId::Intake),
-            _ => None,
         }
     }
 }
@@ -117,57 +64,38 @@ fn tabs(keys: &[String]) -> Vec<TabId> {
     keys.iter().filter_map(|s| TabId::parse(s)).collect()
 }
 
-/// useTouchscreenLayoutState.ts. `None` active tab is the driver base,
-/// `None` open panel a collapsed drawer. Views animate from this state.
+/// useTouchscreenLayoutState.ts. `None` active tab is the home screen.
+/// Views animate from this state.
 #[derive(Clone, Debug)]
 pub struct LayoutState {
     pub active_tab: Option<TabId>,
-    pub open_panel: Option<PanelId>,
-    /// The panel whose content stays while the drawer collapses.
-    pub last_panel: Option<PanelId>,
-    pub dock_open: bool,
-    pub dock_closing: bool,
-    /// One-shot: the next drawer width change jumps (a swipe animated it).
-    pub skip_panel_anim: bool,
+    pub tray_open: bool,
+    pub tray_closing: bool,
     /// One-shot: the next dismissal has no exit slide (a swipe animated it).
     pub skip_exit_anim: bool,
-    pub rail: Vec<TabId>,
-    pub dock: Vec<TabId>,
+    /// The dock's apps.
+    pub pinned: Vec<TabId>,
+    /// Every app, in tray order.
+    pub tray: Vec<TabId>,
 }
 
 impl Default for LayoutState {
     fn default() -> Self {
+        let layout = LayoutSettings::default();
         Self {
             active_tab: None,
-            open_panel: None,
-            last_panel: None,
-            dock_open: false,
-            dock_closing: false,
-            skip_panel_anim: false,
+            tray_open: false,
+            tray_closing: false,
             skip_exit_anim: false,
-            rail: TabId::DEFAULT_RAIL.to_vec(),
-            dock: TabId::ALL.to_vec(),
+            pinned: tabs(&layout.pinned),
+            tray: tabs(&layout.tray),
         }
     }
 }
 
 impl LayoutState {
-    pub fn is_driver_base(&self) -> bool {
-        self.active_tab.is_none()
-    }
-
-    pub fn display_panel(&self) -> Option<PanelId> {
-        self.open_panel.or(self.last_panel)
-    }
-
-    fn begin_dock_close(&mut self) {
-        if self.dock_open {
-            self.dock_closing = true;
-        }
-    }
-
     pub fn switch_tab(&mut self, id: TabId) {
-        self.begin_dock_close();
+        self.close_tray();
         self.skip_exit_anim = false;
         self.active_tab = if self.active_tab == Some(id) {
             None
@@ -176,102 +104,72 @@ impl LayoutState {
         };
     }
 
-    pub fn dismiss_overlay(&mut self) {
-        self.begin_dock_close();
+    pub fn go_home(&mut self) {
+        self.close_tray();
         if self.active_tab.is_some() {
             self.active_tab = None;
             self.skip_exit_anim = false;
         }
     }
 
-    pub fn dismiss_overlay_immediate(&mut self) {
-        self.begin_dock_close();
+    pub fn go_home_immediate(&mut self) {
+        self.close_tray();
         if self.active_tab.is_some() {
             self.active_tab = None;
             self.skip_exit_anim = true;
         }
     }
 
-    pub fn toggle_panel(&mut self, id: PanelId) {
-        self.begin_dock_close();
-        self.skip_panel_anim = false;
-        if self.open_panel == Some(id) {
-            self.open_panel = None;
+    pub fn toggle_tray(&mut self) {
+        if self.tray_open {
+            self.tray_closing = true;
         } else {
-            self.open_panel = Some(id);
-            self.last_panel = Some(id);
+            self.tray_open = true;
         }
     }
 
-    pub fn close_panel_immediate(&mut self) {
-        if self.open_panel.is_none() {
-            return;
-        }
-        self.begin_dock_close();
-        self.open_panel = None;
-        self.skip_panel_anim = true;
-    }
-
-    pub fn toggle_dock(&mut self) {
-        if self.dock_open && !self.dock_closing {
-            self.dock_closing = true;
-        } else if !self.dock_open {
-            self.dock_open = true;
+    pub fn close_tray(&mut self) {
+        if self.tray_open {
+            self.tray_closing = true;
         }
     }
 
-    pub fn close_dock(&mut self) {
-        if self.dock_open && !self.dock_closing {
-            self.dock_closing = true;
+    pub fn finish_tray_close(&mut self) {
+        if self.tray_closing {
+            self.tray_closing = false;
+            self.tray_open = false;
         }
-    }
-
-    pub fn finish_dock_close(&mut self) {
-        if self.dock_closing {
-            self.dock_closing = false;
-            self.dock_open = false;
-        }
-    }
-
-    pub fn take_skip_panel_anim(&mut self) -> bool {
-        std::mem::take(&mut self.skip_panel_anim)
     }
 
     pub fn take_skip_exit_anim(&mut self) -> bool {
         std::mem::take(&mut self.skip_exit_anim)
     }
 
-    /// Edit mode: rail and dock items drag while the dock is mounted,
-    /// closing included.
+    /// Icons drag while the tray is mounted, closing included.
     pub fn can_drag(&self) -> bool {
-        self.dock_open
+        self.tray_open
     }
 
-    /// Sanitized like a stored layout; false when nothing changed.
+    pub fn after_drop(&self, zone: Zone, tab: TabId, target: &Target<TabId>) -> DropResult<TabId> {
+        apply_drop(&self.pinned, &self.tray, zone, &tab, target, MAX_PINNED)
+    }
+
     pub fn layout(&self) -> LayoutSettings {
         LayoutSettings {
-            rail: keys(&self.rail),
-            dock: keys(&self.dock),
+            pinned: keys(&self.pinned),
+            tray: keys(&self.tray),
         }
     }
 
-    pub fn set_lists(&mut self, rail: &[TabId], dock: &[TabId]) -> bool {
-        self.set_layout(&LayoutSettings {
-            rail: keys(rail),
-            dock: keys(dock),
-        })
-    }
-
-    /// Normalized as the settings section is: the dock tabs only (never the
-    /// dev-only gallery), first occurrence kept, the dock completed.
+    /// Normalized as the settings section is; false when nothing changed.
     pub fn set_layout(&mut self, layout: &LayoutSettings) -> bool {
         let layout = layout.normalized();
-        let (rail, dock) = (tabs(&layout.rail), tabs(&layout.dock));
-        if rail == self.rail && dock == self.dock {
+        let (pinned, tray) = (tabs(&layout.pinned), tabs(&layout.tray));
+        if pinned == self.pinned && tray == self.tray {
             return false;
         }
-        self.rail = rail;
-        self.dock = dock;
+        self.pinned = pinned;
+        self.tray = tray;
         true
     }
 }
@@ -282,26 +180,51 @@ mod tests {
     use TabId::*;
 
     #[test]
-    fn set_lists_sanitizes() {
+    fn defaults_cover_every_app() {
+        let s = LayoutState::default();
+        assert_eq!(s.pinned, [Auto, Settings]);
+        assert_eq!(
+            s.tray,
+            [Auto, Settings, Howard, Visual],
+            "the settings file knows the same apps"
+        );
+    }
+
+    #[test]
+    fn set_layout_sanitizes() {
         let mut s = LayoutState::default();
-        assert!(s.set_lists(&[Visual, Gallery, Visual], &[Howard, Gallery]));
-        assert_eq!(s.rail, [Visual]);
-        assert_eq!(s.dock, [Howard, Auto, Settings, Effects, Robot3d, Visual]);
+        let layout = |pinned: &[TabId], tray: &[TabId]| LayoutSettings {
+            pinned: keys(pinned),
+            tray: keys(tray),
+        };
+        assert!(s.set_layout(&layout(&[Visual, Gallery, Visual], &[Howard, Gallery])));
+        assert_eq!(s.pinned, [Visual]);
+        assert_eq!(s.tray, [Howard, Auto, Settings, Visual]);
         assert!(
-            !s.set_lists(&[Visual], &s.dock.clone()),
+            !s.set_layout(&s.layout()),
             "an unchanged layout reports no change"
         );
     }
 
     #[test]
-    fn edit_mode_follows_the_dock() {
+    fn icons_drag_while_the_tray_is_mounted() {
         let mut s = LayoutState::default();
         assert!(!s.can_drag());
-        s.toggle_dock();
+        s.toggle_tray();
         assert!(s.can_drag());
-        s.close_dock();
+        s.close_tray();
         assert!(s.can_drag(), "closing still counts");
-        s.finish_dock_close();
+        s.finish_tray_close();
         assert!(!s.can_drag());
+    }
+
+    #[test]
+    fn the_active_app_toggles_home() {
+        let mut s = LayoutState::default();
+        s.switch_tab(Auto);
+        s.switch_tab(Visual);
+        assert_eq!(s.active_tab, Some(Visual));
+        s.switch_tab(Visual);
+        assert_eq!(s.active_tab, None);
     }
 }

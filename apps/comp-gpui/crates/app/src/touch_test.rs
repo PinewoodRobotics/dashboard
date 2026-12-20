@@ -367,17 +367,29 @@ fn touch_layer(root: Stateful<Div>, w: &WindowTest, size: Size<f32>) -> Stateful
             52.0,
             28.0,
             WHITE,
-            "Touch test: rings must sit under your fingertips, also in the corners and while dragging.",
+            "Touch test: rings must sit under your",
         ))
         .child(text_at(
             32.0,
-            92.0,
+            88.0,
+            28.0,
+            WHITE,
+            "fingertips, also in the corners and dragging.",
+        ))
+        .child(text_at(
+            32.0,
+            132.0,
+            24.0,
+            ZINC_300,
+            format!("Window {} x {} px", size.width.round(), size.height.round()),
+        ))
+        .child(text_at(
+            32.0,
+            164.0,
             24.0,
             ZINC_300,
             format!(
-                "Window {} x {} px.  Presses {}, drag events {}, fingers down {}.",
-                size.width.round(),
-                size.height.round(),
+                "Presses {}, drag events {}, fingers down {}",
                 w.presses,
                 w.drags,
                 w.touches.len()
@@ -413,10 +425,12 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    const TOUCH: Size<f32> = Size {
-        width: 1920.0,
-        height: 515.0,
-    };
+    const TOUCH: Size<f32> = theme::TOUCH_DESIGN;
+
+    fn on_close() -> (f32, f32) {
+        let c = close_rect(TOUCH).center();
+        (c.x, c.y)
+    }
 
     fn ev(phase: Phase, x: f32, y: f32, source: Source) -> Pointer {
         Pointer {
@@ -434,14 +448,14 @@ mod tests {
     #[std::prelude::v1::test]
     fn close_sits_bottom_right() {
         let r = close_rect(TOUCH);
-        assert_eq!((r.origin.x, r.origin.y), (1700.0, 429.0));
+        assert_eq!((r.right(), r.bottom()), (TOUCH.width - 24.0, TOUCH.height - 24.0));
         assert_eq!((r.size.width, r.size.height), (196.0, 62.0));
     }
 
     #[std::prelude::v1::test]
     fn touches_count_and_trail() {
         let mut w = WindowTest::default();
-        for (x, y) in [(40.0, 40.0), (1880.0, 40.0), (40.0, 475.0)] {
+        for (x, y) in [(40.0, 40.0), (680.0, 40.0), (40.0, 1880.0)] {
             assert!(!touch(&mut w, ScreenKind::Touch, Phase::Down, x, y));
             assert!(!touch(&mut w, ScreenKind::Touch, Phase::Up, x, y));
         }
@@ -449,13 +463,13 @@ mod tests {
         assert!(w.touches.is_empty());
         touch(&mut w, ScreenKind::Touch, Phase::Down, 300.0, 300.0);
         for i in 1..=24 {
-            touch(&mut w, ScreenKind::Touch, Phase::Move, 300.0 + i as f32 * 50.0, 300.0);
+            touch(&mut w, ScreenKind::Touch, Phase::Move, 300.0, 300.0 + i as f32 * 50.0);
         }
         assert_eq!(w.presses, 4);
         assert!(w.drags >= 20);
         assert_eq!(w.touches.len(), 1, "a finger still down keeps its ring");
         assert_eq!(w.trail.len(), 24);
-        touch(&mut w, ScreenKind::Touch, Phase::Up, 1500.0, 300.0);
+        touch(&mut w, ScreenKind::Touch, Phase::Up, 300.0, 1500.0);
         assert!(w.touches.is_empty());
         touch(&mut w, ScreenKind::Touch, Phase::Down, 10.0, 10.0);
         assert!(w.trail.is_empty(), "a new press starts a new trail");
@@ -475,11 +489,12 @@ mod tests {
     #[std::prelude::v1::test]
     fn close_ends_the_test_on_the_touchscreen_only() {
         let mut w = WindowTest::default();
-        touch(&mut w, ScreenKind::Touch, Phase::Down, 1800.0, 470.0);
-        assert!(touch(&mut w, ScreenKind::Touch, Phase::Up, 1800.0, 470.0));
+        let (x, y) = on_close();
+        touch(&mut w, ScreenKind::Touch, Phase::Down, x, y);
+        assert!(touch(&mut w, ScreenKind::Touch, Phase::Up, x, y));
         let mut hud = WindowTest::default();
-        touch(&mut hud, ScreenKind::Hud, Phase::Down, 1800.0, 470.0);
-        assert!(!touch(&mut hud, ScreenKind::Hud, Phase::Up, 1800.0, 470.0));
+        touch(&mut hud, ScreenKind::Hud, Phase::Down, x, y);
+        assert!(!touch(&mut hud, ScreenKind::Hud, Phase::Up, x, y));
         assert_eq!(hud.presses, 1, "the HUD counts misrouted touches");
     }
 
@@ -502,6 +517,6 @@ mod tests {
         assert!(!w.on_pointer(ScreenKind::Touch, TOUCH, 0, &m(Phase::Down, 300.0, 300.0)));
         assert!(!w.on_pointer(ScreenKind::Touch, TOUCH, 0, &m(Phase::Up, 300.0, 300.0)));
         assert_eq!(w.presses, 0, "the mouse is not a touch");
-        assert!(w.on_pointer(ScreenKind::Touch, TOUCH, 0, &m(Phase::Up, 1800.0, 470.0)));
+        assert!(w.on_pointer(ScreenKind::Touch, TOUCH, 0, &m(Phase::Up, on_close().0, on_close().1)));
     }
 }

@@ -1,3 +1,4 @@
+use dash_core::settings::placement::{HUD_SIZE, TOUCH_SIZE};
 use gpui_kit::*;
 
 pub const fn hex(rgb: u32) -> Rgba {
@@ -36,33 +37,31 @@ pub const ZINC_800: Rgba = hex(0x27272a);
 // Tailwind 4 palette classes (red-500, red-400), which differ from the #ef4444 hard-coded elsewhere.
 pub const RED_500: Rgba = hex(0xfb2c36);
 pub const RED_400: Rgba = hex(0xff6467);
-pub const SCRIM: Rgba = alpha(BLACK, 0.9);
+pub const HOME_BG: Rgba = hex(0x121212);
+pub const TRAY_BG: Rgba = hex(0x1c1c1c);
 pub const HAIRLINE: Rgba = alpha(WHITE, 0.1);
 pub const OUTLINE: Rgba = alpha(WHITE, 0.2);
 pub const TRANSPARENT: Rgba = alpha(BLACK, 0.0);
 
 pub const RAIL_W: f32 = 84.0;
-pub const DRAWER_W: f32 = 540.0;
-pub const DOCK_W: f32 = 860.0;
 pub const ICON: f32 = 48.0;
 pub const BORDER: f32 = 4.0;
-pub const DRAWER_PAD: f32 = 20.0;
-pub const DRAWER_ICON_COL: f32 = 44.0;
-pub const DRAWER_GAP: f32 = 30.0;
-pub const DOCK_PAD: f32 = 10.0;
-pub const DOCK_GAP: f32 = 12.0;
 
 pub const HUD_DESIGN: Size<f32> = Size {
-    width: 1920.0,
-    height: 1080.0,
+    width: HUD_SIZE.0,
+    height: HUD_SIZE.1,
 };
 pub const TOUCH_DESIGN: Size<f32> = Size {
-    width: 1920.0,
-    height: 515.0,
+    width: TOUCH_SIZE.0,
+    height: TOUCH_SIZE.1,
 };
+pub const DOCK_H: f32 = 104.0;
+/// Apps fill the touchscreen from the top down to here.
+pub const DOCK_TOP: f32 = TOUCH_DESIGN.height - DOCK_H;
 
 pub const MOTION_OVERLAY_S: f32 = 0.2;
-pub const MOTION_DOCK_S: f32 = 0.1;
+pub const MOTION_APP_S: f32 = 0.28;
+pub const MOTION_TRAY_S: f32 = 0.18;
 pub const MOTION_SLIDER_FILL_S: f32 = 0.15;
 pub const MOTION_PRESS_S: f32 = 0.1;
 pub const MOTION_TAILWIND_S: f32 = 0.15;

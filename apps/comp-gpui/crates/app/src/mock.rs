@@ -4,11 +4,10 @@
 
 use std::time::Instant;
 
-use dash_core::controls::Controls;
 use dash_core::nt;
 use dash_core::match_model::{Aim, Clock, Header, Hub, LANE_KEY, MatchEvent, Phase};
 use dash_core::request_state::{RequestTopics, Value};
-pub use dash_core::settings::{ConnectionSettings, MapMode, MapSettings, VisualSettings};
+pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 
 use crate::match_feed::MatchFeed;
 use crate::nt_source::NtLink;
@@ -162,7 +161,7 @@ impl AutoAlign {
     }
 }
 
-/// The three joint topics (Robot 3D tab, driver view). `None` is a topic
+/// The three joint topics. `None` is a topic
 /// that has not arrived, which the UI shows as a manual fallback.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Joints {
@@ -181,49 +180,6 @@ impl Joints {
             wrist: Some(0.0),
             turret_rot: Some(0.0),
             climber_height_m: None,
-        }
-    }
-}
-
-/// Topics::READOUT_TOPICS, under /AdvantageKit/RealOutputs/ (Intake panel).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ShooterReadouts {
-    /// Turret/DistanceToTarget
-    pub distance_to_target_m: Option<f64>,
-    /// Shooter/RequestedVelocityRPM
-    pub requested_rpm: Option<f64>,
-    /// Shooter/VelocityRPM
-    pub velocity_rpm: Option<f64>,
-    /// Shooter/LeaderVelocityRPM
-    pub leader_rpm: Option<f64>,
-    /// Shooter/FollowerVelocityRPM
-    pub follower_rpm: Option<f64>,
-    /// Turret/PositionDeg
-    pub turret_position_deg: Option<f64>,
-    /// Turret/Angle
-    pub turret_angle: Option<f64>,
-    /// Shooter/IsSpunUp
-    pub is_spun_up: Option<bool>,
-    /// ShooterSubsystem/GPSAssistFeaturesEnabled
-    pub gps_assist_enabled: Option<bool>,
-    /// MatchStatus/isShooting
-    pub is_shooting: Option<bool>,
-}
-
-impl ShooterReadouts {
-    /// touch_m6_base.json.
-    pub fn seed() -> Self {
-        Self {
-            distance_to_target_m: Some(3.456),
-            requested_rpm: Some(3200.0),
-            velocity_rpm: Some(3187.6),
-            leader_rpm: Some(3190.2),
-            follower_rpm: Some(3185.1),
-            turret_position_deg: Some(-42.37),
-            turret_angle: Some(-0.7401),
-            is_spun_up: Some(true),
-            gps_assist_enabled: Some(true),
-            is_shooting: Some(false),
         }
     }
 }
@@ -313,38 +269,6 @@ impl AutoSelection {
     }
 }
 
-/// <shared>/Intake/Speed Request/State and aim trim publish/readback
-/// (Intake panel).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ControlTopics {
-    /// Persisted override; `None` uses the robot's compiled constant.
-    pub intake_stored: Option<f64>,
-    pub intake: RequestEcho<f64>,
-    pub aim_trim: RequestEcho<f64>,
-}
-
-impl ControlTopics {
-    /// touch_m6_base.json.
-    pub fn seed() -> Self {
-        Self {
-            intake_stored: None,
-            intake: RequestEcho {
-                topics: RequestTopics::new("Shared", "Intake/Speed"),
-                request: None,
-                state: Some(0.5),
-            },
-            aim_trim: RequestEcho {
-                topics: RequestTopics {
-                    request: "/Tuning/Turret/AimTrimDeg".into(),
-                    state: "/AdvantageKit/NetworkInputs/Tuning/Turret/AimTrimDeg".into(),
-                },
-                request: None,
-                state: Some(0.0),
-            },
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct MockData {
     pub nt_connected: bool,
@@ -352,7 +276,6 @@ pub struct MockData {
     /// The HUD's match model, fed from `matchs`, `pose` and `lane`.
     pub match_feed: MatchFeed,
     pub connection: ConnectionSettings,
-    pub map: MapSettings,
     pub visual: VisualSettings,
     /// The NT client's diagnostics (Settings tab); seeded in mock mode.
     pub nt: nt::Diagnostics,
@@ -360,18 +283,13 @@ pub struct MockData {
     pub pose: RobotPose,
     pub align: AutoAlign,
     pub joints: Joints,
-    pub readouts: ShooterReadouts,
     pub lane: LaneSignal,
     pub pathplanner: PathPlannerTopics,
     pub auto_selection: AutoSelection,
-    pub controls: ControlTopics,
-    /// The intake speed and aim trim controllers over `controls`
-    /// (see `mock_link`).
-    pub control: Controls,
     pub demo_started: Instant,
     pub demo: bool,
     /// The live connection (`--nt-host` / `--nt-port`): the services talk to
-    /// the robot through it instead of the mock links, and the mock robot
+    /// the robot through it instead of the mock link, and the mock robot
     /// does not answer requests.
     pub nt_link: Option<NtLink>,
 }
@@ -449,8 +367,6 @@ impl MatchState {
 impl MockData {
     pub fn new(scenario: Scenario) -> Self {
         let now = Instant::now();
-        let controls = ControlTopics::seed();
-        let control = Controls::with_topics(controls.intake.topics.clone(), controls.intake_stored);
         let mut data = Self {
             nt_connected: true,
             matchs: MatchState::seed(),
@@ -460,7 +376,6 @@ impl MockData {
                 Clock::frozen(10_000_000)
             }),
             connection: ConnectionSettings::default(),
-            map: MapSettings::default(),
             visual: VisualSettings::default(),
             nt: seed_diagnostics(),
             autos: [
@@ -476,18 +391,14 @@ impl MockData {
             pose: RobotPose::seed(),
             align: AutoAlign::seed(),
             joints: Joints::seed(),
-            readouts: ShooterReadouts::seed(),
             lane: LaneSignal::seed(),
             pathplanner: PathPlannerTopics::seed(),
             auto_selection: AutoSelection::seed(),
-            controls,
-            control,
             demo_started: now,
             demo: scenario == Scenario::Demo,
             nt_link: None,
         };
         data.apply(scenario);
-        crate::mock_link::step(&mut data);
         data
     }
 

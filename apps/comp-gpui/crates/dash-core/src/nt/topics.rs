@@ -41,33 +41,7 @@ pub const JOINT_TURRET: &str = "/AdvantageKit/RealOutputs/Turret/PositionRot";
 pub const JOINT_CLIMBER: &str = "/AdvantageKit/RealOutputs/Climber/CurrentHeightMeters";
 pub const JOINT_TOPICS: [&str; 3] = [JOINT_WRIST, JOINT_TURRET, JOINT_CLIMBER];
 
-pub const READOUT_DISTANCE: &str = "/AdvantageKit/RealOutputs/Turret/DistanceToTarget";
-pub const READOUT_REQUESTED_RPM: &str = "/AdvantageKit/RealOutputs/Shooter/RequestedVelocityRPM";
-pub const READOUT_VELOCITY_RPM: &str = "/AdvantageKit/RealOutputs/Shooter/VelocityRPM";
-pub const READOUT_LEADER_RPM: &str = "/AdvantageKit/RealOutputs/Shooter/LeaderVelocityRPM";
-pub const READOUT_FOLLOWER_RPM: &str = "/AdvantageKit/RealOutputs/Shooter/FollowerVelocityRPM";
-pub const READOUT_TURRET_DEG: &str = "/AdvantageKit/RealOutputs/Turret/PositionDeg";
-pub const READOUT_TURRET_ANGLE: &str = "/AdvantageKit/RealOutputs/Turret/Angle";
-pub const READOUT_SPUN_UP: &str = "/AdvantageKit/RealOutputs/Shooter/IsSpunUp";
-pub const READOUT_GPS_ASSIST: &str = "/AdvantageKit/RealOutputs/ShooterSubsystem/GPSAssistFeaturesEnabled";
-pub const READOUT_IS_SHOOTING: &str = "/AdvantageKit/RealOutputs/MatchStatus/isShooting";
-pub const READOUT_TOPICS: [&str; 10] = [
-    READOUT_DISTANCE,
-    READOUT_REQUESTED_RPM,
-    READOUT_VELOCITY_RPM,
-    READOUT_LEADER_RPM,
-    READOUT_FOLLOWER_RPM,
-    READOUT_TURRET_DEG,
-    READOUT_TURRET_ANGLE,
-    READOUT_SPUN_UP,
-    READOUT_GPS_ASSIST,
-    READOUT_IS_SHOOTING,
-];
-
 pub const LANE_ADJUSTING_VELOCITY: &str = "/AdvantageKit/RealOutputs/SwerveSubsystem/AdjustingVelocity";
-
-pub const AIM_TRIM_PUBLISH: &str = "/Tuning/Turret/AimTrimDeg";
-pub const AIM_TRIM_READBACK: &str = "/AdvantageKit/NetworkInputs/Tuning/Turret/AimTrimDeg";
 
 pub const PP_CURRENT_SELECTED_AUTO: &str = "/AdvantageKit/RealOutputs/PathPlanner/CurrentSelectedAuto";
 pub const PP_SELECTED_AUTO_VALID: &str = "/AdvantageKit/RealOutputs/PathPlanner/SelectedAutoValid";
@@ -89,23 +63,19 @@ pub struct SubscriptionGroup {
 }
 
 /// Sent in one batch on connect: the match table and the joints at 20 ms,
-/// everything else at the server default 100 ms. `auto_state` and
-/// `intake_state` are the State topics of the two Request/State pairs.
-pub fn subscription_groups(auto_state: &str, intake_state: &str) -> Vec<SubscriptionGroup> {
-    let mut slow: Vec<String> = READOUT_TOPICS.iter().map(|s| s.to_string()).collect();
-    slow.extend(
-        [
-            LANE_ADJUSTING_VELOCITY,
-            AIM_TRIM_READBACK,
-            auto_state,
-            intake_state,
-            PP_CURRENT_SELECTED_AUTO,
-            PP_SELECTED_AUTO_VALID,
-            PP_VALID_AUTOS,
-            PP_DEPLOY_HASH,
-        ]
-        .map(String::from),
-    );
+/// everything else at the server default 100 ms. `auto_state` is the State
+/// topic of the auto selection's Request/State pair.
+pub fn subscription_groups(auto_state: &str) -> Vec<SubscriptionGroup> {
+    let slow = [
+        LANE_ADJUSTING_VELOCITY,
+        auto_state,
+        PP_CURRENT_SELECTED_AUTO,
+        PP_SELECTED_AUTO_VALID,
+        PP_VALID_AUTOS,
+        PP_DEPLOY_HASH,
+    ]
+    .map(String::from)
+    .to_vec();
     vec![
         SubscriptionGroup {
             topics: vec![MATCH_STATE_PREFIX.into()],
@@ -138,13 +108,13 @@ mod tests {
 
     #[test]
     fn groups_cover_every_read_topic() {
-        let g = subscription_groups("/Shared/PathPlanner/SelectedPath/State", "/Shared/Intake/Speed/State");
+        let g = subscription_groups("/Shared/PathPlanner/SelectedPath/State");
         assert_eq!(g.len(), 3);
         assert!(g[0].options.prefix);
         assert_eq!(g[0].topics, vec!["/matchhud/state/".to_string()]);
         assert_eq!(g[1].topics.len(), 3);
-        assert_eq!(g[2].topics.len(), 18);
-        assert!(g[2].topics.contains(&"/Shared/Intake/Speed/State".to_string()));
+        assert_eq!(g[2].topics.len(), 6);
+        assert!(g[2].topics.contains(&"/Shared/PathPlanner/SelectedPath/State".to_string()));
         assert_eq!(match_topic("seq"), "/matchhud/state/seq");
     }
 }

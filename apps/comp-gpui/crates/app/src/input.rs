@@ -369,12 +369,6 @@ fn hub_listener(observer: Observer) -> impl IntoElement {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwipeDir {
-    Down,
-    Right,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SwipeState {
     Idle,
     Pending,
@@ -389,14 +383,15 @@ pub enum SwipeOutcome {
     SnapBack,
 }
 
-/// Dismiss swipes (useSwipeGesture.ts). Once either axis has moved 8 px the
-/// gesture is decided once: it tracks only if the main axis dominates and
-/// moves in the swipe direction. Release commits at 35% of the dimension or
-/// 0.5 px/ms over the last 5 tracked moves. A slider stops every move once
+/// The downward dismiss swipe (useSwipeGesture.ts). Once either axis has
+/// moved 8 px the gesture is decided once: it tracks only if it goes mostly
+/// down. The web commits at 35% of the screen or on any 0.5 px/ms flick; on a
+/// tall screen that is either too far to drag or too easy to do by accident
+/// while scrolling, so release commits after a fixed distance, or on a flick
+/// that has already covered some ground and was still moving. A slider stops every move once
 /// one has gone sideways; a selector lets only its first decided move
 /// through, and only if it is vertical.
 pub struct SwipeRecognizer {
-    dir: SwipeDir,
     pub dimension: f32,
     state: SwipeState,
     pub delta: f32,
@@ -409,13 +404,14 @@ pub struct SwipeRecognizer {
 }
 
 impl SwipeRecognizer {
-    const COMMIT_FRACTION: f32 = 0.35;
-    const COMMIT_VELOCITY: f32 = 0.5;
+    const COMMIT_PX: f32 = 320.0;
+    const FLICK_PX: f32 = 120.0;
+    const FLICK_VELOCITY: f32 = 0.8;
+    const FLICK_PAUSE_MS: f32 = 100.0;
     const SAMPLES: usize = 5;
 
-    pub fn new(dir: SwipeDir, dimension: f32) -> Self {
+    pub fn new(dimension: f32) -> Self {
         Self {
-            dir,
             dimension,
             state: SwipeState::Idle,
             delta: 0.0,
@@ -464,7 +460,7 @@ impl SwipeRecognizer {
     pub fn update(&mut self, pos: Point<f32>, at: Instant) -> bool {
         if self.state == SwipeState::Pending {
             self.ctx = press_context();
-            if self.ctx.vetoed || (self.dir == SwipeDir::Down && self.ctx.scroll_not_at_top) {
+            if self.ctx.vetoed || self.ctx.scroll_not_at_top {
                 self.state = SwipeState::Rejected;
             }
         }
@@ -475,23 +471,19 @@ impl SwipeRecognizer {
         if self.widget_stops(d) {
             return false;
         }
-        let (main, cross) = match self.dir {
-            SwipeDir::Down => (d.y, d.x),
-            SwipeDir::Right => (d.x, d.y),
-        };
         let mut started = false;
         if self.state == SwipeState::Pending {
             if d.x.abs() < INTENT_PX && d.y.abs() < INTENT_PX {
                 return false;
             }
-            if cross.abs() > main.abs() || main < 0.0 {
+            if d.x.abs() > d.y.abs() || d.y < 0.0 {
                 self.state = SwipeState::Rejected;
                 return false;
             }
             self.state = SwipeState::Tracking;
             started = true;
         }
-        self.delta = main.clamp(0.0, self.dimension);
+        self.delta = d.y.clamp(0.0, self.dimension);
         let ms = at.duration_since(self.began).as_secs_f32() * 1000.0;
         self.samples.push((ms, self.delta));
         if self.samples.len() > Self::SAMPLES {
@@ -500,8 +492,11 @@ impl SwipeRecognizer {
         started
     }
 
-    fn velocity(&self) -> f32 {
-        if self.samples.len() < 2 {
+    fn velocity(&self, at: Instant) -> f32 {
+        let now = at.duration_since(self.began).as_secs_f32() * 1000.0;
+        if self.samples.len() < 2
+            || now - self.samples[self.samples.len() - 1].0 > Self::FLICK_PAUSE_MS
+        {
             return 0.0;
         }
         let (t0, d0) = self.samples[0];
@@ -509,14 +504,14 @@ impl SwipeRecognizer {
         if t1 > t0 { (d1 - d0) / (t1 - t0) } else { 0.0 }
     }
 
-    pub fn end(&mut self) -> SwipeOutcome {
+    pub fn end(&mut self, at: Instant) -> SwipeOutcome {
         let was = self.state;
         self.state = SwipeState::Idle;
         if was != SwipeState::Tracking {
             return SwipeOutcome::None;
         }
-        if self.delta >= self.dimension * Self::COMMIT_FRACTION
-            || self.velocity() >= Self::COMMIT_VELOCITY
+        if self.delta >= Self::COMMIT_PX
+            || (self.delta >= Self::FLICK_PX && self.velocity(at) >= Self::FLICK_VELOCITY)
         {
             SwipeOutcome::Commit
         } else {
@@ -535,7 +530,9 @@ impl SwipeRecognizer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Routed, TouchRouter};
+    use super::{Routed, SwipeOutcome, SwipeRecognizer, TouchRouter};
+    use std::time::{Duration, Instant};
+
     use gpui_kit::{Pixels, Point, TouchEvent, TouchId, TouchPhase, point, px};
 
     fn touch(id: u64, phase: TouchPhase, x: f32) -> TouchEvent {
@@ -590,5 +587,28 @@ mod tests {
         r.route(&touch(1, TouchPhase::Started, 1.));
         assert_eq!(r.route(&touch(1, TouchPhase::Started, 1.)), Routed::Ignore);
         assert_eq!(r.route(&touch(1, TouchPhase::Ended, 1.)), Routed::Up(at(1.)));
+    }
+
+    /// A straight drag by (dx, dy) over `ms`, held still for `hold` at the end.
+    fn swipe(dx: f32, dy: f32, ms: u64, hold: u64) -> SwipeOutcome {
+        let mut r = SwipeRecognizer::new(1920.0);
+        r.begin(point(300.0, 200.0));
+        let t0 = Instant::now();
+        for i in 1..=10u64 {
+            let k = i as f32 / 10.0;
+            r.update(point(300.0 + dx * k, 200.0 + dy * k), t0 + Duration::from_millis(ms * i / 10));
+        }
+        r.end(t0 + Duration::from_millis(ms + hold))
+    }
+
+    #[test]
+    fn swipes_dismiss_by_distance_or_flick() {
+        assert_eq!(swipe(0.0, 340.0, 1500, 0), SwipeOutcome::Commit, "a slow drag far enough");
+        assert_eq!(swipe(0.0, 300.0, 1500, 0), SwipeOutcome::SnapBack, "not quite far enough");
+        assert_eq!(swipe(0.0, 200.0, 150, 0), SwipeOutcome::Commit, "a flick");
+        assert_eq!(swipe(0.0, 80.0, 40, 0), SwipeOutcome::SnapBack, "a twitch is not a flick");
+        assert_eq!(swipe(0.0, 200.0, 150, 300), SwipeOutcome::SnapBack, "stopping cancels the flick");
+        assert_eq!(swipe(300.0, 200.0, 150, 0), SwipeOutcome::None, "sideways");
+        assert_eq!(swipe(0.0, -400.0, 150, 0), SwipeOutcome::None, "up");
     }
 }

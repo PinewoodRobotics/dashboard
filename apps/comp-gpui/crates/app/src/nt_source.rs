@@ -1,16 +1,15 @@
 //! Live robot data: fills the `MockData` groups from NetworkTables instead of
 //! the demo (`--nt-host` / `--nt-port`). Screens keep reading `MockData`.
 //!
-//! Optional fields follow Godot's readers: joints, readouts, alliance and the
+//! Optional fields follow Godot's readers: joints, alliance and the
 //! PathPlanner topics are `None` unless live on the current connection; the
-//! deploy hash and the pose keep their last value. The Request/State pairs
-//! are not mirrored: the auto selection sync and the controls publish and
-//! read them through [`NtLink`] directly.
+//! deploy hash and the pose keep their last value. The auto selection's
+//! Request/State pair is not mirrored: its sync publishes and reads it
+//! through [`NtLink`] directly.
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use dash_core::controls::intake_speed_topics;
 use dash_core::match_model::{self, Aim, Header, Hub, LANE_KEY, Phase};
 use dash_core::nt::protocol::NtValue;
 use dash_core::nt::{self, Clock, NtService, topics};
@@ -19,7 +18,6 @@ use dash_core::request_state::Value;
 use crate::match_feed::MatchFeed;
 use crate::mock::{
     AutoAlign, Joints, LaneSignal, MatchState, MockData, PathPlannerTopics, RobotPose,
-    ShooterReadouts,
 };
 
 trait TopicView {
@@ -109,18 +107,6 @@ fn refresh(data: &mut MockData, v: &impl TopicView) {
         turret_rot: v.live_f64(topics::JOINT_TURRET),
         climber_height_m: v.live_f64(topics::JOINT_CLIMBER),
     };
-    data.readouts = ShooterReadouts {
-        distance_to_target_m: v.live_f64(topics::READOUT_DISTANCE),
-        requested_rpm: v.live_f64(topics::READOUT_REQUESTED_RPM),
-        velocity_rpm: v.live_f64(topics::READOUT_VELOCITY_RPM),
-        leader_rpm: v.live_f64(topics::READOUT_LEADER_RPM),
-        follower_rpm: v.live_f64(topics::READOUT_FOLLOWER_RPM),
-        turret_position_deg: v.live_f64(topics::READOUT_TURRET_DEG),
-        turret_angle: v.live_f64(topics::READOUT_TURRET_ANGLE),
-        is_spun_up: v.live_bool(topics::READOUT_SPUN_UP),
-        gps_assist_enabled: v.live_bool(topics::READOUT_GPS_ASSIST),
-        is_shooting: v.live_bool(topics::READOUT_IS_SHOOTING),
-    };
     data.lane = LaneSignal {
         adjusting_velocity: v.live_bool(topics::LANE_ADJUSTING_VELOCITY),
     };
@@ -163,18 +149,6 @@ fn blank(data: &mut MockData) {
         turret_rot: None,
         climber_height_m: None,
     };
-    data.readouts = ShooterReadouts {
-        distance_to_target_m: None,
-        requested_rpm: None,
-        velocity_rpm: None,
-        leader_rpm: None,
-        follower_rpm: None,
-        turret_position_deg: None,
-        turret_angle: None,
-        is_spun_up: None,
-        gps_assist_enabled: None,
-        is_shooting: None,
-    };
     data.lane = LaneSignal {
         adjusting_velocity: None,
     };
@@ -186,15 +160,11 @@ fn blank(data: &mut MockData) {
     };
     data.auto_selection.link.state = None;
     data.auto_selection.link.request = None;
-    data.controls.intake.state = None;
-    data.controls.intake.request = None;
-    data.controls.aim_trim.state = None;
-    data.controls.aim_trim.request = None;
     data.nt = nt::Diagnostics::default();
 }
 
 /// The live connection, shared by the services that talk to the robot: the
-/// auto selection sync and the controls use it as their [`ControlLink`]
+/// auto selection sync uses it as its [`ControlLink`]
 /// (`MockData::nt_link`), [`NtSource`] pumps it.
 ///
 /// [`ControlLink`]: dash_core::request_state::ControlLink
@@ -227,7 +197,7 @@ pub struct NtSource {
     host_override: Option<String>,
     port_override: Option<u16>,
     configured: Option<(String, u16, f64)>,
-    subscribed: Option<(String, String)>,
+    subscribed: Option<String>,
 }
 
 impl NtSource {
@@ -273,13 +243,10 @@ impl NtSource {
             nt.configure(&want.0, want.1, want.2);
             self.configured = Some(want);
         }
-        let subs = (
-            c.selected_path_topics().state,
-            intake_speed_topics(&c.nt.shared_table).state,
-        );
-        if self.subscribed.as_ref() != Some(&subs) {
-            nt.set_subscriptions(topics::subscription_groups(&subs.0, &subs.1));
-            self.subscribed = Some(subs);
+        let auto_state = c.selected_path_topics().state;
+        if self.subscribed.as_ref() != Some(&auto_state) {
+            nt.set_subscriptions(topics::subscription_groups(&auto_state));
+            self.subscribed = Some(auto_state);
         }
     }
 
@@ -370,7 +337,6 @@ mod tests {
             let (events, ev_rx) = mpsc::channel();
             let mut data = MockData::new(crate::mock::Scenario::PreMatch);
             let src = NtSource::start_with(&mut data, NtService::new(tx, ev_rx), None, None);
-            crate::mock_link::step(&mut data);
             Self { data, src, cmds, events }
         }
 
@@ -389,14 +355,6 @@ mod tests {
         }
     }
 
-    fn publish(topic: &str, value: f64) -> Command {
-        Command::Publish {
-            topic: topic.into(),
-            type_str: "double".into(),
-            value: NtValue::Double(value),
-        }
-    }
-
     fn requests(sent: Vec<Command>) -> Vec<Command> {
         sent.into_iter()
             .filter(|c| matches!(c, Command::Publish { .. } | Command::Forget { .. } | Command::Release { .. }))
@@ -404,50 +362,19 @@ mod tests {
     }
 
     #[test]
-    fn live_controls_publish_through_the_nt_link() {
+    fn connecting_publishes_nothing_to_the_robot() {
         let mut l = Live::new();
-        l.sent();
-        crate::mock_link::with_controls(&mut l.data, |c, link| {
-            c.intake.set_speed(link, 0.42);
-        });
-        assert_eq!(requests(l.sent()), [publish("/Shared/Intake/Speed/Request", 0.42)]);
-        assert_eq!(l.data.controls.intake.request, None, "the mock robot is not involved");
-        assert_eq!(l.data.controls.intake_stored, Some(0.42));
-        crate::mock_link::echo(&mut l.data);
-        assert_eq!(l.data.controls.intake.state, None, "no mock echo in live mode");
-
-        let sent = crate::mock_link::with_controls(&mut l.data, |c, link| c.trim.set_trim(link, 1.5));
-        assert!(!sent, "the trim needs a connection");
-        l.set_state(State::Ready);
-        let sent = crate::mock_link::with_controls(&mut l.data, |c, link| c.trim.set_trim(link, 1.5));
-        assert!(sent);
-        assert_eq!(
-            requests(l.sent()),
-            [
-                publish(dash_core::controls::AIM_TRIM_PUBLISH, 1.5),
-                publish("/Shared/Intake/Speed/Request", 0.42),
-            ],
-            "the trim, then the held intake override again on the new connection"
-        );
+        for state in [State::Ready, State::Backoff, State::Ready] {
+            l.set_state(state);
+        }
+        assert_eq!(requests(l.sent()), [], "no removed control is sent on a connect");
     }
 
     #[test]
-    fn shared_table_moves_the_intake_topics_and_subscription() {
+    fn shared_table_moves_the_subscription() {
         let mut l = Live::new();
-        crate::mock_link::with_controls(&mut l.data, |c, link| {
-            c.intake.set_speed(link, 0.3);
-        });
         l.sent();
         l.data.connection.nt.shared_table = "Other".into();
-        crate::mock_link::set_shared_table(&mut l.data, "Other");
-        assert_eq!(
-            requests(l.sent()),
-            [
-                Command::Release { topic: "/Shared/Intake/Speed/Request".into() },
-                publish("/Other/Intake/Speed/Request", 0.3),
-            ]
-        );
-        assert_eq!(l.data.controls.intake.topics.state, "/Other/Intake/Speed/State");
         l.src.tick(&mut l.data);
         let subscribed: Vec<String> = l
             .sent()
@@ -459,9 +386,9 @@ mod tests {
             .flatten()
             .flat_map(|g| g.topics)
             .collect();
-        assert!(subscribed.contains(&"/Other/Intake/Speed/State".to_string()));
         assert!(subscribed.contains(&"/Other/PathPlanner/SelectedPath/State".to_string()));
         assert!(!subscribed.iter().any(|t| t.starts_with("/Shared/")));
+        assert!(!subscribed.iter().any(|t| t.contains("Intake/Speed")));
     }
 
     #[test]
@@ -525,7 +452,6 @@ mod tests {
         put("/matchhud/state/robot_pose_valid", NtValue::Bool(true));
         put(topics::JOINT_WRIST, NtValue::Double(0.25));
         put(topics::JOINT_TURRET, NtValue::Double(f64::NAN));
-        put(topics::READOUT_SPUN_UP, NtValue::Bool(true));
         put(topics::PP_VALID_AUTOS, NtValue::StringArray(vec!["A".into()]));
         put(topics::PP_DEPLOY_HASH, NtValue::String("abc".into()));
         refresh(&mut data, &v);
@@ -540,7 +466,6 @@ mod tests {
         assert_eq!(data.joints.wrist, Some(0.25));
         assert_eq!(data.joints.turret_rot, None, "NaN is absent");
         assert_eq!(data.joints.climber_height_m, None);
-        assert_eq!(data.readouts.is_spun_up, Some(true));
         assert_eq!(data.pathplanner.valid_autos, Some(vec!["A".to_string()]));
 
         v.live = false;

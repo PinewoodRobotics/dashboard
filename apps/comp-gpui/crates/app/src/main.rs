@@ -11,9 +11,7 @@ mod icons;
 mod input;
 mod match_feed;
 mod mock;
-mod mock_link;
 mod nt_source;
-mod placeholder;
 mod screen;
 mod settings;
 mod theme;
@@ -29,7 +27,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use crate::mock::{MockData, Scenario};
-use crate::touch::{PanelId, TabId, TouchStart};
+use crate::touch::{TabId, TouchStart};
 use crate::windows::ScreenKind;
 
 gpui_kit::actions!(comp, [Quit]);
@@ -50,8 +48,8 @@ struct Args {
     auto_fixture: Option<autos::Fixture>,
 }
 
-const USAGE: &str = "usage: comp-gpui [--screen=both|hud|touch] [--fixture=NAME] [--tab=ID] [--panel=map|intake] \
-[--dock] [--nt-down] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
+const USAGE: &str = "usage: comp-gpui [--screen=both|hud|touch] [--fixture=NAME] [--tab=ID] [--tray] \
+[--nt-down] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
 [--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH]";
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -94,11 +92,7 @@ fn parse_args() -> anyhow::Result<Args> {
                 args.touch.tab =
                     Some(TabId::parse(id).ok_or_else(|| anyhow::anyhow!("unknown tab {id}"))?)
             }
-            ("--panel", Some(id)) => {
-                args.touch.panel =
-                    Some(PanelId::parse(id).ok_or_else(|| anyhow::anyhow!("unknown panel {id}"))?)
-            }
-            ("--dock", None) => args.touch.dock = true,
+            ("--tray", None) => args.touch.tray = true,
             ("--nt-down", None) => nt_down = true,
             ("--windowed", None) => args.windowed = true,
             ("--design-size", None) => args.design_px = true,
@@ -165,9 +159,7 @@ fn main() -> anyhow::Result<()> {
                             .timer(Duration::from_millis(16))
                             .await;
                         data.update(cx, |d, cx| {
-                            let changed = source.tick(d);
-                            mock_link::step(d);
-                            if changed {
+                            if source.tick(d) {
                                 cx.notify();
                             }
                         });

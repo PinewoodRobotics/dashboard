@@ -39,7 +39,6 @@ pub struct Slider {
     label: Option<SharedString>,
     value_label: Option<SharedString>,
     hints: Vec<SliderHint>,
-    reversed: bool,
     disabled: bool,
     on_change: Option<OnChange<f32>>,
 }
@@ -58,7 +57,6 @@ impl Slider {
             label: None,
             value_label: None,
             hints: Vec::new(),
-            reversed: false,
             disabled: false,
             on_change: None,
         }
@@ -104,11 +102,6 @@ impl Slider {
 
     pub fn hints(mut self, hints: Vec<SliderHint>) -> Self {
         self.hints = hints;
-        self
-    }
-
-    pub fn reversed(mut self, reversed: bool) -> Self {
-        self.reversed = reversed;
         self
     }
 
@@ -198,12 +191,7 @@ impl RenderOnce for Slider {
             }
             let current = (pt - self.value).abs() < epsilon;
             let pt_t = (pt - self.min) / range;
-            let in_filled = if self.reversed {
-                pt_t > 1.0 - t
-            } else {
-                pt_t < t
-            };
-            let color = if in_filled { track_bg } else { fill_color };
+            let color = if pt_t < t { track_bg } else { fill_color };
             Some(
                 div()
                     .absolute()
@@ -218,17 +206,13 @@ impl RenderOnce for Slider {
             )
         });
 
-        let mut fill = div()
+        let fill = div()
             .absolute()
             .top_0()
             .bottom_0()
+            .left_0()
             .w(relative(fill_t))
             .bg(fill_color);
-        fill = if self.reversed {
-            fill.right_0()
-        } else {
-            fill.left_0()
-        };
 
         let probe_cell = track_cell.clone();
         let track = div()
@@ -252,12 +236,11 @@ impl RenderOnce for Slider {
             .on_mouse_down(MouseButton::Left, {
                 let state = state.clone();
                 let on_change = self.on_change.clone();
-                let (min, max, step, points, reversed, disabled) = (
+                let (min, max, step, points, disabled) = (
                     self.min,
                     self.max,
                     self.step,
                     self.snap_points.clone(),
-                    self.reversed,
                     self.disabled,
                 );
                 let value = self.value;
@@ -292,9 +275,8 @@ impl RenderOnce for Slider {
                                 if width <= 0.0 {
                                     return;
                                 }
-                                let dir = if reversed { -1.0 } else { 1.0 };
                                 let delta = (p.pos.x - start_x) / width;
-                                let v = (start_value + delta * (max - min) * dir).clamp(min, max);
+                                let v = (start_value + delta * (max - min)).clamp(min, max);
                                 let v = snap(v, min, step, &points);
                                 if let Some(f) = on_change.as_ref() {
                                     f(v, window, cx);

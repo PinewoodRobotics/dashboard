@@ -12,25 +12,10 @@ pub mod sf {
     pub const AUTO_FILL: u32 = 0x100B31;
     pub const SETTINGS: u32 = 0x100DD6;
     pub const SETTINGS_FILL: u32 = 0x100DD7;
-    pub const EFFECTS: u32 = 0x10114B;
-    pub const EFFECTS_FILL: u32 = 0x10114C;
     pub const HOWARD: u32 = 0x1003B8;
     pub const HOWARD_FILL: u32 = 0x10064C;
-    pub const ROBOT3D: u32 = 0x100B28;
-    pub const ROBOT3D_FILL: u32 = 0x100CF4;
     pub const VISUAL: u32 = 0x1010AE;
     pub const VISUAL_FILL: u32 = 0x1010AF;
-    pub const MAP: u32 = 0x10064A;
-    pub const MAP_FILL: u32 = 0x10064B;
-    pub const INTAKE: u32 = 0x10094E;
-    pub const INTAKE_FILL: u32 = 0x10094F;
-    pub const HOME: u32 = 0x101FE2;
-    pub const HOME_FILL: u32 = 0x101FE3;
-    pub const DOCK: u32 = 0x1003DE;
-    pub const MODE_DRIVER: u32 = 0x1002D3;
-    pub const MODE_DRIVER_FILL: u32 = 0x1002D4;
-    pub const MODE_FOLLOW: u32 = 0x1003AC;
-    pub const MODE_FOLLOW_FILL: u32 = 0x1003AD;
     pub const TOGGLE_OFF: u32 = 0x100184;
     pub const TOGGLE_ON: u32 = 0x100185;
     pub const AIM_DISABLED: u32 = 0x10004E;
@@ -80,7 +65,7 @@ pub struct SfSymbol {
 #[derive(Clone, Copy)]
 enum Align {
     Inline,
-    Center(Option<Bounds<f32>>),
+    Center,
 }
 
 pub fn sf_symbol(code: u32, size: f32, color: impl Into<Hsla>) -> SfSymbol {
@@ -103,15 +88,7 @@ impl SfSymbol {
     /// centering does, at Chrome's fractional position: GPUI's own layout
     /// would round the advance and the centering offset to whole pixels.
     pub fn centered(mut self) -> Self {
-        self.align = Align::Center(None);
-        self
-    }
-
-    /// `centered` in a parent placed at `rect` (design units) inside a
-    /// whole-pixel-aligned box, centered in that unrounded rect: GPUI snaps
-    /// the parent's edges, Chrome keeps their fractions.
-    pub fn centered_in(mut self, rect: Bounds<f32>) -> Self {
-        self.align = Align::Center(Some(rect));
+        self.align = Align::Center;
         self
     }
 }
@@ -132,7 +109,7 @@ impl RenderOnce for SfSymbol {
             },
         );
         match align {
-            Align::Center(_) => el.absolute().inset_0(),
+            Align::Center => el.absolute().inset_0(),
             Align::Inline => el.flex_none().w(u(sf_advance(code) * size)).h(u(line)),
         }
     }
@@ -155,7 +132,7 @@ fn paint_symbol(
     let em = font_px * rem * sf;
     let line = line * rem * sf;
     let span_w = g.advance / glyphs::UNITS_PER_EM * em;
-    let mut b = Bounds::new(
+    let b = Bounds::new(
         point(f32::from(bounds.left()) * sf, f32::from(bounds.top()) * sf),
         size(
             f32::from(bounds.size.width) * sf,
@@ -164,20 +141,10 @@ fn paint_symbol(
     );
     let (left, top) = match align {
         Align::Inline => (b.origin.x, b.origin.y),
-        Align::Center(rect) => {
-            if let Some(rect) = rect {
-                let k = rem * sf;
-                let (x, y) = (rect.origin.x * k, rect.origin.y * k);
-                b = Bounds::new(
-                    point(b.origin.x - snap(x) + x, b.origin.y - snap(y) + y),
-                    size(rect.size.width * k, rect.size.height * k),
-                );
-            }
-            (
-                b.origin.x + (b.size.width - span_w) * 0.5,
-                b.origin.y + (b.size.height - line) * 0.5,
-            )
-        }
+        Align::Center => (
+            b.origin.x + (b.size.width - span_w) * 0.5,
+            b.origin.y + (b.size.height - line) * 0.5,
+        ),
     };
     let origin = symbol_origin(left, top, line, em);
     let n = origin.x.floor();
@@ -196,15 +163,6 @@ fn paint_symbol(
         color,
         cx,
     );
-}
-
-/// GPUI's layout rounding: to the nearest device pixel, halves toward zero.
-fn snap(v: f32) -> f32 {
-    if v >= 0.0 {
-        (v - 0.5).ceil()
-    } else {
-        (v + 0.5).floor()
-    }
 }
 
 /// Where Chrome draws the glyph origin of a span whose line box starts at
