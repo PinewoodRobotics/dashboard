@@ -87,6 +87,29 @@ The icons come from `packaging/icon.svg` (the dock logo on a plate): `cargo run 
 `packaging/macos/AppIcon.icns` and `packaging/windows/comp-gpui.ico`, which `crates/app/build.rs`
 embeds in `comp-gpui.exe`.
 
+### Releases and CI
+
+`.github/workflows/comp-gpui.yml` runs on pushes and pull requests that touch this app, the
+path-overview GIFs or `apps/comp-godot/data`:
+
+- **Tests** on macOS and Windows x64: `cargo test` for the workspace, minus `gpui-pre-apple` (its
+  own tests include fonts that are not vendored) and `renderer`'s `shared_slots` test (it needs a
+  GPU). On macOS the ignored `fake_robot` tests also run, against the fake robot on 127.0.0.1.
+- **Builds** of `aarch64-apple-darwin` on `macos-15`, `x86_64-pc-windows-msvc` on `windows-2025`
+  and `aarch64-pc-windows-msvc` on `windows-11-arm`, each bundled as above with DXC from Microsoft's
+  DirectXShaderCompiler release (version and checksum pinned in the workflow). The zips are
+  workflow artifacts for 7 days.
+- **Release**: pushes to `gpui-comp-dashboard` and `main` replace the assets of the
+  [comp-gpui-latest](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-latest)
+  prerelease and move its tag to the pushed commit.
+
+CI gets the models from the
+[comp-gpui-models-v1](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v1)
+release (`gh release download comp-gpui-models-v1 -D models/light` fetches them for a checkout).
+New models go in a new release, `comp-gpui-models-v2` with the same three file names, and
+`MODELS_TAG` in the workflow then names it. The Windows zips are built and packaged in CI but not
+run there.
+
 ## 3D bridge
 
 | Path | What it is |
