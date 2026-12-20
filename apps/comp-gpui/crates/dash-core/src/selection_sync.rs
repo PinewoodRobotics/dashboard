@@ -219,6 +219,13 @@ impl AutoSelectionSync {
         self.held_back() && self.robot_list_settled
     }
 
+    /// The connected robot does not have the choice, whether that holds it back or not.
+    pub fn missing_on_robot(&self, link: &dyn ControlLink) -> bool {
+        link.connected()
+            && (self.unavailable()
+                || self.validity(link, &self.selected) == Validity::NotOnRobot)
+    }
+
     pub fn robot_list_live(&self, link: &dyn ControlLink) -> bool {
         link.connected() && link.live(PP_VALID_AUTOS)
     }

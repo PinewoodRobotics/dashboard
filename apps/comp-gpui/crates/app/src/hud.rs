@@ -3,6 +3,8 @@ use std::rc::Rc;
 use dash_core::autos::AutosModel;
 use dash_core::match_model::{Aim, Banner, LaneToast, TOAST_DURATION_S};
 use dash_core::playback::{StartPoseCheck, StartPoseLevel};
+use dash_core::request_state::ControlLink;
+use dash_core::selection_sync::{AutoSelectionSync, same_auto};
 use gpui_kit::*;
 
 mod clock;
@@ -173,7 +175,10 @@ impl Render for HudScreen {
             .autos
             .as_ref()
             .filter(|_| !data.demo)
-            .and_then(|autos| AutoLabel::of(&autos.read(cx).model));
+            .and_then(|autos| {
+                let autos = autos.read(cx);
+                autos.read_link(cx, |sync, link| AutoLabel::of(&autos.model, sync, link))
+            });
         let waiting = (state.is_none() && banner != Banner::None)
             .then(|| calm_chip("unplug", notice::waiting(banner)));
         let trouble = self.scene.trouble(cx).map(|text| calm_chip("box", text));
@@ -249,17 +254,24 @@ fn align_chip(align: &AutoAlign) -> Option<Div> {
 }
 
 /// Godot's HUD AutoLabel and StartChip: the pre-match auto (or "Preview" with the playback time while the HUD mirrors
-/// the touchscreen preview), and below it the start pose check.
+/// the touchscreen preview), and below it whether the robot lacks the chosen auto, and the start
+/// pose check.
 #[derive(Clone, Debug, PartialEq)]
 struct AutoLabel {
-    mirror: bool,
-    title: String,
-    time: Option<String>,
+    shown: Option<ShownAuto>,
+    missing: Option<String>,
     start: Option<StartPoseCheck>,
 }
 
-impl AutoLabel {
-    fn of(m: &AutosModel) -> Option<AutoLabel> {
+#[derive(Clone, Debug, PartialEq)]
+struct ShownAuto {
+    mirror: bool,
+    title: String,
+    time: Option<String>,
+}
+
+impl ShownAuto {
+    fn of(m: &AutosModel) -> Option<ShownAuto> {
         let hud = m.hud();
         if hud.auto.is_empty() {
             return None;
@@ -271,10 +283,29 @@ impl AutoLabel {
         } else {
             None
         };
-        Some(AutoLabel {
+        Some(ShownAuto {
             mirror: hud.mirror,
             title: m.library.display_name(&hud.auto).to_owned(),
             time,
+        })
+    }
+}
+
+impl AutoLabel {
+    fn of(m: &AutosModel, sync: &AutoSelectionSync, link: &dyn ControlLink) -> Option<AutoLabel> {
+        let hud = m.hud();
+        let shown = ShownAuto::of(m);
+        let is_missing = m.inputs.pre_match && sync.missing_on_robot(link);
+        let missing = is_missing.then(|| {
+            if shown.is_some() && same_auto(&hud.auto, &sync.selected) {
+                "Not on the robot".to_owned()
+            } else {
+                format!("{} is not on the robot", m.library.display_name(&sync.selected))
+            }
+        });
+        (shown.is_some() || missing.is_some()).then(|| AutoLabel {
+            shown,
+            missing,
             start: hud.start,
         })
     }
@@ -302,39 +333,35 @@ impl AutoLabel {
                 .child(lucide(name, size, color))
         };
         let below_title = u((30. - 26.) * INTER_M.ascent);
-        let label = div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(u(12.))
-            .pl(u(18.))
-            .pr(u(20.))
-            .py(u(6.))
-            .rounded(u(12.))
-            .bg(alpha(BLACK, 0.72))
-            .child(icon("route", 30., 30., ACCENT))
-            .child(
-                text(
-                    (if self.mirror { "PREVIEW" } else { "AUTO" }).into(),
-                    26.,
-                    600,
-                    ACCENT,
+        let label = self.shown.map(|shown| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(u(12.))
+                .pl(u(18.))
+                .pr(u(20.))
+                .py(u(6.))
+                .rounded(u(12.))
+                .bg(alpha(BLACK, 0.72))
+                .child(icon("route", 30., 30., ACCENT))
+                .child(
+                    text(
+                        (if shown.mirror { "PREVIEW" } else { "AUTO" }).into(),
+                        26.,
+                        600,
+                        ACCENT,
+                    )
+                    .mt(below_title),
                 )
-                .mt(below_title),
-            )
-            .child(text(self.title, 30., 600, WHITE))
-            .children(self.time.map(|t| {
-                text(t, 26., 500, ZINC_300)
-                    .mt(below_title)
-                    .font_features(tabular())
-            }));
-        let chip = self.start.map(|c| {
-            let col = start_color(c.level);
-            let icon_name = if c.level == StartPoseLevel::Ok {
-                "circle-check"
-            } else {
-                "crosshair"
-            };
+                .child(text(shown.title, 30., 600, WHITE))
+                .children(shown.time.map(|t| {
+                    text(t, 26., 500, ZINC_300)
+                        .mt(below_title)
+                        .font_features(tabular())
+                }))
+        });
+        let chip = |icon_name: &str, says: String, col: Rgba| {
             div()
                 .flex()
                 .flex_row()
@@ -348,15 +375,25 @@ impl AutoLabel {
                 .border_color(alpha(col, 0.7))
                 .bg(alpha(BLACK, 0.72))
                 .child(icon(icon_name, 24., 24., col))
-                .child(text(c.text(), 24., 600, col).font_features(tabular()))
+                .child(text(says, 24., 600, col).font_features(tabular()))
+        };
+        let missing = self.missing.map(|says| chip("triangle-alert", says, ERROR));
+        let start = self.start.map(|c| {
+            let icon_name = if c.level == StartPoseLevel::Ok {
+                "circle-check"
+            } else {
+                "crosshair"
+            };
+            chip(icon_name, c.text(), start_color(c.level))
         });
         div()
             .flex()
             .flex_col()
             .items_center()
             .gap(u(8.))
-            .child(label)
-            .children(chip)
+            .children(label)
+            .children(missing)
+            .children(start)
     }
 }
 
@@ -402,11 +439,55 @@ fn lane_toast(on: bool, (shown, lift): (f32, f32)) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use dash_core::autos::AutosModel;
     use dash_core::match_model::{Header, LaneToast};
-    use dash_core::request_state::Value;
+    use dash_core::request_state::{FakeLink, RequestTopics, Value};
+    use dash_core::selection_sync::{AutoSelectionSync, NONE, PP_VALID_AUTOS};
 
     use super::clock::header_colors;
-    use super::toast_motion;
+    use super::{AutoLabel, toast_motion};
+
+    #[test]
+    fn the_label_says_when_the_robot_lacks_the_saved_auto() {
+        let mut model = AutosModel::with_event_dir(None);
+        model.inputs.pre_match = true;
+        let mut link = FakeLink {
+            up: true,
+            ..Default::default()
+        };
+        let robot_has = |names: &[&str]| {
+            Value::StringArray(names.iter().map(|name| name.to_string()).collect())
+        };
+        link.set(PP_VALID_AUTOS, robot_has(&["Stay And Shoot"]));
+        let topics = RequestTopics {
+            request: "/Request".into(),
+            state: "/State".into(),
+        };
+        let saved = |name: &str| AutoSelectionSync::new(topics.clone(), name);
+        let sync = saved("Climber Right Right");
+        let mut says = |robot_auto: &str, sync: &AutoSelectionSync, link: &FakeLink| {
+            model.inputs.confirmed_auto = robot_auto.into();
+            model.refresh();
+            let label = AutoLabel::of(&model, sync, link)?;
+            Some((label.shown.map(|shown| shown.title), label.missing))
+        };
+
+        let title = || Some("Climber Right to Right".to_owned());
+        let other = || Some("Stay And Shoot".to_owned());
+        let short = || Some("Not on the robot".to_owned());
+        let named = || Some("Climber Right to Right is not on the robot".to_owned());
+        assert_eq!(says("Climber Right Right", &sync, &link), Some((title(), short())));
+        assert_eq!(says("Stay And Shoot", &sync, &link), Some((other(), named())));
+        assert_eq!(says("", &sync, &link), Some((None, named())));
+        assert_eq!(says("", &saved(NONE), &link), None);
+        assert_eq!(says("", &saved(""), &link), None);
+
+        link.set(PP_VALID_AUTOS, robot_has(&["Climber Right Right"]));
+        assert_eq!(says("Climber Right Right", &sync, &link), Some((title(), None)));
+        link.set(PP_VALID_AUTOS, robot_has(&[]));
+        link.up = false;
+        assert_eq!(says("", &sync, &link), None, "no robot to say so");
+    }
 
     #[test]
     fn header_colors_and_visibility() {
