@@ -122,7 +122,9 @@ fn main() -> anyhow::Result<()> {
     gpui_kit::application()
         .with_assets(assets::Assets)
         .run(move |cx| {
-            gpui_kit::init(cx);
+            // Not gpui_kit::init: it also sets up gpui-component, which nothing
+            // here uses and which reads every installed font.
+            gpui_kit::base::init(cx);
             widgets::init_text_input(cx);
             if let Err(e) = assets::register_fonts(cx) {
                 eprintln!("comp-gpui: font registration failed: {e:#}");

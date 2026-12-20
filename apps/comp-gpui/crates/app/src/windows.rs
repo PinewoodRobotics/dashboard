@@ -110,6 +110,8 @@ fn placement(arranged: &Arranged, displays: &[Display]) -> Placement {
 /// Where this is false, the window stays hidden until `cover_screen` has placed it.
 const COVERS_NATIVELY: bool = !cfg!(target_os = "macos");
 
+/// Only one of the two windows is ever active, and neither may lag: they ask for
+/// no `inactive_frame_interval`, which would hold the other one to 30 fps.
 pub fn options(
     kind: ScreenKind,
     placement: &Placement,
@@ -132,6 +134,7 @@ pub fn options(
             is_movable: false,
             is_resizable: false,
             app_id: Some("pwrup-comp".into()),
+            inactive_frame_interval: None,
             ..Default::default()
         },
         Placement::Windowed { display, .. } => {
@@ -144,6 +147,7 @@ pub fn options(
                     ..Default::default()
                 }),
                 app_id: Some("pwrup-comp".into()),
+                inactive_frame_interval: None,
                 ..Default::default()
             }
         }
