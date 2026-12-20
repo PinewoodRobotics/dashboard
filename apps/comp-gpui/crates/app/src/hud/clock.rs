@@ -105,7 +105,20 @@ pub(super) fn render(m: &MatchModel, now_us: i64) -> impl IntoElement {
         .pb(u(14.))
         .rounded(u(24.))
         .bg(alpha(BLACK, 0.6))
-        .child(phase_pill(m))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .child(phase_pill(m))
+                .children(m.total_is_estimate().then(|| {
+                    div()
+                        .font_weight(weight(500))
+                        .text_size(u(20.))
+                        .text_color(YELLOW)
+                        .child("Estimated")
+                })),
+        )
         .child(timer)
         .children(shift)
 }

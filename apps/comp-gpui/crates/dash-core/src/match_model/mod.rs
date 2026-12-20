@@ -10,7 +10,7 @@ mod lane_toast;
 pub mod time_format;
 
 pub use clock::Clock;
-pub use countdown::{Countdown, EXTRAPOLATE_CAP_S, HOLD_AFTER_SEQ};
+pub use countdown::{Countdown, HOLD_AFTER_SEQ};
 pub use enums::{Aim, Header, Hub, Phase};
 pub use lane_toast::{DURATION_S as TOAST_DURATION_S, LaneToast};
 
@@ -331,16 +331,11 @@ impl MatchModel {
             return None;
         }
         self.link_ok = ok;
-        if !ok {
-            for c in &mut self.countdowns {
-                c.on_link_lost();
-            }
-        }
         Some(MatchEvent::LinkChanged(ok))
     }
 
     pub fn countdown(&self, key: CountdownKey, now_us: i64) -> f64 {
-        self.countdowns[key as usize].display(now_us, self.link_ok)
+        self.countdowns[key as usize].display(now_us)
     }
 
     pub fn countdown_state(&self, key: CountdownKey) -> &Countdown {
@@ -349,6 +344,12 @@ impl MatchModel {
 
     pub fn total_display(&self, now_us: i64) -> f64 {
         self.countdown(CountdownKey::Total, now_us)
+    }
+
+    /// The link is lost and the match timer runs on without the robot.
+    pub fn total_is_estimate(&self) -> bool {
+        let total = self.countdown_state(CountdownKey::Total);
+        !self.link_ok && total.has_value && !total.is_held()
     }
 
     pub fn select_shift(

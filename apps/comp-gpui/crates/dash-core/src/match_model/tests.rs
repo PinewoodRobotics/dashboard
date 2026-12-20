@@ -218,6 +218,40 @@ fn dead_reckoning_when_link_lost() {
 }
 
 #[test]
+fn the_timer_never_stops_or_jumps_when_data_stops() {
+    const FRAME: i64 = 8 * MS;
+    for disconnects_at in [None, Some(300 * MS)] {
+        let mut m = ready_model();
+        let mut seq = 0;
+        let mut shown = None;
+        let mut lost_at = None;
+        for t in (0..5 * S).step_by(FRAME as usize) {
+            let is_gap = (S..S + 600 * MS).contains(&t) || (2 * S..4 * S).contains(&t);
+            if !is_gap {
+                m.set_nt_ready(true, t);
+                seq += 1;
+                m.ingest("seq", &int(seq), t);
+                m.ingest("total_time_remaining_s", &dbl(100.0 - t as f64 / 1e6), t);
+            } else if disconnects_at.is_some_and(|after| t >= 2 * S + after) {
+                m.set_nt_ready(false, t);
+            }
+            m.step(t);
+            let now = m.total_display(t);
+            if let Some(before) = shown.replace(now) {
+                near(before - now, FRAME as f64 / 1e6, 1e-6, &format!("step at {} ms", t / MS));
+            }
+            assert_eq!(m.total_is_estimate(), !m.link_ok(), "at {} ms", t / MS);
+            if !m.link_ok() {
+                lost_at.get_or_insert(t);
+            }
+        }
+        let lost_at = lost_at.expect("the long gap loses the link");
+        assert!((2 * S..=3 * S).contains(&lost_at), "the short gap does not: {lost_at}");
+        assert!(m.link_ok());
+    }
+}
+
+#[test]
 fn held_timer_stays_put_when_link_lost() {
     let mut m = ready_model();
     m.ingest("seq", &int(1), 0);
@@ -227,6 +261,7 @@ fn held_timer_stays_put_when_link_lost() {
     m.step(40 * MS);
     m.set_nt_ready(false, 50 * MS);
     near(m.total_display(5 * S), 140.0, 1e-9, "held");
+    assert!(!m.total_is_estimate(), "it is what the robot last said");
 }
 
 #[test]

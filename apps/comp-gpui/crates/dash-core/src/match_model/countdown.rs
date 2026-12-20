@@ -1,13 +1,11 @@
 //! One robot-published countdown (seconds remaining) shown at frame rate.
 //! - Every received update re-anchors (ntcore drops repeated identical values,
 //!   so "no update" can mean "value unchanged").
-//! - Between updates it counts down locally, at most [`EXTRAPOLATE_CAP_S`].
+//! - Between updates it counts down locally, however long that takes, so it neither stops in a
+//!   short gap nor jumps when the link is declared lost.
 //! - Once seq has advanced [`HOLD_AFTER_SEQ`] times without a new value, the
 //!   robot is holding it (pre/post match, disabled gap): show it exactly.
-//! - With the link down, a running timer keeps dead-reckoning (uncapped) and a
-//!   held one stays put; the HUD dims it.
 
-pub const EXTRAPOLATE_CAP_S: f64 = 0.1;
 pub const HOLD_AFTER_SEQ: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -16,7 +14,6 @@ pub struct Countdown {
     pub has_value: bool,
     pub anchor_us: i64,
     pub seq_since_anchor: u32,
-    held_at_link_loss: bool,
 }
 
 impl Countdown {
@@ -37,31 +34,20 @@ impl Countdown {
         self.seq_since_anchor >= HOLD_AFTER_SEQ
     }
 
-    pub fn on_link_lost(&mut self) {
-        self.held_at_link_loss = self.is_held();
-    }
-
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub fn display(&self, now_us: i64, link_ok: bool) -> f64 {
+    pub fn display(&self, now_us: i64) -> f64 {
         if !self.has_value {
             return 0.0;
         }
-        let elapsed = ((now_us - self.anchor_us) as f64 / 1e6).max(0.0);
-        let shown = if link_ok {
-            if self.is_held() {
-                self.value
-            } else {
-                self.value - elapsed.min(EXTRAPOLATE_CAP_S)
-            }
-        } else if self.held_at_link_loss {
-            self.value
+        let elapsed = if self.is_held() {
+            0.0
         } else {
-            self.value - elapsed
+            ((now_us - self.anchor_us) as f64 / 1e6).max(0.0)
         };
-        shown.max(0.0)
+        (self.value - elapsed).max(0.0)
     }
 }
 
@@ -76,33 +62,33 @@ mod tests {
     }
 
     #[test]
-    fn anchor_and_capped_extrapolation() {
+    fn counts_down_from_the_last_update() {
         let mut c = Countdown::default();
-        assert_eq!(c.display(0, true), 0.0, "no value yet");
+        assert_eq!(c.display(0), 0.0, "no value yet");
         c.update(100.0, 1_000_000);
-        near(c.display(1_000_000, true), 100.0, 1e-9, "anchor");
+        near(c.display(1_000_000), 100.0, 1e-9, "anchor");
         near(
-            c.display(1_000_000 + 30 * MS, true),
+            c.display(1_000_000 + 30 * MS),
             99.97,
             1e-9,
             "counts down between updates",
         );
         near(
-            c.display(1_000_000 + 500 * MS, true),
-            99.9,
+            c.display(1_000_000 + 500 * MS),
+            99.5,
             1e-9,
-            "extrapolation capped at 100 ms",
+            "and through a gap",
         );
         c.update(99.5, 1_500_000);
         near(
-            c.display(1_500_000 + 10 * MS, true),
+            c.display(1_500_000 + 10 * MS),
             99.49,
             1e-9,
             "re-anchors on every update",
         );
         c.update(99.5, 1_520_000);
         near(
-            c.display(1_520_000, true),
+            c.display(1_520_000),
             99.5,
             1e-9,
             "an identical value re-anchors too",
@@ -119,7 +105,7 @@ mod tests {
             c.on_seq();
             let want = if i >= 1 { 140.0 } else { 139.98 };
             near(
-                c.display(t, true),
+                c.display(t),
                 want,
                 1e-9,
                 &format!("held value at {} ms", t / MS),
@@ -128,6 +114,6 @@ mod tests {
         assert!(c.is_held());
         c.update(139.98, t + 5 * MS);
         assert!(!c.is_held(), "a new value ends the hold");
-        near(c.display(t + 15 * MS, true), 139.97, 1e-9, "after hold");
+        near(c.display(t + 15 * MS), 139.97, 1e-9, "after hold");
     }
 }
