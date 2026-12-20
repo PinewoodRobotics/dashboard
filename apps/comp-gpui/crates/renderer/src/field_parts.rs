@@ -23,6 +23,10 @@ const PLACES: usize = STRUCTURES + REST;
 const BUMP_STARTS_M: f32 = 0.594;
 const HUB_SIDE_M: f32 = 0.5975;
 const BUMP_TOP_M: f32 = 0.17;
+/// Where the skin of the bump ends at the trench. The frame under it reaches on into the trench.
+const BUMP_ENDS_M: f32 = 2.4505;
+/// No triangle of that frame has its center nearer to the hub than this.
+const NEAR_TRENCH_M: f32 = 2.0;
 
 /// The carpet, the tape on it and the base plates of the structures reach this high.
 const CARPET_LAYER_M: f32 = 0.0066;
@@ -54,7 +58,8 @@ fn place_of(corners: [Vec3; 3]) -> usize {
         if z < 0.8 && (reaches_in || is_side || p.y > BUMP_TOP_M) {
             return structure(0);
         }
-        if z > 2.4 && (z < 4.0 || p.y > 0.55) {
+        let reaches_out = corners.iter().any(|&z| z > BUMP_ENDS_M);
+        if z > NEAR_TRENCH_M && reaches_out && (z < 4.0 || p.y > 0.55) {
             return 4 + 2 * half + side;
         }
         if z < 4.0 {
@@ -222,9 +227,17 @@ impl Cutter {
                 (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
                 (a, b) => a.or(b),
             };
-            let Some((low, high)) = bounds else {
+            let Some((mut low, mut high)) = bounds else {
                 continue;
             };
+            if place < STRUCTURES && kind_of(place) == Kind::Trench {
+                // Without what it takes along from inside the bump, which blocks no view.
+                if low.z > 0.0 {
+                    low.z = low.z.max(BUMP_ENDS_M);
+                } else {
+                    high.z = high.z.min(-BUMP_ENDS_M);
+                }
+            }
             let part = Part {
                 solid: solid.finish(),
                 glass: glass.finish(),
@@ -265,6 +278,20 @@ mod tests {
                 let found = (place < STRUCTURES).then(|| kind_of(place));
                 assert_eq!(found, kind, "{point}");
             }
+        }
+    }
+
+    #[test]
+    fn the_frame_of_a_bump_goes_with_the_structure_it_reaches_into() {
+        let triangle = |from: f32, to: f32| [from, from, to].map(|z| Vec3::new(3.6, 0.1, z));
+        let is_bump = |from, to| place_of(triangle(from, to)) >= STRUCTURES;
+        let kind = |from, to| kind_of(place_of(triangle(from, to)));
+        for (from, to) in [(1.68, 2.743), (2.743, 1.68), (2.44, 2.46), (2.451, 2.75)] {
+            assert_eq!(kind(from, to), Kind::Trench, "{from} {to}");
+        }
+        assert_eq!(kind(0.518, 0.95), Kind::Hub);
+        for (from, to) in [(0.594, 2.45), (2.41, 2.45), (1.6, 2.44)] {
+            assert!(is_bump(from, to), "{from} {to}");
         }
     }
 }
