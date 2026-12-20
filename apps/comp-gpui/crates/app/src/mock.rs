@@ -520,7 +520,7 @@ impl MockData {
             Scenario::Disabled | Scenario::Estop => {
                 shift_active(m);
                 m.enabled = false;
-                m.control_word = Some(if scenario == Scenario::Estop { 0x28 } else { 0x20 });
+                m.control_word = Some(if scenario == Scenario::Estop { 0x38 } else { 0x30 });
             }
         }
         self.sync_match();

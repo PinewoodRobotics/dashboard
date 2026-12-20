@@ -18,15 +18,17 @@ pub enum DriveState {
     /// Driving itself in teleop. No topic of today says so.
     Fsd = 5,
     Test = 6,
-    /// Disabled in the middle of a match.
+    /// Disabled in the middle of a match that the field runs.
     Fault = 7,
     Estop = 8,
 }
 
 /// `/FMSInfo/FMSControlData`, which WPILib publishes by itself: HAL_ControlWord as an integer.
 mod control_word {
+    pub const ENABLED: i64 = 0x01;
     pub const TEST: i64 = 0x04;
     pub const ESTOP: i64 = 0x08;
+    pub const FMS_ATTACHED: i64 = 0x10;
 }
 
 /// A teleop disable with this little time left is the end of the match.
@@ -47,6 +49,8 @@ pub struct Drive {
 pub struct DriveAdapter {
     drive: Drive,
     hold_since_us: Option<i64>,
+    /// Whether the field system was there when the robot was last enabled, or has come since.
+    has_field: Option<bool>,
 }
 
 impl DriveAdapter {
@@ -59,11 +63,23 @@ impl DriveAdapter {
         }
         self.drive.pose = pose.or(self.drive.pose);
         self.drive.is_red = m.is_red_alliance.or(self.drive.is_red);
-        if let Some(state) = state(m, now_us) {
+        self.look_for_field(m.control_word);
+        if let Some(state) = state(m, self.has_field, now_us) {
             let state = self.give_up_holding(state, now_us);
             self.drive.state = Some(state);
         }
         self.drive
+    }
+
+    /// Losing the field system in a match disables the robot, and that still is a fault. So a
+    /// field that goes away counts until the robot is enabled without one.
+    fn look_for_field(&mut self, control_word: Option<i64>) {
+        if let Some(word) = control_word {
+            let is_attached = word & control_word::FMS_ATTACHED != 0;
+            let is_enabled = word & control_word::ENABLED != 0;
+            let had_field = self.has_field == Some(true);
+            self.has_field = Some(is_attached || (had_field && !is_enabled));
+        }
     }
 
     fn give_up_holding(&mut self, state: DriveState, now_us: i64) -> DriveState {
@@ -81,7 +97,7 @@ impl DriveAdapter {
 }
 
 /// `None` while part of what decides it has not arrived on this connection.
-fn state(m: &MatchModel, now_us: i64) -> Option<DriveState> {
+fn state(m: &MatchModel, has_field: Option<bool>, now_us: i64) -> Option<DriveState> {
     let has = |bit: i64| m.control_word.is_some_and(|word| word & bit != 0);
     if has(control_word::ESTOP) {
         return Some(DriveState::Estop);
@@ -97,12 +113,13 @@ fn state(m: &MatchModel, now_us: i64) -> Option<DriveState> {
         });
     }
     // The robot leaves the phase where it was when it is disabled in a match, until its match
-    // clock runs out.
+    // clock runs out. It starts that clock whenever teleop is enabled, so in practice as well.
     Some(match m.live_phase()? {
         Phase::PreMatch | Phase::PostMatch => DriveState::Parked,
         Phase::Autonomous => DriveState::Hold,
         _ if m.total_display(now_us) <= END_WINDOW_S => DriveState::Parked,
-        _ => DriveState::Fault,
+        _ if has_field? => DriveState::Fault,
+        _ => DriveState::Parked,
     })
 }
 
@@ -132,6 +149,7 @@ mod tests {
                 seq: 0,
             };
             robot.model.set_nt_ready(true, 0);
+            robot.control(0x30);
             robot
         }
 
@@ -207,6 +225,43 @@ mod tests {
         assert_eq!(r.says(true, false, Phase::Endgame, 20.0), Some(Human));
         assert_eq!(r.says(false, false, Phase::Endgame, 19.0), Some(Fault));
         assert_eq!(r.says(false, false, Phase::PostMatch, 0.0), Some(Parked));
+    }
+
+    #[test]
+    fn a_disable_in_practice_parks_at_once() {
+        use DriveState::*;
+        let mut r = Robot::connected();
+        for phase in [Phase::Transition, Phase::Shift1, Phase::Endgame] {
+            r.control(0x21);
+            assert_eq!(r.says(true, false, phase, 120.0), Some(Human));
+            r.control(0x20);
+            assert_eq!(r.says(false, false, phase, 119.0), Some(Parked));
+        }
+    }
+
+    #[test]
+    fn losing_the_field_system_in_a_match_is_a_fault() {
+        use DriveState::*;
+        let mut r = Robot::connected();
+        r.control(0x31);
+        assert_eq!(r.says(true, false, Phase::Shift1, 120.0), Some(Human));
+        r.control(0x20);
+        assert_eq!(r.update(), Some(Human), "the word came first");
+        assert_eq!(r.says(false, false, Phase::Shift1, 119.0), Some(Fault));
+        r.control(0x21);
+        assert_eq!(r.says(true, false, Phase::Shift1, 110.0), Some(Human));
+        r.control(0x20);
+        assert_eq!(r.says(false, false, Phase::Shift1, 109.0), Some(Parked));
+    }
+
+    #[test]
+    fn a_disable_waits_for_the_control_word() {
+        let mut r = Robot::connected();
+        r.model.set_nt_ready(false, 0);
+        r.model.set_nt_ready(true, 0);
+        assert_eq!(r.says(false, false, Phase::Shift1, 100.0), None);
+        r.control(0x20);
+        assert_eq!(r.update(), Some(DriveState::Parked));
     }
 
     #[test]
