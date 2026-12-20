@@ -21,7 +21,7 @@ parked robot by the same camera, or black while the robot drives. If the rendere
 started again; if it or the models are missing, a small note says so and the rest works.
 
 - **Who drives** comes from `crates/dash-core/src/drive_state.rs`, which derives it from today's
-  topics: enabled, autonomous, match phase and the `/FMSInfo/FMSControlData` word (e-stop, test).
+  topics: enabled, autonomous, match phase and the `/FMSInfo/FMSControlData` word (e-stop, test, field).
   Once the robot publishes its own drive state, only that file has to change. Self-driving during
   teleop cannot be told from a human today.
 - **Models** are not in git. The default is the lighter set, `models/light/robot-close.glb` (parked
