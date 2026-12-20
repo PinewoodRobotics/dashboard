@@ -40,7 +40,6 @@ pub struct Producer {
 
 impl Producer {
     pub fn start(options: Options) -> Result<Self> {
-        raise_thread_priority();
         let started = Instant::now();
         let (sender, events) = mpsc::channel();
         let link = HostLink::connect(options.port, sender.clone())?;
@@ -353,13 +352,4 @@ fn thread_cpu_ms() -> f32 {
     }
     #[cfg(not(unix))]
     0.0
-}
-
-/// Without it macOS may run a process that has no window on the efficiency cores and coalesce
-/// its timers.
-fn raise_thread_priority() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
-    }
 }

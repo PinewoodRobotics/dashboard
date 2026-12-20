@@ -13,7 +13,6 @@ use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::error_handler::RenderErrorHandler;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::Texture;
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::texture::{ManualTextureViews, OutputColorAttachment};
@@ -31,6 +30,7 @@ pub struct CopyTo {
 }
 
 pub fn start() -> App {
+    raise_thread_priority();
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -42,10 +42,7 @@ pub fn start() -> App {
             .set(RenderPlugin {
                 synchronous_pipeline_compilation: true,
                 ..default()
-            })
-            // An update then returns once its GPU work is submitted, which is what the producer
-            // times and fences.
-            .disable::<PipelinedRenderingPlugin>(),
+            }),
     )
     .add_plugins(ExtractComponentPlugin::<CopyTo>::default())
     .insert_resource(GlobalAmbientLight::NONE)
@@ -109,4 +106,13 @@ fn copy_to_slot(view: ViewQuery<(&ViewTarget, &CopyTo)>, mut context: RenderCont
         source.size(),
     );
     copy.encoded_us.store(protocol::now_us(), Ordering::Relaxed);
+}
+
+/// Without it macOS may run a process that has no window on the efficiency cores and coalesce
+/// its timers.
+fn raise_thread_priority() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
 }

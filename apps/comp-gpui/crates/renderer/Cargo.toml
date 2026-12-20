@@ -10,10 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+# No "multi_threaded": with about 140 entities it saves nothing, and on a busy CPU the main thread
+# waits 5 to 30 ms a frame for worker threads to wake. It would also bring pipelined rendering, and
+# the producer relies on an update returning once its GPU work is submitted.
 bevy = { version = "=0.20.1", default-features = false, features = [
     "std",
     "async_executor",
-    "multi_threaded",
     "bevy_log",
     "bevy_window",
     "bevy_render",
