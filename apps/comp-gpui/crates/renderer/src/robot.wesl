@@ -1,10 +1,14 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_bindings::mesh,
     mesh_functions::get_tag,
     mesh_view_bindings::view,
+    pbr_bindings,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+@if(BINDLESS)
+import bevy_pbr::render::pbr_bindings::material_indices;
 import package::renderer::look::{CARPET_Y, KEY_DIRECTION, from_srgb, height_under_robot, light};
 
 const AMBIENT = 0.45;
@@ -26,8 +30,26 @@ fn driving_color(tag: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> 
     return color + SHINE * pow(max(dot(normal, halfway), 0.0), SHINE_POWER);
 }
 
+// An opaque part's alpha is how much of the robot shows, which `robot_look.rs` sets.
+fn shown(instance_index: u32) -> f32 {
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    @if(BINDLESS)
+    let color = pbr_bindings::material_array[material_indices[slot].material].base_color;
+    @else
+    let color = pbr_bindings::material.base_color;
+    return color.a;
+}
+
+fn dissolve_threshold(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    @if(!GLASS)
+    if dissolve_threshold(in.position.xy) >= shown(in.instance_index) {
+        discard;
+    }
     let tag = get_tag(in.instance_index);
     let driving = f32((tag >> 24u) & 127u) / 127.0;
     var color = vec4<f32>(0.0, 0.0, 0.0, 1.0);

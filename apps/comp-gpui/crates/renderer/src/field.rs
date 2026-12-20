@@ -449,11 +449,13 @@ impl Field {
     }
 
     /// `sight` is what the driver has to see, if anything. `warm_up` draws everything, so that
-    /// no pipeline is compiled in the middle of a fade.
+    /// no pipeline is compiled in the middle of a fade. The robot's shadow also fades with the
+    /// robot.
     pub fn show(
         &mut self,
         dt: f64,
         opacity: f32,
+        robot_opacity: f32,
         sight: Option<&Sight>,
         warm_up: bool,
         world: &mut World,
@@ -474,8 +476,9 @@ impl Field {
                 set_opacity(footprint, footprint_opacity, world);
             }
         }
-        set_visible(self.robot_shadow, opacity > 0.0 || warm_up, world);
-        set_opacity(self.robot_shadow, opacity, world);
+        let shadow = opacity * robot_opacity;
+        set_visible(self.robot_shadow, shadow > 0.0 || warm_up, world);
+        set_opacity(self.robot_shadow, shadow, world);
     }
 }
 

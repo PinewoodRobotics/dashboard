@@ -1,5 +1,6 @@
 //! The robot of the heads-up scene. Driving, it wears the muted look of that view; parked, the
-//! plain materials of the robot view. `robot.wesl` blends the two.
+//! plain materials of the robot view. `robot.wesl` blends the two, and dissolves the robot while it
+//! is partly shown.
 
 use bevy::asset::uuid_handle;
 use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
@@ -22,6 +23,7 @@ const BUMPER_MATERIAL: &str = "Material.005";
 const DRIVING_SHIFT: u32 = 24;
 const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
+const OPACITY_STEPS: f32 = 255.0;
 
 /// Binds nothing, but has to be bindless for the robot's materials to stay so: otherwise each of
 /// them is drawn on its own, at twice the CPU time per frame.
@@ -72,11 +74,20 @@ struct Part {
     is_bumper: bool,
 }
 
+/// The alpha of an opaque material is free, so it carries how much of the robot shows.
+struct Paint {
+    material: Handle<RobotMaterial>,
+    alpha: f32,
+    is_opaque: bool,
+}
+
 #[derive(Default)]
 pub struct RobotLooks {
     root: Option<Entity>,
     parts: Vec<Part>,
+    paints: Vec<Paint>,
     shown: Option<u32>,
+    opacity: Option<u32>,
     hidden: bool,
 }
 
@@ -98,6 +109,9 @@ impl RobotLooks {
                     .get(handle)
                     .cloned()
                     .unwrap_or_default();
+                if base.alpha_mode == AlphaMode::Opaque {
+                    base.base_color.set_alpha(1.0);
+                }
                 let is_bumper = name.as_deref() == Some(BUMPER_MATERIAL);
                 let color = if is_bumper {
                     let [r, g, b] = look::BUMPER;
@@ -118,6 +132,18 @@ impl RobotLooks {
         let parts = model.spawn_with(world, parent, layers, |material| {
             Some(MeshMaterial3d(materials[material].0.clone()))
         });
+        let all = world.resource::<Assets<RobotMaterial>>();
+        self.paints = materials
+            .iter()
+            .filter_map(|(material, _, _)| {
+                let base = &all.get(material)?.base;
+                Some(Paint {
+                    material: material.clone(),
+                    alpha: base.base_color.alpha(),
+                    is_opaque: base.alpha_mode == AlphaMode::Opaque,
+                })
+            })
+            .collect();
         self.parts = parts
             .into_iter()
             .map(|(entity, material)| Part {
@@ -128,14 +154,16 @@ impl RobotLooks {
             .collect();
         self.root = Some(parent);
         self.shown = None;
+        self.opacity = None;
     }
 
     pub fn is_loaded(&self) -> bool {
         self.root.is_some()
     }
 
-    /// How far the look is from parked to driving, or `None` to hide the robot.
-    pub fn show(&mut self, driving: Option<f32>, world: &mut World) {
+    /// How far the look is from parked to driving, or `None` to hide the robot, and how much of
+    /// it shows.
+    pub fn show(&mut self, driving: Option<f32>, opacity: f32, world: &mut World) {
         let Some(root) = self.root else {
             return;
         };
@@ -150,6 +178,7 @@ impl RobotLooks {
         let Some(driving) = driving else {
             return;
         };
+        self.fade(opacity, world);
         let steps = (driving * DRIVING_STEPS).round() as u32;
         if self.shown == Some(steps) {
             return;
@@ -160,6 +189,26 @@ impl RobotLooks {
             let bumper_bit = if part.is_bumper { IS_BUMPER } else { 0 };
             let tag = u32::from_le_bytes([r, g, b, 0]) | steps << DRIVING_SHIFT | bumper_bit;
             world.entity_mut(part.entity).insert(MeshTag::new(tag));
+        }
+    }
+
+    fn fade(&mut self, opacity: f32, world: &mut World) {
+        let steps = (opacity.clamp(0.0, 1.0) * OPACITY_STEPS).round() as u32;
+        if self.opacity == Some(steps) {
+            return;
+        }
+        self.opacity = Some(steps);
+        let opacity = steps as f32 / OPACITY_STEPS;
+        let mut materials = world.resource_mut::<Assets<RobotMaterial>>();
+        for paint in &self.paints {
+            if let Some(mut material) = materials.get_mut(&paint.material) {
+                let alpha = if paint.is_opaque {
+                    opacity
+                } else {
+                    paint.alpha * opacity
+                };
+                material.base.base_color.set_alpha(alpha);
+            }
         }
     }
 }

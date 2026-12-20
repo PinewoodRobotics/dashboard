@@ -121,8 +121,10 @@ impl HeadsUp {
         self.path.update(dt, pose, &view.path, warm_up, world);
 
         let driving = view.field_opacity as f32;
+        let shown = view.robot_shown.map(|shown| shown.pose);
+        let opacity = view.robot_shown.map_or(1.0, |shown| shown.opacity) as f32;
         // Parked there is no field, so the robot does not lean on one either.
-        let stance = view.robot.map_or(Stance::default(), |robot| {
+        let stance = shown.map_or(Stance::default(), |robot| {
             let place = frame::to_world(robot.x, robot.y);
             Stance::at(place.x, place.z, robot.heading).scaled(view.field_opacity)
         });
@@ -134,7 +136,7 @@ impl HeadsUp {
             robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
             points: &seen,
         });
-        self.field.show(dt, driving, sight.as_ref(), warm_up, world);
+        self.field.show(dt, driving, opacity, sight.as_ref(), warm_up, world);
         self.is_far = see_far(
             self.is_far,
             eye.distance(stage::vec3(view.target)),
@@ -143,12 +145,12 @@ impl HeadsUp {
         );
         // Warming up, both are drawn, so that the first switch does not have to prepare anything.
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
-            looks.show((seen || warm_up).then_some(driving), world);
+            looks.show((seen || warm_up).then_some(driving), opacity, world);
         }
 
         // Until there is a pose the parked view still shows the robot, but the field must not
         // show it somewhere it is not.
-        let robot = view.robot.unwrap_or(RobotPose {
+        let robot = shown.unwrap_or(RobotPose {
             x: frame::HALF_LENGTH_M,
             y: frame::HALF_WIDTH_M,
             heading: 0.0,
