@@ -17,6 +17,7 @@ placeholder screen.
 | Path | What it is |
 |---|---|
 | `crates/protocol` | Host <-> Godot messages: newline-delimited JSON over loopback TCP |
+| `crates/camera-rig` | Heads-up view camera as pure math: human, AI and parked framings and the moves between them |
 | `crates/host` | Library (`Bridge3d`, `View3d`) plus the spike shell binary `host` |
 | `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
 | `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |

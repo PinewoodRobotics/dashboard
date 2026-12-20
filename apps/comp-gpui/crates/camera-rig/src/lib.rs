@@ -1,0 +1,459 @@
+//! The heads-up view's camera: one field and robot scene, framed for human
+//! driving, AI driving or a parked robot, in the world frame of
+//! `dash_core::field::frame`.
+//!
+//! The view is always the current mode's goal plus an offset that decays to
+//! zero. A change of goal only re-measures the offset, so any change can be
+//! interrupted without a jump.
+
+mod motion;
+mod settings;
+
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use dash_core::field::{CameraMode, MinimapCamera, PoseSmoother, Vec3, frame, wrap};
+
+use motion::{ChaseHeading, Decay, response_for};
+pub use settings::{Framing, RigSettings};
+
+const MAX_FRAME_S: f64 = 0.25;
+const MAX_STEP_S: f64 = 1.0 / 240.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Human,
+    Ai,
+    Parked,
+    Unknown,
+}
+
+/// WPILib blue-origin meters and radians.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RobotPose {
+    pub x: f64,
+    pub y: f64,
+    pub heading: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigInput {
+    /// The latest raw pose; the rig does the smoothing.
+    pub pose: Option<RobotPose>,
+    /// False while `pose` is a stale or invalid leftover, which holds the view.
+    pub pose_trusted: bool,
+    pub is_red: Option<bool>,
+    pub mode: Mode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathLine {
+    /// sRGB, 0..1.
+    pub color: [f64; 3],
+    pub opacity: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraView {
+    pub position: Vec3,
+    pub target: Vec3,
+    /// Unit quaternion (x, y, z, w) for a camera that looks down -Z with +Y up.
+    pub rotation: [f64; 4],
+    pub fov_y_deg: f64,
+    pub field_opacity: f64,
+    pub path: PathLine,
+    /// Draw the robot here, not at the raw pose, so it cannot jitter against
+    /// the camera. `None` until a first trusted pose.
+    pub robot: Option<RobotPose>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Human { is_red: bool },
+    Ai,
+    Parked,
+}
+
+impl View {
+    fn field_opacity(self) -> f64 {
+        if self == View::Parked { 0.0 } else { 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Tracked {
+    robot: PoseSmoother,
+    chase: ChaseHeading,
+}
+
+const CHANNELS: usize = 7;
+const AZIMUTH: usize = 3;
+
+#[derive(Clone, Copy, Debug)]
+struct Orbit {
+    target: Vec3,
+    azimuth: f64,
+    polar: f64,
+    distance: f64,
+    fov_y_deg: f64,
+}
+
+impl Orbit {
+    fn channels(self) -> [f64; CHANNELS] {
+        [
+            self.target.x,
+            self.target.y,
+            self.target.z,
+            self.azimuth,
+            self.polar,
+            self.distance,
+            self.fov_y_deg,
+        ]
+    }
+
+    fn from_channels([x, y, z, azimuth, polar, distance, fov_y_deg]: [f64; CHANNELS]) -> Self {
+        Self {
+            target: Vec3::new(x, y, z),
+            azimuth,
+            polar,
+            distance,
+            fov_y_deg,
+        }
+    }
+
+    fn minus(self, other: Orbit) -> [f64; CHANNELS] {
+        let (a, b) = (self.channels(), other.channels());
+        std::array::from_fn(|i| a[i] - b[i])
+    }
+
+    fn position(self) -> Vec3 {
+        let (sp, cp) = self.polar.sin_cos();
+        let (sa, ca) = self.azimuth.sin_cos();
+        Vec3::new(
+            self.target.x + self.distance * sp * sa,
+            self.target.y + self.distance * cp,
+            self.target.z + self.distance * sp * ca,
+        )
+    }
+
+    fn rotation(self) -> [f64; 4] {
+        let (sy, cy) = (self.azimuth / 2.0).sin_cos();
+        let (sx, cx) = ((self.polar - FRAC_PI_2) / 2.0).sin_cos();
+        [cy * sx, sy * cx, -sy * sx, cy * cx]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CameraRig {
+    settings: RigSettings,
+    started: bool,
+    view: View,
+    is_red: bool,
+    now: Tracked,
+    /// `now` one step earlier, for the goal's velocity.
+    before: Tracked,
+    step_s: f64,
+    sample_from: RobotPose,
+    sample_to: RobotPose,
+    robot_seen: bool,
+    missing_s: f64,
+    offset: [Decay; CHANNELS],
+    offset_response: f64,
+    fade: Decay,
+    path_is_ai: bool,
+    path_tint: Decay,
+}
+
+impl Default for CameraRig {
+    fn default() -> Self {
+        Self::new(RigSettings::default())
+    }
+}
+
+impl CameraRig {
+    pub fn new(settings: RigSettings) -> Self {
+        let center = RobotPose {
+            x: frame::HALF_LENGTH_M,
+            y: frame::HALF_WIDTH_M,
+            heading: 0.0,
+        };
+        let mut robot = PoseSmoother::default();
+        robot.snap(center.x, center.y, center.heading);
+        let tracked = Tracked {
+            robot,
+            chase: ChaseHeading::default(),
+        };
+        Self {
+            settings,
+            started: false,
+            view: View::Parked,
+            is_red: false,
+            now: tracked,
+            before: tracked,
+            step_s: MAX_STEP_S,
+            sample_from: center,
+            sample_to: center,
+            robot_seen: false,
+            missing_s: 0.0,
+            offset: [Decay::default(); CHANNELS],
+            offset_response: response_for(settings.to_parked_s),
+            fade: Decay::default(),
+            path_is_ai: false,
+            path_tint: Decay::default(),
+        }
+    }
+
+    pub fn settings(&self) -> &RigSettings {
+        &self.settings
+    }
+
+    /// Moves the view on by `dt` seconds. The first call starts settled, in
+    /// the parked view if the mode is unknown.
+    pub fn advance(&mut self, dt: f64, input: &RigInput) -> CameraView {
+        let pose = input
+            .pose
+            .filter(|p| input.pose_trusted && [p.x, p.y, p.heading].iter().all(|v| v.is_finite()));
+        if let Some(is_red) = input.is_red {
+            self.is_red = is_red;
+        }
+        let view = self.requested_view(input.mode);
+        if !self.started {
+            self.start(view, pose);
+            return self.view();
+        }
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, MAX_FRAME_S)
+        } else {
+            0.0
+        };
+        let teleport = self.take_sample(pose, dt);
+        let steps = (dt / MAX_STEP_S - 1e-6).ceil().max(0.0) as u32;
+        for i in 1..=steps {
+            let progress = f64::from(i) / f64::from(steps);
+            self.step(dt / f64::from(steps), progress, dt);
+        }
+        // New state counts from this frame's time, not from the start of the
+        // frame, so that the motion does not depend on the frame length.
+        if let Some((p, glide)) = teleport {
+            self.teleport(p, glide);
+        }
+        if view != self.view {
+            self.change_view(view);
+        }
+        self.view()
+    }
+
+    fn requested_view(&self, mode: Mode) -> View {
+        match (mode, self.view) {
+            (Mode::Human, _) | (Mode::Unknown, View::Human { .. }) => View::Human {
+                is_red: self.is_red,
+            },
+            (Mode::Ai, _) => View::Ai,
+            (Mode::Parked, _) => View::Parked,
+            (Mode::Unknown, view) => view,
+        }
+    }
+
+    fn start(&mut self, view: View, pose: Option<RobotPose>) {
+        self.started = true;
+        self.view = view;
+        self.path_is_ai = view == View::Ai;
+        if let Some(p) = pose {
+            self.robot_seen = true;
+            self.sample_from = p;
+            self.sample_to = p;
+            self.now.robot.snap(p.x, p.y, p.heading);
+            self.now.chase = ChaseHeading::at(p.heading);
+            self.before = self.now;
+        }
+    }
+
+    /// Returns a pose the robot cannot have driven to, and whether to glide to it.
+    fn take_sample(&mut self, pose: Option<RobotPose>, dt: f64) -> Option<(RobotPose, bool)> {
+        self.sample_from = self.sample_to;
+        let Some(p) = pose else {
+            self.missing_s += dt;
+            return None;
+        };
+        let returned = !self.robot_seen || self.missing_s > self.settings.pose_gap_s;
+        self.robot_seen = true;
+        self.missing_s = 0.0;
+        let jump = (p.x - self.now.robot.x).hypot(p.y - self.now.robot.y);
+        if returned || jump > PoseSmoother::SNAP_DISTANCE_M {
+            return Some((p, returned));
+        }
+        self.sample_to = p;
+        None
+    }
+
+    /// With the field hidden only the robot is visible, so the camera moves
+    /// rigidly with it. Over a visible field the camera never turns abruptly:
+    /// it glides to a robot that was out of contact, and cuts sideways with
+    /// one whose odometry was reset so that it stays in frame.
+    fn teleport(&mut self, p: RobotPose, glide: bool) {
+        let old_goal = self.goal(self.view, &self.now);
+        let old_velocity = self.goal_velocity(self.view);
+        let old = self.now.robot;
+        self.now.robot.snap(p.x, p.y, p.heading);
+        self.sample_to = p;
+
+        let field_visible = self.field_opacity() >= 0.5;
+        if !field_visible {
+            self.now.chase.angle += p.heading - old.heading;
+            self.before.chase.angle += p.heading - old.heading;
+        }
+        self.before.robot.x += p.x - old.x;
+        self.before.robot.y += p.y - old.y;
+        self.before.robot.heading += p.heading - old.heading;
+
+        if !field_visible {
+            return;
+        }
+        if glide {
+            self.before.robot = self.now.robot;
+            self.offset_response = response_for(self.settings.pose_return_s);
+            self.rebase_offset(old_goal, old_velocity);
+        } else {
+            let turned = old_goal.minus(self.goal(self.view, &self.now))[AZIMUTH];
+            self.offset[AZIMUTH].value = wrap(self.offset[AZIMUTH].value + turned, -PI, PI);
+        }
+    }
+
+    fn change_view(&mut self, view: View) {
+        let s = &self.settings;
+        let seconds = match (self.view, view) {
+            (_, View::Parked) => s.to_parked_s,
+            (View::Parked, _) => s.from_parked_s,
+            (_, View::Human { .. }) => s.to_human_s,
+            (_, View::Ai) => s.to_ai_s,
+        };
+        self.offset_response = response_for(seconds);
+        let old_goal = self.goal(self.view, &self.now);
+        let old_velocity = self.goal_velocity(self.view);
+        if view != View::Parked {
+            let is_ai = view == View::Ai;
+            if self.field_opacity() == 0.0 {
+                self.path_tint = Decay::default();
+            } else {
+                self.path_tint.value += weight(self.path_is_ai) - weight(is_ai);
+            }
+            self.path_is_ai = is_ai;
+        }
+        self.fade.value += self.view.field_opacity() - view.field_opacity();
+        self.view = view;
+        self.rebase_offset(old_goal, old_velocity);
+    }
+
+    /// Keeps the view and its velocity unchanged now that the goal is no longer `old_goal`.
+    fn rebase_offset(&mut self, old_goal: Orbit, old_velocity: [f64; CHANNELS]) {
+        let moved = old_goal.minus(self.goal(self.view, &self.now));
+        let velocity = self.goal_velocity(self.view);
+        for (i, o) in self.offset.iter_mut().enumerate() {
+            o.value += moved[i];
+            o.rate += old_velocity[i] - velocity[i];
+        }
+        self.offset[AZIMUTH].value = wrap(self.offset[AZIMUTH].value, -PI, PI);
+    }
+
+    fn goal(&self, view: View, t: &Tracked) -> Orbit {
+        let (framing, azimuth) = match view {
+            View::Human { is_red } => (
+                &self.settings.driving,
+                MinimapCamera::desired_theta(CameraMode::Driver, 0.0, Some(is_red)),
+            ),
+            View::Ai => (
+                &self.settings.driving,
+                MinimapCamera::desired_theta(CameraMode::Follow, t.chase.angle, None),
+            ),
+            View::Parked => (
+                &self.settings.parked,
+                frame::yaw(t.robot.heading) + self.settings.parked_azimuth,
+            ),
+        };
+        let mut target = frame::to_world(t.robot.x, t.robot.y);
+        target.y = framing.target_height;
+        Orbit {
+            target,
+            azimuth,
+            polar: framing.polar,
+            distance: framing.distance,
+            fov_y_deg: framing.fov_y_deg,
+        }
+    }
+
+    fn goal_velocity(&self, view: View) -> [f64; CHANNELS] {
+        self.goal(view, &self.now)
+            .minus(self.goal(view, &self.before))
+            .map(|d| d / self.step_s)
+    }
+
+    fn step(&mut self, dt: f64, progress: f64, frame_s: f64) {
+        self.before = self.now;
+        self.step_s = dt;
+        let (from, to) = (self.sample_from, self.sample_to);
+        let turn = wrap(to.heading - from.heading, -PI, PI);
+        self.now.robot.step(
+            from.x + (to.x - from.x) * progress,
+            from.y + (to.y - from.y) * progress,
+            from.heading + turn * progress,
+            dt,
+        );
+        self.now
+            .chase
+            .step(self.now.robot.heading, turn / frame_s, &self.settings, dt);
+        for o in &mut self.offset {
+            o.step(self.offset_response, dt);
+        }
+        self.path_tint.step(self.offset_response, dt);
+        let fade_s = if self.view == View::Parked {
+            self.settings.field_fade_out_s
+        } else {
+            self.settings.field_fade_in_s
+        };
+        self.fade.step(response_for(fade_s), dt);
+    }
+
+    /// Reaches exactly 0 and 1 so the renderer can skip a hidden field and
+    /// draw a solid one opaque.
+    fn field_opacity(&self) -> f64 {
+        const INVISIBLE: f64 = 0.002;
+        let goal = self.view.field_opacity();
+        let opacity = (goal + self.fade.value).clamp(0.0, 1.0);
+        if (opacity - goal).abs() < INVISIBLE {
+            goal
+        } else {
+            opacity
+        }
+    }
+
+    fn view(&self) -> CameraView {
+        let goal = self.goal(self.view, &self.now).channels();
+        let mut orbit =
+            Orbit::from_channels(std::array::from_fn(|i| goal[i] + self.offset[i].value));
+        orbit.polar = orbit.polar.clamp(0.05, FRAC_PI_2 - 0.03);
+        let s = &self.settings;
+        let field_opacity = self.field_opacity();
+        let ai = (weight(self.path_is_ai) + self.path_tint.value).clamp(0.0, 1.0);
+        CameraView {
+            position: orbit.position(),
+            target: orbit.target,
+            rotation: orbit.rotation(),
+            fov_y_deg: orbit.fov_y_deg,
+            field_opacity,
+            path: PathLine {
+                color: std::array::from_fn(|i| {
+                    s.path_human_color[i] + (s.path_ai_color[i] - s.path_human_color[i]) * ai
+                }),
+                opacity: s.path_opacity * field_opacity,
+            },
+            robot: self.robot_seen.then_some(RobotPose {
+                x: self.now.robot.x,
+                y: self.now.robot.y,
+                heading: self.now.robot.heading,
+            }),
+        }
+    }
+}
+
+fn weight(on: bool) -> f64 {
+    if on { 1.0 } else { 0.0 }
+}

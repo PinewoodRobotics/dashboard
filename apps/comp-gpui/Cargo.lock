@@ -829,6 +829,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-rig"
+version = "0.1.0"
+dependencies = [
+ "dash-core",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
