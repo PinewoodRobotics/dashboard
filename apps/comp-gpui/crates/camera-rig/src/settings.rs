@@ -1,4 +1,4 @@
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use dash_core::field::Vec3;
 
@@ -43,6 +43,21 @@ pub struct RigSettings {
     pub spin_follow_below: f64,
     pub spin_hold_above: f64,
     pub spin_smoothing_s: f64,
+
+    /// How far a dragged pixel turns the view. The touchscreen's 515 px high
+    /// robot view turned half a circle over its height.
+    pub peek_rad_per_px: f64,
+    /// How far a person driving can turn the view to either side. Past 90 deg
+    /// the sticks would feel reversed.
+    pub human_peek_yaw: f64,
+    /// Lowest and highest polar angle a drag can reach.
+    pub peek_polar: [f64; 2],
+    /// Nearest and farthest zoom, as a factor on the framing's distance.
+    pub driving_zoom: [f64; 2],
+    pub parked_zoom: [f64; 2],
+    /// From the last finger lifting to the start of the return, and its length.
+    pub peek_wait_s: f64,
+    pub peek_return_s: f64,
 
     /// sRGB, 0..1.
     pub path_ai_color: [f64; 3],
@@ -94,6 +109,15 @@ impl Default for RigSettings {
             spin_follow_below: 2.0,
             spin_hold_above: 4.0,
             spin_smoothing_s: 0.1,
+
+            peek_rad_per_px: PI / 515.0,
+            human_peek_yaw: 60f64.to_radians(),
+            peek_polar: [0.1, FRAC_PI_2 - 0.05],
+            // The minimap's 2 to 11.05 m around its 6.525 m follow camera.
+            driving_zoom: [2.0 / 6.525, 11.05 / 6.525],
+            parked_zoom: [0.5 / parked_distance, 4.0 / parked_distance],
+            peek_wait_s: 1.0,
+            peek_return_s: 0.6,
 
             path_ai_color: rgb(0x1a73ff),
             path_human_color: rgb(0xa3a7ad),

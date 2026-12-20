@@ -4,9 +4,11 @@
 //!
 //! The view is always the current mode's goal plus an offset that decays to
 //! zero. A change of goal only re-measures the offset, so any change can be
-//! interrupted without a jump.
+//! interrupted without a jump. Looking around by hand is a third layer on top
+//! of both, which the first two do not know about.
 
 mod motion;
+mod peek;
 mod settings;
 
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -14,6 +16,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use dash_core::field::{CameraMode, MinimapCamera, PoseSmoother, Vec3, frame, wrap};
 
 use motion::{ChaseHeading, Decay, response_for};
+pub use peek::{FingerId, PeekInput};
+use peek::{Limits, Peek, Turn};
 pub use settings::{Framing, RigSettings};
 
 const MAX_FRAME_S: f64 = 0.25;
@@ -87,6 +91,9 @@ struct Tracked {
 
 const CHANNELS: usize = 8;
 const AZIMUTH: usize = 3;
+const POLAR: usize = 4;
+const DISTANCE: usize = 5;
+const LOOK_AHEAD: usize = 7;
 
 #[derive(Clone, Copy, Debug)]
 struct Orbit {
@@ -129,6 +136,18 @@ impl Orbit {
     fn minus(self, other: Orbit) -> [f64; CHANNELS] {
         let (a, b) = (self.channels(), other.channels());
         std::array::from_fn(|i| a[i] - b[i])
+    }
+
+    /// Turns and zooms around the robot itself, which keeps its place in the
+    /// picture: what the camera sees ahead of it turns and shrinks along.
+    fn peeked(self, turn: Turn) -> Self {
+        Self {
+            azimuth: self.azimuth + turn.yaw,
+            polar: self.polar + turn.pitch,
+            distance: self.distance * turn.zoom,
+            look_ahead: self.look_ahead * turn.zoom,
+            ..self
+        }
     }
 
     fn target(self) -> Vec3 {
@@ -177,6 +196,7 @@ pub struct CameraRig {
     fade: Decay,
     path_is_ai: bool,
     path_tint: Decay,
+    peek: Peek,
 }
 
 impl Default for CameraRig {
@@ -215,11 +235,28 @@ impl CameraRig {
             fade: Decay::default(),
             path_is_ai: false,
             path_tint: Decay::default(),
+            peek: Peek::default(),
         }
     }
 
     pub fn settings(&self) -> &RigSettings {
         &self.settings
+    }
+
+    /// Applies at the next [`advance`](Self::advance). A finger that was down
+    /// when the driving changed does nothing more until it is put down again.
+    pub fn peek(&mut self, input: PeekInput) {
+        let zoom_limits = if self.view == View::Parked {
+            self.settings.parked_zoom
+        } else {
+            self.settings.driving_zoom
+        };
+        self.peek.input(input, zoom_limits, &self.settings);
+    }
+
+    /// Lifts the fingers of a window that is gone.
+    pub fn release_surface(&mut self, surface: u32) {
+        self.peek.release_surface(surface);
     }
 
     /// Moves the view on by `dt` seconds. The first call starts settled, in
@@ -236,17 +273,15 @@ impl CameraRig {
             self.start(view, pose);
             return self.view();
         }
-        let dt = if dt.is_finite() {
-            dt.clamp(0.0, MAX_FRAME_S)
-        } else {
-            0.0
-        };
+        let elapsed = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let dt = elapsed.min(MAX_FRAME_S);
         let teleport = self.take_sample(pose, dt);
         let steps = (dt / MAX_STEP_S - 1e-6).ceil().max(0.0) as u32;
         for i in 1..=steps {
             let progress = f64::from(i) / f64::from(steps);
             self.step(dt / f64::from(steps), progress, dt);
         }
+        self.peek.step(elapsed, self.peek_limits(), &self.settings);
         // New state counts from this frame's time, not from the start of the
         // frame, so that the motion does not depend on the frame length.
         if let Some((p, glide)) = teleport {
@@ -343,6 +378,7 @@ impl CameraRig {
             (_, View::Ai) => s.to_ai_s,
         };
         self.offset_response = response_for(seconds);
+        self.end_peek();
         let old_goal = self.goal(self.view, &self.now);
         let old_velocity = self.goal_velocity(self.view);
         if view != View::Parked {
@@ -357,6 +393,42 @@ impl CameraRig {
         self.fade.value += self.view.field_opacity() - view.field_opacity();
         self.view = view;
         self.rebase_offset(old_goal, old_velocity);
+    }
+
+    /// Hands the peek over to the offset. The view stops following the finger
+    /// at once, but a return under way keeps its speed.
+    fn end_peek(&mut self) {
+        let peek = std::mem::take(&mut self.peek);
+        let (turn, rate) = (peek.turn(), peek.return_rate(&self.settings));
+        let base = self.unpeeked().channels();
+        for channel in [DISTANCE, LOOK_AHEAD] {
+            self.offset[channel].rate *= turn.zoom;
+        }
+        let mut add = |channel: usize, value: f64, rate: f64| {
+            let fastest = self.offset_response * value.abs();
+            let offset = &mut self.offset[channel];
+            offset.value += value;
+            // Faster than this, the offset would swing past zero.
+            offset.rate += rate.clamp(-fastest, fastest);
+        };
+        add(AZIMUTH, turn.yaw, rate.yaw);
+        add(POLAR, turn.pitch, rate.pitch);
+        for channel in [DISTANCE, LOOK_AHEAD] {
+            let away = base[channel] * (turn.zoom - 1.0);
+            add(channel, away, base[channel] * rate.zoom);
+        }
+    }
+
+    fn peek_limits(&self) -> Limits {
+        let home = self.unpeeked().polar;
+        let [lowest, highest] = self.settings.peek_polar;
+        Limits {
+            yaw: match self.view {
+                View::Human { .. } => self.settings.human_peek_yaw,
+                View::Ai | View::Parked => f64::INFINITY,
+            },
+            pitch: [(lowest - home).min(0.0), (highest - home).max(0.0)],
+        }
     }
 
     /// Keeps the view and its velocity unchanged now that the goal is no longer `old_goal`.
@@ -442,10 +514,13 @@ impl CameraRig {
         }
     }
 
-    fn view(&self) -> CameraView {
+    fn unpeeked(&self) -> Orbit {
         let goal = self.goal(self.view, &self.now).channels();
-        let mut orbit =
-            Orbit::from_channels(std::array::from_fn(|i| goal[i] + self.offset[i].value));
+        Orbit::from_channels(std::array::from_fn(|i| goal[i] + self.offset[i].value))
+    }
+
+    fn view(&self) -> CameraView {
+        let mut orbit = self.unpeeked().peeked(self.peek.turn());
         orbit.polar = orbit.polar.clamp(0.05, FRAC_PI_2 - 0.03);
         let s = &self.settings;
         let field_opacity = self.field_opacity();
