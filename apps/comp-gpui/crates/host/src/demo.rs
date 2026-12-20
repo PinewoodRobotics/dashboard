@@ -2,9 +2,11 @@
 //! hit testing, capture and the Godot round trip are all exercised. Each stage is logged as
 //! `demo: <stage>` so an outside script can take screenshots in step.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use drive_sim::{DURATION_S, DriveSim, PARTS, SAMPLE_HZ};
 use gpui_kit::*;
+use host::bridge3d::Bridge3d;
 
 const STEP: Duration = Duration::from_millis(16);
 
@@ -127,7 +129,13 @@ pub fn run(
     .detach();
 }
 
-fn touch(cx: &mut AsyncApp, window: AnyWindowHandle, id: u64, phase: TouchPhase, at: Point<Pixels>) {
+fn touch(
+    cx: &mut AsyncApp,
+    window: AnyWindowHandle,
+    id: u64,
+    phase: TouchPhase,
+    at: Point<Pixels>,
+) {
     send(
         cx,
         window,
@@ -161,7 +169,10 @@ async fn fingers(
     log("fingers held");
     wait(cx, Duration::from_millis(1500)).await;
     for &(id, from, step) in fingers {
-        let at = point(from.x + step.x * steps as f32, from.y + step.y * steps as f32);
+        let at = point(
+            from.x + step.x * steps as f32,
+            from.y + step.y * steps as f32,
+        );
         touch(cx, window, id, TouchPhase::Ended, at);
     }
 }
@@ -230,6 +241,32 @@ pub fn resize(window: AnyWindowHandle, cx: &mut App) {
         log("resize settled");
         wait(cx, Duration::from_secs(1)).await;
         log("done");
+    })
+    .detach();
+}
+
+/// `--demo-drive`: plays the simulated run in place of robot data.
+pub fn drive(bridge: WeakEntity<Bridge3d>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let sim = DriveSim::new(false);
+        let started = Instant::now();
+        let mut part = "";
+        loop {
+            let t = started.elapsed().as_secs_f64() % DURATION_S;
+            let now = PARTS.iter().rfind(|(start, _)| *start <= t);
+            if let Some((_, name)) = now.filter(|(_, name)| *name != part) {
+                part = name;
+                log(part);
+            }
+            let sent = bridge.update(cx, |bridge, _| {
+                bridge.set_planned_path(sim.planned_path(t));
+                bridge.set_drive(sim.state(t));
+            });
+            if sent.is_err() {
+                break;
+            }
+            wait(cx, Duration::from_secs_f64(1.0 / SAMPLE_HZ)).await;
+        }
     })
     .detach();
 }

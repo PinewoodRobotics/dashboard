@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use gpui_kit::*;
-use protocol::{Scene, ToHost};
+use protocol::{DriveState, Scene, ToHost, ToProducer};
 
 use crate::godot::{GodotConfig, GodotEvent, GodotSupervisor};
 use crate::view3d::View3d;
@@ -16,6 +16,8 @@ pub struct Bridge3d {
     restarts: u32,
     last_exit: Option<String>,
     status: Vec<String>,
+    drive: DriveState,
+    planned_path: Vec<[f32; 2]>,
 }
 
 impl Bridge3d {
@@ -41,6 +43,8 @@ impl Bridge3d {
                 restarts: 0,
                 last_exit: None,
                 status: Vec::new(),
+                drive: DriveState::UNKNOWN,
+                planned_path: Vec::new(),
             }
         }))
     }
@@ -56,6 +60,28 @@ impl Bridge3d {
     pub fn close_view(&mut self, view: &Entity<View3d>, cx: &mut Context<Self>) {
         view.update(cx, |view, _| view.close());
         self.views.remove(&view.read(cx).id());
+    }
+
+    /// What the heads-up views show. Kept for the next process, should this one die.
+    pub fn set_drive(&mut self, drive: DriveState) {
+        if self.drive != drive {
+            self.drive = drive;
+            self.supervisor.link().send(&ToProducer::Drive(drive));
+        }
+    }
+
+    /// Blue-origin meters in driving order; empty for no path.
+    pub fn set_planned_path(&mut self, points: &[[f32; 2]]) {
+        if self.planned_path != points {
+            self.planned_path = points.to_vec();
+            self.send_planned_path();
+        }
+    }
+
+    fn send_planned_path(&self) {
+        self.supervisor.link().send(&ToProducer::PlannedPath {
+            points: self.planned_path.clone(),
+        });
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -84,6 +110,8 @@ impl Bridge3d {
                 eprintln!("bridge: Godot {pid} connected");
                 self.pid = Some(pid);
                 self.status.clear();
+                self.send_planned_path();
+                self.supervisor.link().send(&ToProducer::Drive(self.drive));
                 self.views.retain(|_, view| view.upgrade().is_some());
                 for view in self.views.values() {
                     view.update(cx, |view, _| view.on_connected(pid)).ok();

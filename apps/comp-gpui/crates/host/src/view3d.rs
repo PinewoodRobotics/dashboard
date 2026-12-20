@@ -223,6 +223,7 @@ impl View3d {
                         buffers,
                     });
                     self.latest = None;
+                    self.error = None;
                 }
                 Err(error) => self.error = Some(format!("{error:#}")),
             },
@@ -591,8 +592,8 @@ fn register_pointer_handlers(
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let starts_here = event.phase == TouchPhase::Started
-                && hitbox.is_hovered_at(event.position, window);
+            let starts_here =
+                event.phase == TouchPhase::Started && hitbox.is_hovered_at(event.position, window);
             let owned = entity
                 .update(cx, |view, _| view.on_touch(event, starts_here, origin))
                 .unwrap_or(false);

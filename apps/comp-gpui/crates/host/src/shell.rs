@@ -14,6 +14,8 @@ pub const INSET: f32 = 16.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
 /// The driver station touchscreen.
 pub const KIOSK_VIEW_PX: (f32, f32) = (1920.0, 515.0);
+/// The driver's main display.
+pub const HEADS_UP_VIEW_PX: (f32, f32) = (1920.0, 1080.0);
 #[cfg(windows)]
 const MONOSPACE_FONT: &str = "Consolas";
 #[cfg(not(windows))]
@@ -25,8 +27,21 @@ pub enum Layout {
     Spike,
     /// The robot view full-bleed with the minimap inset, as on the 1920x515 touchscreen.
     Kiosk,
+    /// The field and robot scene full-bleed, as on the main display.
+    HeadsUp,
     /// A second window with its own orbit view.
     Second,
+}
+
+impl Layout {
+    /// The size in device pixels of a main view that does not follow the window.
+    pub fn view_px(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Kiosk => Some(KIOSK_VIEW_PX),
+            Self::HeadsUp => Some(HEADS_UP_VIEW_PX),
+            Self::Spike | Self::Second => None,
+        }
+    }
 }
 
 pub struct ShellOptions {
@@ -65,10 +80,15 @@ impl Shell {
         let mut minimap = None;
         if let Some(bridge) = &bridge {
             observers.push(cx.observe(bridge, |_, _, cx| cx.notify()));
-            let view = bridge.update(cx, |b, cx| b.open_view(Scene::Robot, options.robot_fps, cx));
+            let scene = if options.layout == Layout::HeadsUp {
+                Scene::HeadsUp
+            } else {
+                Scene::Robot
+            };
+            let view = bridge.update(cx, |b, cx| b.open_view(scene, options.robot_fps, cx));
             observers.push(cx.observe(&view, |_, _, cx| cx.notify()));
             main = Some(view);
-            if options.layout != Layout::Second {
+            if matches!(options.layout, Layout::Spike | Layout::Kiosk) {
                 let view = bridge.update(cx, |b, cx| {
                     b.open_view(Scene::Minimap, options.minimap_fps, cx)
                 });
@@ -299,15 +319,16 @@ impl Render for Shell {
 
         let root = div().size_full().relative().bg(rgb(0x0b0d12));
         match self.layout {
-            Layout::Kiosk => {
+            Layout::Kiosk | Layout::HeadsUp => {
+                let (width, height) = self.layout.view_px().unwrap_or_default();
                 let scale = window.scale_factor();
                 root.child(
                     div()
                         .absolute()
                         .top_0()
                         .left_0()
-                        .w(px(KIOSK_VIEW_PX.0 / scale))
-                        .h(px(KIOSK_VIEW_PX.1 / scale))
+                        .w(px(width / scale))
+                        .h(px(height / scale))
                         .child(main),
                 )
                 .children(minimap)

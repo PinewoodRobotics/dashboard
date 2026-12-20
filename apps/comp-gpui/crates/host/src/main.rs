@@ -8,7 +8,7 @@ use host::bridge3d::Bridge3d;
 use host::godot::{GodotConfig, Renderer};
 use host::test_pattern::TestPattern;
 
-use crate::shell::{DRAWER_WIDTH, KIOSK_VIEW_PX, Layout, ShellOptions, open_shell_window};
+use crate::shell::{DRAWER_WIDTH, Layout, ShellOptions, open_shell_window};
 
 gpui_kit::actions!(host, [Quit]);
 
@@ -17,6 +17,9 @@ host [options]
   --renderer NAME       godot (default) or bevy, which runs comp-renderer from the host's folder
   --test-pattern        show a host-written shared texture instead of Godot
   --kiosk               robot view full-bleed at 1920x515 device pixels, like the touchscreen
+  --heads-up            the field and robot scene at 1920x1080 device pixels, like the main
+                        display (needs --renderer bevy)
+  --demo-drive          feed the heads-up scene the simulated run of crates/drive-sim, looped
   --fps N               robot view frame rate (default 120)
   --minimap-fps N       HUD minimap view frame rate (default 30)
   --no-minimap          start with the minimap view inactive
@@ -43,6 +46,8 @@ fn main() -> anyhow::Result<()> {
     let flag = |name: &str| args.iter().any(|a| a == name);
     let layout = if flag("--kiosk") {
         Layout::Kiosk
+    } else if flag("--heads-up") {
+        Layout::HeadsUp
     } else {
         Layout::Spike
     };
@@ -68,10 +73,14 @@ fn main() -> anyhow::Result<()> {
     let second_window = flag("--second-window");
     let demo_input = flag("--demo-input");
     let demo_touch = flag("--demo-touch");
+    let demo_drive = flag("--demo-drive");
     let demo_resize = flag("--demo-resize");
     let mut config = GodotConfig::from_env();
     if let Some(name) = arg_value(&args, "--renderer") {
         config.renderer = Renderer::parse(&name)?;
+    }
+    if layout == Layout::HeadsUp && config.renderer != Renderer::Bevy {
+        anyhow::bail!("--heads-up needs --renderer bevy");
     }
     if flag("--no-idle-return") {
         config.extra_args.push("--no-idle-return".into());
@@ -110,9 +119,13 @@ fn main() -> anyhow::Result<()> {
             }
         };
 
-        let content = match layout {
-            Layout::Kiosk => size(px(960.), px(257.5)),
-            _ => size(px(1100.), px(700.)),
+        if let Some(bridge) = bridge.as_ref().filter(|_| demo_drive) {
+            demo::drive(bridge.downgrade(), cx);
+        }
+
+        let content = match layout.view_px() {
+            Some((width, height)) => size(px(width / 2.), px(height / 2.)),
+            None => size(px(1100.), px(700.)),
         };
         let Some((window, _)) = open_shell_window(
             cx,
@@ -126,14 +139,11 @@ fn main() -> anyhow::Result<()> {
             cx.quit();
             return;
         };
-        if layout == Layout::Kiosk {
+        if let Some((width, height)) = layout.view_px() {
             window
                 .update(cx, |_, window, _| {
                     let scale = window.scale_factor();
-                    window.resize(size(
-                        px(KIOSK_VIEW_PX.0 / scale),
-                        px(KIOSK_VIEW_PX.1 / scale),
-                    ));
+                    window.resize(size(px(width / scale), px(height / scale)));
                 })
                 .ok();
         }
