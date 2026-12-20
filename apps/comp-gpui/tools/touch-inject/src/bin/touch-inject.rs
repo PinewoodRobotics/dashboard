@@ -39,8 +39,8 @@ mod inject {
         POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, PT_TOUCH, SM_DIGITIZER, SM_MAXIMUMTOUCHES, TOUCH_MASK_CONTACTAREA,
-        TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE,
+        GetSystemMetrics, PT_TOUCH, SM_DIGITIZER, SM_MAXIMUMTOUCHES, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE,
     };
 
     struct Device(HSYNTHETICPOINTERDEVICE);
@@ -130,7 +130,11 @@ mod inject {
             Phase::Move => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
             Phase::Up => POINTER_FLAG_UP,
         };
-        let (x, y) = (c.x.round() as i32, c.y.round() as i32);
+        // Injection counts from the virtual screen's top-left corner, which is negative when a
+        // display sits left of or above the primary one.
+        let (left, top) =
+            unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+        let (x, y) = (c.x.round() as i32 - left, c.y.round() as i32 - top);
         POINTER_TOUCH_INFO {
             pointerInfo: POINTER_INFO {
                 pointerType: PT_TOUCH,
