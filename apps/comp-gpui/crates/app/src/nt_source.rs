@@ -160,6 +160,7 @@ fn blank(data: &mut MockData) {
     };
     data.auto_selection.link.state = None;
     data.auto_selection.link.request = None;
+    data.auto_selection.stored = String::new();
     data.nt = nt::Diagnostics::default();
 }
 
@@ -368,6 +369,12 @@ mod tests {
             l.set_state(state);
         }
         assert_eq!(requests(l.sent()), [], "no removed control is sent on a connect");
+    }
+
+    #[test]
+    fn going_live_drops_the_demo_auto() {
+        let l = Live::new();
+        assert_eq!(l.data.auto_selection.stored, "", "the demo choice is never sent to a robot");
     }
 
     #[test]

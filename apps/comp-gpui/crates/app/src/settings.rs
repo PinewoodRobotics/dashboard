@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use dash_core::settings::connection::ENV_PATH;
 use dash_core::settings::{
-    ConnectionSettings, LayoutSettings, Section, SettingsService,
+    ConnectionSettings, ControlsSettings, LayoutSettings, Section, SettingsService,
     SharedSettingsStore, VisualSettings, WindowsSettings, default_app_settings_path,
     legacy_layout_path,
 };
@@ -179,6 +179,19 @@ pub fn layout(cx: &App) -> LayoutSettings {
 
 pub fn set_layout(layout: &LayoutSettings, cx: &mut App) {
     update(cx, Section::Layout, |s, now| s.set_layout(layout, now));
+}
+
+pub fn selected_auto(cx: &App) -> String {
+    cx.try_global::<Settings>()
+        .map(|s| s.service.data.controls.selected_auto.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_selected_auto(auto: &str, cx: &mut App) {
+    let controls = ControlsSettings {
+        selected_auto: auto.to_owned(),
+    };
+    update(cx, Section::Controls, |s, now| s.set_controls(&controls, now));
 }
 
 pub fn last_error(cx: &App) -> String {

@@ -368,6 +368,10 @@ impl AutoService {
             });
             model.export_age_override_s = Some(f.export_age_s.unwrap_or(3600.0));
         }
+        if data.read(cx).nt_link.is_some() {
+            let saved = crate::settings::selected_auto(cx);
+            data.update(cx, |d, _| d.auto_selection.stored = saved);
+        }
         let (topics, stored) = {
             let d = data.read(cx);
             (
@@ -469,9 +473,14 @@ impl AutoService {
         }
     }
 
+    /// Only choices made against a real robot are saved, so the mock robot's
+    /// demo and fixture autos never reach the settings file.
     fn persist_events(&mut self, cx: &mut Context<Self>) {
         for e in self.sync.take_events() {
             if let SyncEvent::Selection(s) = e {
+                if self.data.read(cx).nt_link.is_some() {
+                    crate::settings::set_selected_auto(&s, cx);
+                }
                 self.data.update(cx, |d, _| d.auto_selection.stored = s);
             }
         }
