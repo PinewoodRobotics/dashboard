@@ -76,8 +76,8 @@ struct Part {
 pub struct RobotLooks {
     root: Option<Entity>,
     parts: Vec<Part>,
-    bumper: Option<(Handle<RobotMaterial>, Color)>,
-    shown: Option<(u32, Option<bool>)>,
+    bumper: Option<Handle<RobotMaterial>>,
+    shown: Option<(u32, [u8; 3])>,
     hidden: bool,
 }
 
@@ -107,7 +107,7 @@ impl RobotLooks {
                         extension: RobotLook {},
                     });
                 if name.as_deref() == Some(BUMPER_MATERIAL) {
-                    self.bumper = Some((handle.clone(), cad));
+                    self.bumper = Some(handle.clone());
                     (handle, None)
                 } else {
                     (handle, Some(look::robot_color(cad)))
@@ -133,7 +133,7 @@ impl RobotLooks {
     }
 
     /// How far the look is from parked to driving, or `None` to hide the robot.
-    pub fn show(&mut self, driving: Option<f32>, is_red: Option<bool>, world: &mut World) {
+    pub fn show(&mut self, driving: Option<f32>, bumper: [u8; 3], world: &mut World) {
         let Some(root) = self.root else {
             return;
         };
@@ -149,28 +149,25 @@ impl RobotLooks {
             return;
         };
         let steps = (driving * DRIVING_STEPS).round() as u32;
-        if self.shown == Some((steps, is_red)) {
+        if self.shown == Some((steps, bumper)) {
             return;
         }
-        let alliance_changed = self.shown.is_none_or(|(_, before)| before != is_red);
-        self.shown = Some((steps, is_red));
+        let bumper_changed = self.shown.is_none_or(|(_, before)| before != bumper);
+        self.shown = Some((steps, bumper));
         for part in &self.parts {
-            let [r, g, b] = part.color.unwrap_or_else(|| look::bumper_color(is_red));
-            let bumper = if part.color.is_none() { IS_BUMPER } else { 0 };
-            let tag = u32::from_le_bytes([r, g, b, 0]) | steps << DRIVING_SHIFT | bumper;
+            let [r, g, b] = part.color.unwrap_or(bumper);
+            let bumper_bit = if part.color.is_none() { IS_BUMPER } else { 0 };
+            let tag = u32::from_le_bytes([r, g, b, 0]) | steps << DRIVING_SHIFT | bumper_bit;
             world.entity_mut(part.entity).insert(MeshTag::new(tag));
         }
-        if alliance_changed
-            && let Some((handle, cad)) = &self.bumper
+        if bumper_changed
+            && let Some(handle) = &self.bumper
             && let Some(mut material) = world
                 .resource_mut::<Assets<RobotMaterial>>()
                 .get_mut(handle)
         {
-            let [r, g, b] = look::bumper_color(is_red);
-            material.base.base_color = match is_red {
-                Some(_) => Color::srgb_u8(r, g, b),
-                None => *cad,
-            };
+            let [r, g, b] = bumper;
+            material.base.base_color = Color::srgb_u8(r, g, b);
         }
     }
 }

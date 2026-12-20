@@ -30,7 +30,7 @@ const ROBOT_SATURATION: f32 = 0.25;
 const ROBOT_DARKEST: f32 = 0.1;
 const ROBOT_LIGHTEST: f32 = 0.93;
 const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
-const BUMPER_UNKNOWN: [u8; 3] = [0x2e, 0x9e, 0x4f];
+const BUMPER_UNKNOWN: [u8; 3] = [0x68, 0x68, 0x68];
 const BUMPER_RED: [u8; 3] = [0xc9, 0x36, 0x3c];
 const BUMPER_BLUE: [u8; 3] = [0x27, 0x46, 0xb0];
 
