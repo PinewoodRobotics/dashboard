@@ -3,9 +3,12 @@
 
 pub mod color_bars;
 mod engine;
+mod field_fade;
+mod heads_up;
 mod link;
 mod model;
 mod options;
+mod path_line;
 mod producer;
 mod slot;
 mod stage;

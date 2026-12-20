@@ -1,7 +1,7 @@
 //! Drives comp-renderer without a window: saves a frame as a PNG and measures frame rates with
 //! every frame acked at once.
 //!
-//! cargo run --release -p renderer --example fake_host -- robot|minimap|cube WxH FPS SECONDS OUT.png
+//! cargo run --release -p renderer --example fake_host -- robot|minimap|heads-up|cube WxH FPS SECONDS OUT.png
 //!     [renderer flags such as --robot PATH --field PATH]
 
 #[cfg(target_os = "macos")]
@@ -16,11 +16,14 @@ fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [scene, size, fps, seconds, out, flags @ ..] = args.as_slice() else {
-        panic!("usage: fake_host robot|minimap|cube WxH FPS SECONDS OUT.png [renderer flags]");
+        panic!(
+            "usage: fake_host robot|minimap|heads-up|cube WxH FPS SECONDS OUT.png [renderer flags]"
+        );
     };
     let scene = match scene.as_str() {
         "robot" => Scene::Robot,
         "minimap" => Scene::Minimap,
+        "heads-up" => Scene::HeadsUp,
         _ => Scene::Cube,
     };
     let (width, height) = size.split_once('x').expect("size as WxH");
@@ -65,15 +68,7 @@ fn main() {
         let same = image.rgba == first_image.rgba;
         println!("first and last frame identical: {same}");
     }
-    let file = std::fs::File::create(out).unwrap();
-    let mut encoder = png::Encoder::new(file, image.width, image.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .unwrap()
-        .write_image_data(&image.rgba)
-        .unwrap();
+    image.save(std::path::Path::new(out));
 }
 
 #[cfg(not(target_os = "macos"))]

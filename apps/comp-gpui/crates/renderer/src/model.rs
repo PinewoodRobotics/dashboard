@@ -12,8 +12,8 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::{Indices, PrimitiveTopology};
 // Not the whole prelude: its own `context` methods clash with anyhow's.
 use bevy::prelude::{
-    AlphaMode, Assets, ChildOf, Color, Entity, Handle, Mat4, Mesh, Mesh3d, MeshMaterial3d, Name,
-    StandardMaterial, Transform, Visibility, World, default,
+    AlphaMode, Assets, ChildOf, Color, Entity, Handle, Mat4, Material, Mesh, Mesh3d,
+    MeshMaterial3d, Name, StandardMaterial, Transform, Visibility, World, default,
 };
 use gltf::binary::Glb;
 
@@ -180,12 +180,13 @@ fn part(primitive: &gltf::Primitive, blob: &[u8], fallback: usize) -> Result<Loa
 
 struct Part {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: usize,
     aabb: Aabb,
 }
 
 pub struct Model {
     nodes: Vec<Node>,
+    materials: Vec<Handle<StandardMaterial>>,
     meshes: Vec<Vec<Part>>,
     started: Instant,
     summary: String,
@@ -210,7 +211,7 @@ impl Model {
                     .into_iter()
                     .map(|part| Part {
                         mesh: assets.add(part.mesh),
-                        material: materials[part.material].clone(),
+                        material: part.material,
                         aabb: part.aabb,
                     })
                     .collect()
@@ -218,6 +219,7 @@ impl Model {
             .collect();
         Self {
             nodes: loaded.nodes,
+            materials,
             meshes,
             started: loaded.started,
             summary: loaded.summary,
@@ -234,7 +236,24 @@ impl Model {
         )
     }
 
+    pub fn materials(&self) -> &[Handle<StandardMaterial>] {
+        &self.materials
+    }
+
     pub fn spawn(&self, world: &mut World, parent: Entity, layers: &RenderLayers) {
+        self.spawn_with(world, parent, layers, |material| {
+            Some(MeshMaterial3d(self.materials[material].clone()))
+        });
+    }
+
+    /// `dress` gives a part with that index into `materials` what to draw it with, or leaves it out.
+    pub fn spawn_with<M: Material>(
+        &self,
+        world: &mut World,
+        parent: Entity,
+        layers: &RenderLayers,
+        dress: impl Fn(usize) -> Option<MeshMaterial3d<M>>,
+    ) {
         let mut entities: Vec<Entity> = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             let parent = node.parent.map_or(parent, |index| entities[index]);
@@ -244,12 +263,14 @@ impl Model {
             }
             entity.with_children(|children| {
                 for part in node.mesh.iter().flat_map(|&mesh| &self.meshes[mesh]) {
-                    children.spawn((
-                        Mesh3d(part.mesh.clone()),
-                        MeshMaterial3d(part.material.clone()),
-                        part.aabb,
-                        layers.clone(),
-                    ));
+                    if let Some(material) = dress(part.material) {
+                        children.spawn((
+                            Mesh3d(part.mesh.clone()),
+                            material,
+                            part.aabb,
+                            layers.clone(),
+                        ));
+                    }
                 }
             });
             entities.push(entity.id());

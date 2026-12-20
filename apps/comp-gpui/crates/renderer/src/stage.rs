@@ -24,16 +24,19 @@ pub enum StageKind {
     Robot,
     /// The robot driving a loop on the field, lit like MiniMap3D.tsx.
     Minimap,
+    /// The robot on the field under the camera rig; see `heads_up.rs`.
+    HeadsUp,
     ColorBars,
 }
 
 impl StageKind {
-    const ALL: [Self; 3] = [Self::Robot, Self::Minimap, Self::ColorBars];
+    /// The stages spawned here.
+    const PLAIN: [Self; 3] = [Self::Robot, Self::Minimap, Self::ColorBars];
 
     pub fn needs(self) -> &'static [ModelKey] {
         match self {
             Self::Robot => &[ModelKey::Robot],
-            Self::Minimap => &[ModelKey::Robot, ModelKey::Field],
+            Self::Minimap | Self::HeadsUp => &[ModelKey::Robot, ModelKey::Field],
             Self::ColorBars => &[],
         }
     }
@@ -61,7 +64,7 @@ fn lights(kind: StageKind) -> &'static [(Vec3, f32)] {
     match kind {
         StageKind::Robot => DRIVER,
         StageKind::Minimap => MINIMAP,
-        StageKind::ColorBars => &[],
+        StageKind::HeadsUp | StageKind::ColorBars => &[],
     }
 }
 
@@ -73,12 +76,80 @@ const HEMISPHERE_SKY: f32 = 1.0;
 /// #444444, linear.
 const HEMISPHERE_GROUND: f32 = 0.0578;
 
-fn ambient(kind: StageKind) -> f32 {
+pub fn ambient(kind: StageKind) -> f32 {
     match kind {
         StageKind::Robot => 0.3,
         StageKind::Minimap => HEMISPHERE * (HEMISPHERE_SKY + HEMISPHERE_GROUND) / 2.0,
-        StageKind::ColorBars => 0.0,
+        StageKind::HeadsUp | StageKind::ColorBars => 0.0,
     }
+}
+
+/// What a view's camera does for one frame.
+#[derive(Debug, Clone, Copy)]
+pub struct Shot {
+    pub transform: Transform,
+    pub fov_y_deg: f32,
+    pub ambient: f32,
+}
+
+impl Shot {
+    pub fn apply(self, camera: &mut EntityWorldMut) {
+        camera.insert((self.transform, ambient_light(self.ambient)));
+        if let Some(mut projection) = camera.get_mut::<Projection>()
+            && let Projection::Perspective(perspective) = &mut *projection
+        {
+            perspective.fov = self.fov_y_deg.to_radians();
+        }
+    }
+}
+
+fn ambient_light(intensity: f32) -> AmbientLight {
+    AmbientLight {
+        brightness: intensity / PI,
+        ..default()
+    }
+}
+
+pub fn spawn_lights(
+    kind: StageKind,
+    layers: &RenderLayers,
+    world: &mut World,
+) -> Vec<(Entity, f32)> {
+    lights(kind)
+        .iter()
+        .map(|&(direction, intensity)| {
+            let up = if direction.normalize().y > 0.99 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
+            let light = world
+                .spawn((
+                    DirectionalLight {
+                        illuminance: intensity,
+                        shadow_maps_enabled: false,
+                        ..default()
+                    },
+                    Transform::from_translation(direction).looking_at(Vec3::ZERO, up),
+                    layers.clone(),
+                ))
+                .id();
+            (light, intensity)
+        })
+        .collect()
+}
+
+pub fn spawn_robot(model: &Model, parent: Entity, layers: &RenderLayers, world: &mut World) {
+    let cad_z_up = Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2));
+    let upright = world
+        .spawn((cad_z_up, Visibility::default(), ChildOf(parent)))
+        .id();
+    model.spawn(world, upright, layers);
+}
+
+pub fn robot_transform(x: f64, y: f64, heading: f64) -> Transform {
+    Transform::from_translation(vec3(frame::to_world(x, y)))
+        .with_rotation(Quat::from_rotation_y(frame::yaw(heading) as f32))
 }
 
 pub struct ViewCamera {
@@ -116,16 +187,22 @@ impl ViewCamera {
                 ),
                 Tonemapping::AcesFitted,
             ),
+            // Near enough for the parked close-up, far enough for the whole field.
+            StageKind::HeadsUp => (
+                perspective(
+                    MinimapCamera::FOV_DEG as f32,
+                    0.01,
+                    MinimapCamera::FAR as f32,
+                ),
+                Tonemapping::AcesFitted,
+            ),
             StageKind::ColorBars => (color_bars::projection(), Tonemapping::None),
         };
         (
             projection,
             tonemapping,
             THREE_ACES_EXPOSURE,
-            AmbientLight {
-                brightness: ambient(self.kind) / PI,
-                ..default()
-            },
+            ambient_light(ambient(self.kind)),
             self.kind.layers(),
         )
     }
@@ -142,12 +219,12 @@ impl ViewCamera {
                 Transform::from_translation(vec3(self.minimap.position()))
                     .looking_at(vec3(self.minimap.target), Vec3::Y)
             }
-            StageKind::ColorBars => Transform::from_xyz(0.0, 0.0, 5.0),
+            StageKind::HeadsUp | StageKind::ColorBars => Transform::from_xyz(0.0, 0.0, 5.0),
         }
     }
 }
 
-fn vec3(v: field::Vec3) -> Vec3 {
+pub fn vec3(v: field::Vec3) -> Vec3 {
     Vec3::new(v.x as f32, v.y as f32, v.z as f32)
 }
 
@@ -181,7 +258,7 @@ pub struct Stages(Vec<Stage>);
 impl Stages {
     pub fn new(world: &mut World) -> Self {
         Self(
-            StageKind::ALL
+            StageKind::PLAIN
                 .into_iter()
                 .map(|kind| Self::spawn(kind, world))
                 .collect(),
@@ -189,22 +266,7 @@ impl Stages {
     }
 
     fn spawn(kind: StageKind, world: &mut World) -> Stage {
-        for &(direction, intensity) in lights(kind) {
-            let up = if direction.normalize().y > 0.99 {
-                Vec3::Z
-            } else {
-                Vec3::Y
-            };
-            world.spawn((
-                DirectionalLight {
-                    illuminance: intensity,
-                    shadow_maps_enabled: false,
-                    ..default()
-                },
-                Transform::from_translation(direction).looking_at(Vec3::ZERO, up),
-                kind.layers(),
-            ));
-        }
+        spawn_lights(kind, &kind.layers(), world);
         if kind == StageKind::ColorBars {
             color_bars::spawn(world, &kind.layers());
         }
@@ -225,22 +287,16 @@ impl Stages {
             if !stage.kind.needs().contains(&key) {
                 continue;
             }
-            let parent = match key {
-                ModelKey::Robot => {
-                    let cad_z_up = Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2));
-                    world
-                        .spawn((cad_z_up, Visibility::default(), ChildOf(stage.robot)))
-                        .id()
-                }
-                ModelKey::Field => stage.field,
-            };
-            model.spawn(world, parent, &stage.kind.layers());
+            let layers = stage.kind.layers();
+            match key {
+                ModelKey::Robot => spawn_robot(model, stage.robot, &layers, world),
+                ModelKey::Field => model.spawn(world, stage.field, &layers),
+            }
         }
     }
 
     pub fn place_robot(&self, pose: RobotPose, world: &mut World) {
-        let transform = Transform::from_translation(vec3(frame::to_world(pose.x, pose.y)))
-            .with_rotation(Quat::from_rotation_y(frame::yaw(pose.heading) as f32));
+        let transform = robot_transform(pose.x, pose.y, pose.heading);
         for stage in self.0.iter().filter(|s| s.kind == StageKind::Minimap) {
             world.entity_mut(stage.robot).insert(transform);
         }

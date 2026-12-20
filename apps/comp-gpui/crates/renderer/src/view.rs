@@ -16,8 +16,9 @@ use protocol::ToHost;
 use protocol::ring::RingState;
 
 use crate::engine::CopyTo;
+use crate::model::ModelKey;
 use crate::slot::{self, Slot};
-use crate::stage::{RobotPose, StageKind, ViewCamera};
+use crate::stage::{RobotPose, Shot, StageKind, ViewCamera};
 
 const RING_SLOTS: u32 = 4;
 const CLEAR_COLOR: Color = Color::srgb_u8(0x0b, 0x0d, 0x12);
@@ -27,7 +28,7 @@ const SLACK: Duration = Duration::from_millis(2);
 
 /// Bevy only puts a new camera's meshes in its draw lists after the first update that renders it,
 /// so that frame is empty. It and one more are drawn but not sent.
-const WARM_UP_FRAMES: u32 = 2;
+pub const WARM_UP_FRAMES: u32 = 2;
 
 pub struct Pending {
     pub view: u32,
@@ -160,11 +161,16 @@ impl View {
         self.input_stamp = self.input_stamp.max(stamp);
     }
 
+    /// `settled` lists the models that have loaded or failed to.
+    pub fn can_draw(&self, settled: &[ModelKey]) -> bool {
+        self.active && self.kind.needs().iter().all(|key| settled.contains(key))
+    }
+
     pub fn due_at(&self) -> Instant {
         self.next_due - SLACK
     }
 
-    pub fn begin_frame(&mut self, now: Instant, robot: RobotPose, world: &mut World) -> bool {
+    pub fn begin_frame(&mut self, now: Instant, world: &mut World) -> bool {
         let Some(slot) = self.ring.acquire(self.seq + 1) else {
             return false;
         };
@@ -176,22 +182,36 @@ impl View {
         } else {
             self.next_due + period
         };
-        let dt = (now - self.last_step).as_secs_f64();
-        self.last_step = now;
         self.encoded_us.store(0, Ordering::Relaxed);
-        let transform = self.rig.step(dt, robot);
         let mut camera = world.entity_mut(self.camera);
-        camera.insert((
-            transform,
-            CopyTo {
-                slot: self.slots[slot as usize].texture.clone(),
-                encoded_us: self.encoded_us.clone(),
-            },
-        ));
+        camera.insert(CopyTo {
+            slot: self.slots[slot as usize].texture.clone(),
+            encoded_us: self.encoded_us.clone(),
+        });
         if let Some(mut camera) = camera.get_mut::<Camera>() {
             camera.is_active = true;
         }
         true
+    }
+
+    /// Points the camera of a frame that has begun. `heads_up` is that scene's shot, if any of
+    /// its views is drawing.
+    pub fn aim(
+        &mut self,
+        now: Instant,
+        robot: RobotPose,
+        heads_up: Option<Shot>,
+        world: &mut World,
+    ) {
+        let dt = (now - self.last_step).as_secs_f64();
+        self.last_step = now;
+        let mut camera = world.entity_mut(self.camera);
+        match (self.kind, heads_up) {
+            (StageKind::HeadsUp, Some(shot)) => shot.apply(&mut camera),
+            _ => {
+                camera.insert(self.rig.step(dt, robot));
+            }
+        }
     }
 
     pub fn end_frame(&mut self, world: &mut World) -> Option<(Pending, &Slot)> {

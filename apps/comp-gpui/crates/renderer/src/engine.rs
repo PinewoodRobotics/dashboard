@@ -44,7 +44,11 @@ pub fn start() -> App {
                 ..default()
             }),
     )
-    .add_plugins(ExtractComponentPlugin::<CopyTo>::default())
+    .add_plugins((
+        ExtractComponentPlugin::<CopyTo>::default(),
+        crate::field_fade::plugin,
+        crate::path_line::plugin,
+    ))
     .insert_resource(GlobalAmbientLight::NONE)
     // The supervisor in the host respawns the process, which recovers from anything a lost
     // device or a bad command can leave behind.

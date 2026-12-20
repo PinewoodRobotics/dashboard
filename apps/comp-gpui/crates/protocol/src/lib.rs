@@ -43,6 +43,44 @@ pub enum Scene {
     Cube,
     Robot,
     Minimap,
+    /// The robot on the field, seen by the camera that follows [`DriveState`].
+    HeadsUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DriveMode {
+    Human,
+    Ai,
+    Parked,
+    /// Not known right now; the view stays as it is.
+    Unknown,
+}
+
+/// WPILib blue-origin meters and radians.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FieldPose {
+    pub x: f64,
+    pub y: f64,
+    pub heading: f64,
+}
+
+/// What the [`Scene::HeadsUp`] views show, as of the newest robot data.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DriveState {
+    pub mode: DriveMode,
+    pub is_red: Option<bool>,
+    pub pose: Option<FieldPose>,
+    /// False while `pose` is a stale or invalid leftover.
+    pub pose_trusted: bool,
+}
+
+impl DriveState {
+    pub const UNKNOWN: Self = Self {
+        mode: DriveMode::Unknown,
+        is_red: None,
+        pose: None,
+        pose_trusted: false,
+    };
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +110,11 @@ pub enum ToProducer {
         view: u32,
     },
     Pointer(Pointer),
+    Drive(DriveState),
+    /// Replaces the planned path: blue-origin meters in driving order, empty for none.
+    PlannedPath {
+        points: Vec<[f32; 2]>,
+    },
     Ack {
         view: u32,
         generation: u32,

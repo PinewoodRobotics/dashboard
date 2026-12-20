@@ -15,6 +15,9 @@ pub struct Options {
     pub gpu_frames: usize,
     pub color_bars: bool,
     pub log_stats: bool,
+    /// Every frame moves the heads-up scene on by 1 / this many seconds, however long it took,
+    /// which renders the same frames on any machine.
+    pub step_hz: Option<f64>,
 }
 
 impl Options {
@@ -27,6 +30,7 @@ impl Options {
             gpu_frames: DEFAULT_GPU_FRAMES,
             color_bars: false,
             log_stats: false,
+            step_hz: None,
         };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -39,7 +43,8 @@ impl Options {
                 "--gpu-frames" => options.gpu_frames = value()?.parse::<usize>()?.max(1),
                 "--color-bars" => options.color_bars = true,
                 "--log-stats" => options.log_stats = true,
-                // Orbit camera behavior; the camera here is fixed.
+                "--step-hz" => options.step_hz = Some(value()?.parse()?),
+                // Orbit camera behavior; no camera here takes input.
                 "--no-idle-return" => {}
                 other => bail!("unknown argument {other}"),
             }

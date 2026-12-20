@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use common::{FakeHost, Image, read_slot};
-use protocol::{Pointer, PointerKind, PointerPhase, Scene, ToHost, ToProducer};
+use protocol::{
+    DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, Scene, ToHost, ToProducer,
+};
 use renderer::color_bars::{PATCHES, patch_center};
 
 const RENDERER: &str = env!("CARGO_BIN_EXE_comp-renderer");
@@ -180,5 +182,50 @@ fn exits_when_the_host_goes_away() {
             panic!("still running");
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
+    const BLUE: [u8; 3] = [0x3b, 0x82, 0xf6];
+    const GRAY: [u8; 3] = [0x9f, 0x9f, 0xa9];
+    const CLEAR: [u8; 3] = [0x0b, 0x0d, 0x12];
+    let flags = ["--max-ahead", "1", "--step-hz", "10"].map(String::from);
+    let mut host = FakeHost::launch(RENDERER, &flags);
+    let drive = |mode| {
+        ToProducer::Drive(DriveState {
+            mode,
+            is_red: Some(false),
+            pose: Some(FieldPose {
+                x: 8.0,
+                y: 4.0,
+                heading: 0.0,
+            }),
+            pose_trusted: true,
+        })
+    };
+    host.send(&ToProducer::PlannedPath {
+        points: vec![[8.0, 4.0], [12.0, 4.0]],
+    });
+    host.send(&drive(DriveMode::Ai));
+    host.open(1, Scene::HeadsUp, (640, 360), 1000);
+    let ring = host.ring(1, TIMEOUT);
+    for (mode, want) in [
+        (DriveMode::Ai, BLUE),
+        (DriveMode::Human, GRAY),
+        (DriveMode::Unknown, GRAY),
+        (DriveMode::Parked, CLEAR),
+        (DriveMode::Ai, BLUE),
+    ] {
+        host.send(&drive(mode));
+        let mut slot = 0;
+        for _ in 0..40 {
+            slot = host.frame(1, 1, TIMEOUT).slot;
+        }
+        // About 1.7 m ahead of the robot, seen from behind it.
+        let pixel = read_slot(ring.ids[slot as usize]).pixel(320, 144);
+        for (got, want) in pixel.into_iter().zip(want) {
+            assert!(got.abs_diff(want) <= 1, "{mode:?}: {pixel:?}");
+        }
     }
 }

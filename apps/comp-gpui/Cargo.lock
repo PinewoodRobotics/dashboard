@@ -2690,6 +2690,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
+name = "drive-sim"
+version = "0.1.0"
+dependencies = [
+ "dash-core",
+ "protocol",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4407,6 +4415,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "drive-sim",
  "gpui-kit",
  "gpui-pre-apple",
  "libc",
@@ -7339,7 +7348,9 @@ dependencies = [
  "anyhow",
  "bevy",
  "block2 0.6.2",
+ "camera-rig",
  "dash-core",
+ "drive-sim",
  "gltf",
  "libc",
  "memmap2",

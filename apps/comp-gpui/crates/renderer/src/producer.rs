@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use bevy::render::renderer::RenderQueue;
 use protocol::{Scene, ToHost, ToProducer};
 
+use crate::heads_up::HeadsUp;
 use crate::link::HostLink;
 use crate::model::{LoadedModel, Model, ModelKey};
 use crate::options::Options;
@@ -30,6 +31,8 @@ pub struct Producer {
     sender: Sender<Event>,
     events: Receiver<Event>,
     stages: Stages,
+    heads_up: HeadsUp,
+    heads_up_stepped: Instant,
     views: BTreeMap<u32, View>,
     settled: Vec<ModelKey>,
     gpu_frames: usize,
@@ -47,6 +50,7 @@ impl Producer {
         load(ModelKey::Field, options.field.clone(), sender.clone());
         let mut app = engine::start();
         let stages = Stages::new(app.world_mut());
+        let heads_up = HeadsUp::new(app.world_mut());
         if options.log_stats {
             eprintln!(
                 "renderer: engine up in {} ms",
@@ -60,6 +64,8 @@ impl Producer {
             sender,
             events,
             stages,
+            heads_up,
+            heads_up_stepped: started,
             views: BTreeMap::new(),
             settled: Vec::new(),
             gpu_frames: 0,
@@ -118,6 +124,7 @@ impl Producer {
                 let kind = match scene {
                     Scene::Robot if !self.options.color_bars => StageKind::Robot,
                     Scene::Minimap => StageKind::Minimap,
+                    Scene::HeadsUp => StageKind::HeadsUp,
                     Scene::Robot | Scene::Cube => StageKind::ColorBars,
                 };
                 let world = self.app.world_mut();
@@ -151,6 +158,10 @@ impl Producer {
                     view.pointer_stamp(pointer.stamp);
                 }
             }
+            ToProducer::Drive(state) => self.heads_up.set_drive(state),
+            ToProducer::PlannedPath { points } => {
+                self.heads_up.set_path(&points, self.app.world_mut());
+            }
             ToProducer::Ack {
                 view,
                 generation,
@@ -180,6 +191,7 @@ impl Producer {
                 let world = self.app.world_mut();
                 let model = Model::new(loaded, world);
                 self.stages.add_model(key, &model, world);
+                self.heads_up.add_model(key, &model, world);
                 // With no camera on, this update only uploads the new assets.
                 self.app.update();
                 self.link.status(model.report(key));
@@ -191,15 +203,6 @@ impl Producer {
         self.settled.push(key);
     }
 
-    fn can_draw(&self, view: &View) -> bool {
-        view.active
-            && view
-                .kind
-                .needs()
-                .iter()
-                .all(|key| self.settled.contains(key))
-    }
-
     fn next_wake(&self) -> Wake {
         if self.gpu_frames >= self.options.gpu_frames {
             return Wake::OnEvent;
@@ -207,7 +210,7 @@ impl Producer {
         let next = self
             .views
             .values()
-            .filter(|view| self.can_draw(view))
+            .filter(|view| view.can_draw(&self.settled))
             .map(View::due_at)
             .min();
         match next {
@@ -220,23 +223,32 @@ impl Producer {
     fn tick(&mut self) -> Result<bool> {
         let now = Instant::now();
         let robot = RobotPose::demo((now - self.started).as_secs_f64());
-        let due: Vec<u32> = self
-            .views
-            .iter()
-            .filter(|(_, view)| self.can_draw(view) && view.due_at() <= now)
-            .map(|(&id, _)| id)
-            .collect();
         let world = self.app.world_mut();
-        let mut drawing = false;
-        for id in &due {
-            if let Some(view) = self.views.get_mut(id) {
-                drawing |= view.begin_frame(now, robot, world);
+        let mut drawing: Vec<&mut View> = Vec::new();
+        for view in self.views.values_mut() {
+            if view.can_draw(&self.settled) && view.due_at() <= now && view.begin_frame(now, world)
+            {
+                drawing.push(view);
             }
         }
-        if !drawing {
+        if drawing.is_empty() {
             return Ok(false);
         }
         self.stages.place_robot(robot, world);
+        let heads_up = drawing
+            .iter()
+            .any(|view| view.kind == StageKind::HeadsUp)
+            .then(|| {
+                let dt = match self.options.step_hz {
+                    Some(hz) => 1.0 / hz,
+                    None => (now - self.heads_up_stepped).as_secs_f64(),
+                };
+                self.heads_up_stepped = now;
+                self.heads_up.step(dt, world)
+            });
+        for view in drawing {
+            view.aim(now, robot, heads_up, world);
+        }
 
         let cpu_start = thread_cpu_ms();
         self.app.update();

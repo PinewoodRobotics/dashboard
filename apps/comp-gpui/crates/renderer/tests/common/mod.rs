@@ -4,6 +4,7 @@
 
 use std::io::{BufReader, BufWriter};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Child, Command};
 use std::ptr;
 use std::sync::mpsc::{self, Receiver};
@@ -45,6 +46,18 @@ impl Image {
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let start = ((y * self.width + x) * 4) as usize;
         self.rgba[start..start + 4].try_into().unwrap()
+    }
+
+    pub fn save(&self, path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(file, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&self.rgba)
+            .unwrap();
     }
 }
 

@@ -73,7 +73,7 @@ impl Default for RigSettings {
             to_parked_s: 1.1,
             from_parked_s: 0.8,
             field_fade_out_s: 0.4,
-            field_fade_in_s: 0.6,
+            field_fade_in_s: 1.0,
 
             pose_gap_s: 0.25,
             pose_return_s: 0.5,
