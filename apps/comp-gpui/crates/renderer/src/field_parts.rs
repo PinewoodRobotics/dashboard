@@ -15,7 +15,6 @@ pub const ATTRIBUTE_NORMAL: MeshVertexAttribute =
 pub const ATTRIBUTE_TINT: MeshVertexAttribute =
     MeshVertexAttribute::new("Tint", 0x5d1c_0b1a_77e1, VertexFormat::Unorm8x4);
 
-/// Each kind of structure stands on both halves of the field.
 pub const STRUCTURES: usize = 10;
 const REST: usize = 12;
 const PLACES: usize = STRUCTURES + REST;
@@ -130,7 +129,6 @@ pub struct Piece {
     pub aabb: Aabb,
 }
 
-/// What stands in one place, in meters from the middle of the carpet.
 pub struct Part {
     pub solid: Option<Piece>,
     pub glass: Option<Piece>,

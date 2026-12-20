@@ -130,7 +130,6 @@ impl HeadsUp {
         }
     }
 
-    /// What nothing on the field should hide: the robot, and the path ahead of it.
     fn seen_points(&self, view: &CameraView) -> Vec<Vec3> {
         let Some(robot) = view.robot else {
             return Vec::new();

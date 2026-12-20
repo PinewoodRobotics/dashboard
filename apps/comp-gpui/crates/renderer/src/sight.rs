@@ -23,7 +23,6 @@ pub struct Obstacle {
 }
 
 impl Obstacle {
-    /// How much of it may show this close to the camera.
     fn clearance(&self, eye: Vec3) -> f32 {
         let distance = eye.distance(eye.clamp(self.low, self.high));
         ((distance - GONE_AT_M) / (WHOLE_AT_M - GONE_AT_M)).clamp(0.0, 1.0)
@@ -58,7 +57,6 @@ enum Blocking {
     Beyond,
 }
 
-/// How much of a structure is left to see.
 #[derive(Debug)]
 pub struct Presence {
     pub opacity: f32,
@@ -85,7 +83,6 @@ impl Default for Presence {
 
 pub struct Sight<'a> {
     pub eye: Vec3,
-    /// The middle of the robot.
     pub robot: Vec3,
     pub points: &'a [Vec3],
 }

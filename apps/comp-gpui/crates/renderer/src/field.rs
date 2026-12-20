@@ -29,11 +29,9 @@ const LOOK: Handle<Shader> = uuid_handle!("5f0f8f2b-6a0d-4b0e-a3a5-3d1f2c8b7e10"
 
 const FLOOR_M: f32 = 120.0;
 const ROBOT_SHADOW_M: f32 = 2.6;
-/// The base of the hub, seen from above.
 const FOOTPRINT_X_M: (f32, f32) = (3.05, 4.24);
 const FOOTPRINT_Z_M: f32 = 1.17;
 const FOOTPRINT_LIFT_M: f32 = 0.003;
-/// Out to the sides of the field.
 const HUB_MARGIN_M: f32 = 3.4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -221,7 +219,6 @@ fn contact_shadow() -> Image {
     image
 }
 
-/// One mesh in every way it can be drawn, of which only the ones in use are visible.
 struct Layers {
     passes: Vec<(Pass, Entity)>,
     shown: Vec<Pass>,
@@ -292,7 +289,6 @@ pub struct Field {
 }
 
 impl Field {
-    /// `robot` is the entity that its shadow moves with.
     pub fn new(robot: Entity, render_layers: &RenderLayers, world: &mut World) -> Self {
         let contact_shadow = world.resource_mut::<Assets<Image>>().add(contact_shadow());
         let mut field = Self {

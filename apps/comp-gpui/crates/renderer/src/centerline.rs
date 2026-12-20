@@ -8,7 +8,6 @@ const MAX_LENGTH_M: f64 = 100.0;
 const ROBOT_HALF_M: f64 = 0.44;
 /// How far the ribbon reaches in under the robot, whose bumper then covers the cut.
 const TUCK_M: f64 = 0.12;
-/// A robot farther than this from the path is not driving it.
 const ON_PATH_M: f64 = 0.5;
 /// Two paths at most this far apart are one path that was corrected.
 const SAME_PATH_M: f64 = 0.15;
@@ -35,15 +34,12 @@ impl Pose {
 pub struct Centerline {
     /// At least two.
     pub points: Vec<Point>,
-    /// Meters from the start to each point.
     pub along: Vec<f64>,
-    /// Unit vectors to the left of the driving direction.
     pub left: Vec<Point>,
     /// 1 / radius, positive where the path turns left.
     pub curvature: Vec<f64>,
 }
 
-/// How to get from a path to the one it replaced.
 pub struct Correction {
     /// Meters to the left of each point where the old path ran.
     pub left: Vec<f64>,
@@ -52,7 +48,6 @@ pub struct Correction {
 }
 
 impl Centerline {
-    /// `None` if the points do not make a line.
     pub fn new(points: &[[f32; 2]]) -> Option<Self> {
         let received = resample(points)?;
         let points = smooth(&received);
@@ -98,7 +93,6 @@ impl Centerline {
         [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
 
-    /// Where along the path the robot is when the path is new. It may be anywhere on it.
     pub fn find(&self, robot: Pose) -> f64 {
         self.nearest_ahead(0.0, robot, 0.01)
     }
@@ -131,7 +125,6 @@ impl Centerline {
         }
     }
 
-    /// Where along the path the ribbon comes out from under a robot that is `travelled` along it.
     pub fn leaves_robot_at(&self, travelled: f64, robot: Pose) -> f64 {
         let mut before = (travelled, robot.distance_to(self.at(travelled)));
         if before.1 > 0.0 {

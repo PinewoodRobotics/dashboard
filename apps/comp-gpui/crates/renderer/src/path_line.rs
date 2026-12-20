@@ -33,7 +33,6 @@ const FADE_SHARE: f64 = 0.35;
 /// Where a path starts away from the robot, because it is not driving it, that end fades as well.
 const LOOSE_FADE_M: f64 = 0.7;
 const LOOSE_AT_M: f64 = 0.3;
-/// A shorter rest of a path goes as a whole.
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
 /// A new path appears over the old one in this time, and then the old one goes as fast, so that
@@ -120,7 +119,6 @@ pub struct PathLine {
     current: usize,
     /// The newest path, until it is clear how to bring it in.
     arrived: Option<Centerline>,
-    /// The newest path is empty.
     cleared: bool,
 }
 
@@ -183,7 +181,6 @@ impl PathLine {
         None
     }
 
-    /// Points along the path that the driver should be able to see.
     pub fn sight_points(&self) -> Vec<Point> {
         self.ribbons[self.current].sight_points()
     }
@@ -203,7 +200,6 @@ struct Ribbon {
     start: Option<f64>,
     start_fade: f64,
     presence: f64,
-    /// Goes to 0 when hardly anything is left of the path.
     remaining: f64,
 }
 

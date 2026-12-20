@@ -125,7 +125,6 @@ impl RobotLooks {
         self.shown = None;
     }
 
-    /// `driving` goes from 0, the parked look, to 1.
     pub fn show(&mut self, driving: f32, is_red: Option<bool>, world: &mut World) {
         let steps = (driving * DRIVING_STEPS).round() as u32;
         if self.shown == Some((steps, is_red)) {
