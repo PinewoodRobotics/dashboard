@@ -1,5 +1,5 @@
 //! Owner of the app settings file and of the shared connection settings file
-//! (apps/comp-godot/services/settings_service.gd). Section writes are
+//! (apps/comp-godot/services/settings_service.gd). Edits are
 //! normalized, debounced by [`SAVE_DELAY_MS`] and atomic; connection writes go
 //! to the shared file at once. The caller drives time: `tick(now_ms)` writes a
 //! due save and polls the shared file for edits by the other apps.
@@ -9,27 +9,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::app::{
-    AppSettings, ControlsSettings, LayoutSettings, VisualSettings, WindowsSettings,
-};
+use super::app::{AppSettings, LayoutSettings};
 use super::connection::{
     ConnectionSettings, DEFAULT_RECONNECT_TIMEOUT_S, LEGACY_DEFAULT_RECONNECT_TIMEOUT_S,
 };
 use super::json::{parse, stringify, write_atomically};
 use super::shared_store::SharedSettingsStore;
+use super::worker::Edit;
 
 pub const SAVE_DELAY_MS: u64 = 250;
 pub const MIGRATION_CONNECT_TIMEOUT: &str = "connect_timeout_2s";
 pub const MIGRATION_LAYOUT_FILE: &str = "layout_json";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    Visual,
-    Layout,
-    Controls,
-    Windows,
-    Connection,
-}
 
 #[derive(Debug)]
 pub struct SettingsService {
@@ -127,38 +117,10 @@ impl SettingsService {
         migrated
     }
 
-    pub fn set_visual(&mut self, v: &VisualSettings, now_ms: u64) -> bool {
-        let v = v.normalized();
-        self.patch(now_ms, |d| replace(&mut d.visual, v))
-    }
-
-    pub fn set_layout(&mut self, v: &LayoutSettings, now_ms: u64) -> bool {
-        let v = v.normalized();
-        self.patch(now_ms, |d| replace(&mut d.layout, v))
-    }
-
-    pub fn set_controls(&mut self, v: &ControlsSettings, now_ms: u64) -> bool {
-        let v = v.normalized();
-        self.patch(now_ms, |d| replace(&mut d.controls, v))
-    }
-
-    pub fn set_windows(&mut self, v: &WindowsSettings, now_ms: u64) -> bool {
-        let v = v.normalized();
-        self.patch(now_ms, |d| replace(&mut d.windows, v))
-    }
-
-    pub fn reset(&mut self, section: Section, now_ms: u64) -> bool {
-        match section {
-            Section::Visual => self.set_visual(&VisualSettings::default(), now_ms),
-            Section::Layout => self.set_layout(&LayoutSettings::default(), now_ms),
-            Section::Controls => self.set_controls(&ControlsSettings::default(), now_ms),
-            Section::Windows => self.set_windows(&WindowsSettings::default(), now_ms),
-            Section::Connection => self.reset_connection().unwrap_or(false),
-        }
-    }
-
-    fn patch(&mut self, now_ms: u64, f: impl FnOnce(&mut AppSettings) -> bool) -> bool {
-        if !f(&mut self.data) {
+    pub fn edit(&mut self, edit: &Edit, now_ms: u64) -> bool {
+        let before = self.data.clone();
+        edit.apply(&mut self.data);
+        if self.data == before {
             return false;
         }
         if self.path.is_some() {
@@ -204,17 +166,10 @@ impl SettingsService {
     }
 }
 
-fn replace<T: PartialEq>(slot: &mut T, v: T) -> bool {
-    if *slot == v {
-        return false;
-    }
-    *slot = v;
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::WindowsSettings;
     use crate::settings::test_dir::TestDir;
     use serde_json::{Value, json};
 
@@ -229,10 +184,10 @@ mod tests {
     fn writes_are_debounced_and_persist_atomically() {
         let dir = TestDir::new("svc-debounce");
         let mut s = service(&dir, "settings.json");
-        let v = VisualSettings { render_scale: 0.5, ..VisualSettings::default() };
-        assert!(s.set_visual(&v, 1000));
+        let v = Edit::RenderScale(0.5);
+        assert!(s.edit(&v, 1000));
         assert_eq!(s.data.visual.render_scale, 0.5);
-        assert!(!s.set_visual(&v, 1001), "no change, no save");
+        assert!(!s.edit(&v, 1001), "no change, no save");
         assert!(!s.tick(1100) && !dir.path().join("settings.json").exists(), "debounced");
         s.tick(1250);
         assert!(!s.save_pending());
@@ -247,13 +202,11 @@ mod tests {
     fn writes_are_normalized() {
         let dir = TestDir::new("svc-normalize");
         let mut s = service(&dir, "settings.json");
-        assert!(s.set_visual(&VisualSettings { backdrop_blur: false, render_scale: 0.6 }, 0));
-        assert_eq!(s.data.visual.render_scale, 1.0, "not a listed scale");
-        assert!(s.set_windows(&WindowsSettings { hud_screen: 12, touch_screen: -4 }, 0));
+        assert!(!s.edit(&Edit::RenderScale(0.6), 0), "not a listed scale");
+        assert_eq!(s.data.visual.render_scale, 1.0);
+        assert!(s.edit(&Edit::HudScreen(12), 0));
+        assert!(!s.edit(&Edit::TouchScreen(-4), 0));
         assert_eq!(s.data.windows, WindowsSettings { hud_screen: 7, touch_screen: -1 });
-        assert!(s.reset(Section::Visual, 0));
-        assert_eq!(s.data.visual, VisualSettings::default());
-        assert!(!s.reset(Section::Visual, 0));
     }
 
     #[test]
@@ -267,8 +220,8 @@ mod tests {
             pinned: vec!["howard".into(), "robot3d".into()],
             tray: vec!["robot3d".into(), "visual".into()],
         };
-        s.set_layout(&layout, 0);
-        s.set_visual(&VisualSettings { backdrop_blur: true, render_scale: 0.25 }, 0);
+        s.edit(&Edit::Layout(layout), 0);
+        s.edit(&Edit::RenderScale(0.25), 0);
         assert!(s.save_now());
         let s2 = service(&dir, "settings.json");
         assert_eq!(s2.data.layout.pinned, ["howard"]);
@@ -280,7 +233,7 @@ mod tests {
     fn no_path_never_touches_disk() {
         let dir = TestDir::new("svc-memory");
         let mut s = SettingsService::open(None, SharedSettingsStore::new(dir.file(), true));
-        assert!(s.set_visual(&VisualSettings { render_scale: 0.5, ..VisualSettings::default() }, 0));
+        assert!(s.edit(&Edit::RenderScale(0.5), 0));
         s.tick(10_000);
         s.flush();
         assert!(!s.save_now());
@@ -304,7 +257,7 @@ mod tests {
         let mut s2 = service(&dir, "settings.json");
         assert_eq!(s2.data.layout, s.data.layout, "persisted");
         let moved = LayoutSettings { pinned: vec!["auto".into()], tray: s.data.layout.tray.clone() };
-        assert!(s2.set_layout(&moved, 0));
+        assert!(s2.edit(&Edit::Layout(moved), 0));
         assert!(s2.save_now());
         let mut s3 = service(&dir, "settings.json");
         assert!(!s3.migrate_layout_file(&legacy), "never imported twice");

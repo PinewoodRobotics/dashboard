@@ -8,14 +8,16 @@ mod json;
 pub mod placement;
 pub mod service;
 pub mod shared_store;
+pub mod worker;
 
 pub use app::{
     AppSettings, ControlsSettings, LayoutSettings, MAX_PINNED, RENDER_SCALES, VisualSettings,
     WindowsSettings, default_app_settings_path, legacy_layout_path,
 };
 pub use connection::{ConnectionSettings, NtSettings};
-pub use service::{Section, SettingsService};
+pub use service::SettingsService;
 pub use shared_store::SharedSettingsStore;
+pub use worker::{Edit, SettingsClient};
 
 #[cfg(test)]
 pub(crate) mod test_dir {

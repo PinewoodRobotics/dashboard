@@ -277,6 +277,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dash-core",
+ "futures",
  "gif 0.14.2",
  "gpui-kit",
  "image",

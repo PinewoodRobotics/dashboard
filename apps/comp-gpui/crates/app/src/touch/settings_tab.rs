@@ -18,7 +18,7 @@ const VALUE_LABEL: &str = "{v}s \u{2014} close stuck connections after this many
 const WRITE_FAILED: &str = "Could not write the settings file";
 
 /// The drafts and the saved settings they were loaded from: when the saved
-/// settings change (Save, Reset, an edit by another app) the drafts reload.
+/// settings change (an edit by another app), so do the drafts nobody edited.
 struct FormState {
     drafts: Drafts,
     base: ConnectionSettings,
@@ -178,25 +178,31 @@ pub fn header(title: &str, status: Option<(bool, SharedString)>, buttons: Vec<An
 
 /// Godot's _load_drafts after Save and Reset: the drafts show the saved
 /// settings even when the write changed nothing or failed.
-fn after_write(
+fn write(
+    next: &ConnectionSettings,
     state: &Entity<FormState>,
     data: &Entity<MockData>,
-    r: Result<(), String>,
     cx: &mut App,
 ) {
-    if let Err(e) = &r {
-        eprintln!("comp-gpui: settings: {e}");
-    }
-    let saved = data.read(cx).connection.clone();
-    state.update(cx, |s, cx| {
-        s.drafts = Drafts::from(&saved);
-        s.base = saved;
-        s.save_error = if r.is_ok() {
-            String::new()
-        } else {
-            WRITE_FAILED.into()
-        };
-        cx.notify();
+    let (state, data) = (state.clone(), data.clone());
+    let sent = state.read(cx).drafts.clone();
+    settings::save_connection(next, cx, move |r, cx| {
+        if let Err(e) = &r {
+            eprintln!("comp-gpui: settings: {e}");
+        }
+        let saved = data.read(cx).connection.clone();
+        state.update(cx, |s, cx| {
+            if s.drafts == sent {
+                s.drafts = Drafts::from(&saved);
+            }
+            s.base = saved;
+            s.save_error = if r.is_ok() {
+                String::new()
+            } else {
+                WRITE_FAILED.into()
+            };
+            cx.notify();
+        });
     });
 }
 
@@ -218,7 +224,7 @@ pub fn render(
     });
     state.update(cx, |s, _| {
         if s.base != saved {
-            s.drafts = Drafts::from(&saved);
+            s.drafts.follow(&s.base, &saved);
             s.base = saved.clone();
         }
     });
@@ -270,8 +276,7 @@ pub fn render(
         buttons.push(
             Button::new(("settings-reset", key), "Reset", ButtonStyle::Outline)
                 .on_tap(move |_, cx| {
-                    let r = settings::reset_connection(cx);
-                    after_write(&state, &data, r, cx);
+                    write(&ConnectionSettings::default(), &state, &data, cx);
                 })
                 .into_any_element(),
         );
@@ -286,8 +291,7 @@ pub fn render(
                 .disabled(!enabled)
                 .on_tap(move |_, cx| {
                     if enabled {
-                        let r = settings::save_connection(&next, cx);
-                        after_write(&state, &data, r, cx);
+                        write(&next, &state, &data, cx);
                     }
                 })
                 .into_any_element(),

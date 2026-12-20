@@ -238,6 +238,23 @@ impl Drafts {
             reconnect_timeout_s: c.reconnect_timeout_s as f32,
         }
     }
+
+    /// Takes over new saved settings, except where the form was edited.
+    pub fn follow(&mut self, old: &ConnectionSettings, new: &ConnectionSettings) {
+        let (old, new) = (Self::from(old), Self::from(new));
+        follow(&mut self.host, &old.host, &new.host);
+        follow(&mut self.port, &old.port, &new.port);
+        follow(&mut self.shared_table, &old.shared_table, &new.shared_table);
+        follow(&mut self.selected_path_topic, &old.selected_path_topic, &new.selected_path_topic);
+        follow(&mut self.reconnect_timeout_s, &old.reconnect_timeout_s, &new.reconnect_timeout_s);
+    }
+}
+
+/// Moves a draft along with the saved value it started from, unless it was edited.
+pub fn follow<T: Clone + PartialEq>(draft: &mut T, old: &T, new: &T) {
+    if draft == old {
+        *draft = new.clone();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +359,18 @@ mod tests {
 
     fn nt(v: Value) -> NtSettings {
         normalize_nt(Some(&v))
+    }
+
+    #[test]
+    fn drafts_follow_the_saved_settings_except_where_edited() {
+        let old = ConnectionSettings::default();
+        let mut drafts = Drafts::from(&old);
+        drafts.host = "10.0.0".into();
+        let mut new = old.clone();
+        new.nt.host = "127.0.0.1".into();
+        new.nt.port = 5811;
+        drafts.follow(&old, &new);
+        assert_eq!((drafts.host.as_str(), drafts.port.as_str()), ("10.0.0", "5811"));
     }
 
     #[test]

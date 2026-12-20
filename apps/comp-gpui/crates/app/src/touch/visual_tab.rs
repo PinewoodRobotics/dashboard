@@ -1,3 +1,4 @@
+use dash_core::settings::connection::follow;
 use dash_core::settings::{RENDER_SCALES, VisualSettings, WindowsSettings};
 use gpui_kit::*;
 
@@ -31,8 +32,8 @@ struct Draft {
     windows: WindowsSettings,
 }
 
-/// The draft and the saved settings it was loaded from: a section whose saved
-/// value changes (Save, Reset, another window) reloads that part of the draft.
+/// The draft and the saved settings it was loaded from: where the saved value
+/// changes (Save, settings read late), so does the draft, unless it was edited.
 struct DraftState {
     draft: Draft,
     base: Draft,
@@ -160,12 +161,12 @@ pub fn render(
         base: saved.clone(),
     });
     state.update(cx, |s, _| {
-        if s.base.visual != saved.visual {
-            s.draft.visual = saved.visual.clone();
-        }
-        if s.base.windows != saved.windows {
-            s.draft.windows = saved.windows;
-        }
+        let (d, b) = (&mut s.draft, &s.base);
+        let (v, w) = (&saved.visual, &saved.windows);
+        follow(&mut d.visual.backdrop_blur, &b.visual.backdrop_blur, &v.backdrop_blur);
+        follow(&mut d.visual.render_scale, &b.visual.render_scale, &v.render_scale);
+        follow(&mut d.windows.hud_screen, &b.windows.hud_screen, &w.hud_screen);
+        follow(&mut d.windows.touch_screen, &b.windows.touch_screen, &w.touch_screen);
         s.base = saved.clone();
     });
     let draft = state.read(cx).draft.clone();

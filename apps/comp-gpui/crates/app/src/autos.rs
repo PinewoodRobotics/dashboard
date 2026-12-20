@@ -349,6 +349,13 @@ pub fn init(data: Entity<MockData>, fixture: Option<Fixture>, cx: &mut App) {
     .detach();
 }
 
+/// Takes up the saved auto when the settings were read after the service started.
+pub fn settings_arrived(cx: &mut App) {
+    if let Some(svc) = try_service(cx) {
+        svc.update(cx, |s, cx| s.restore_saved(cx));
+    }
+}
+
 fn now_unix() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -484,6 +491,18 @@ impl AutoService {
                 self.data.update(cx, |d, _| d.auto_selection.stored = s);
             }
         }
+    }
+
+    /// Keeps a choice made in the meantime.
+    fn restore_saved(&mut self, cx: &mut Context<Self>) {
+        if self.data.read(cx).nt_link.is_none() || !self.sync.selected.is_empty() {
+            return;
+        }
+        let saved = crate::settings::selected_auto(cx);
+        self.sync.selected = saved.clone();
+        self.data.update(cx, |d, _| d.auto_selection.stored = saved);
+        self.tick(cx);
+        cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {

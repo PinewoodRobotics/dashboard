@@ -82,6 +82,10 @@ impl Dnd {
         }
     }
 
+    pub fn is_idle(&self) -> bool {
+        self.source.is_none() && self.ghost.is_none()
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.source.is_some() && self.gate.is_dragging()
     }
@@ -384,7 +388,7 @@ pub(super) fn app_icon(
         .top(u(hit.origin.y + shift.y))
         .w(u(hit.size.width))
         .h(u(hit.size.height))
-        .opacity(ts.dnd.opacity(key))
+        .opacity(ts.dnd.opacity(key) * ts.icons.value())
         .child(app_symbol(ts, tab, point(hit.size.width * 0.5, icon_y)))
         .when(zone == Zone::Tray, |d| d.child(chrome::tray_label(tab)))
         .on_mouse_down(MouseButton::Left, move |e, window, cx| {

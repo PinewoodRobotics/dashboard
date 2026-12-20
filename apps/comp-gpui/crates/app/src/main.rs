@@ -118,6 +118,10 @@ fn parse_args() -> anyhow::Result<Args> {
 fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     input::set_mouse_as_touch(args.mouse_as_touch);
+    let loading = settings::load(settings::Options::new(
+        args.settings.clone(),
+        args.scenario != Scenario::Demo,
+    ));
 
     gpui_kit::application()
         .with_assets(assets::Assets)
@@ -147,11 +151,7 @@ fn main() -> anyhow::Result<()> {
             }
 
             let data = cx.new(|_| MockData::new(args.scenario));
-            settings::install(
-                &data,
-                settings::Options::new(args.settings.clone(), args.scenario != Scenario::Demo),
-                cx,
-            );
+            settings::install(&data, loading, cx);
             if args.nt_host.is_some() || args.nt_port.is_some() {
                 let (host, port) = (args.nt_host.clone(), args.nt_port);
                 let mut source = data.update(cx, |d, _| nt_source::NtSource::start(d, host, port));

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use dash_core::settings::LayoutSettings;
 pub use howard_tab::asset as howard_asset;
 pub use state::{LayoutState, TabId};
 
@@ -25,6 +26,7 @@ use crate::theme::{self, BLACK, DOCK_TOP, MOTION_APP_S, MOTION_TRAY_S, TOUCH_DES
 
 const W: f32 = TOUCH_DESIGN.width;
 const H: f32 = TOUCH_DESIGN.height;
+const LAYOUT_FADE_S: f32 = 0.15;
 
 /// Auto Select says so itself when the robot is gone, and its list needs the
 /// room the pill would cover.
@@ -67,11 +69,17 @@ pub struct TouchScreen {
     dnd: dnd::Dnd,
     dock_full_notice: bool,
     notice_timer: Option<Task<()>>,
+    /// A layout read after the first frame: the icons fade out, change and
+    /// fade back in.
+    late_layout: Option<LayoutSettings>,
+    icons: Tween,
+    drawn: bool,
 }
 
 impl TouchScreen {
     pub fn new(data: Entity<MockData>, start: TouchStart, cx: &mut Context<Self>) -> Self {
         cx.observe(&data, |_, _, cx| cx.notify()).detach();
+        crate::settings::observe(cx, Self::follow_layout).detach();
         let mut this = Self {
             data,
             state: LayoutState::default(),
@@ -88,6 +96,9 @@ impl TouchScreen {
             dnd: dnd::Dnd::default(),
             dock_full_notice: false,
             notice_timer: None,
+            late_layout: None,
+            icons: Tween::new(1.0),
+            drawn: false,
         };
         this.state.set_layout(&crate::settings::layout(cx));
         if let Some(tab) = start.tab {
@@ -105,6 +116,34 @@ impl TouchScreen {
         f(&mut self.state);
         self.sync();
         cx.notify();
+    }
+
+    fn follow_layout(&mut self, cx: &mut Context<Self>) {
+        let saved = crate::settings::layout(cx);
+        if !self.drawn {
+            self.state.set_layout(&saved);
+            return;
+        }
+        self.late_layout = (saved != self.state.layout()).then_some(saved);
+        cx.notify();
+    }
+
+    /// Never changes the icons under a finger.
+    fn step_layout(&mut self) -> bool {
+        let change = self.late_layout.is_some() && self.dnd.is_idle();
+        let to = if change { 0.0 } else { 1.0 };
+        if self.icons.target() != to {
+            self.icons.retarget(to, LAYOUT_FADE_S);
+        }
+        if change
+            && !self.icons.running()
+            && let Some(layout) = self.late_layout.take()
+        {
+            self.dnd_cancel();
+            self.state.set_layout(&layout);
+            self.icons.play(0.0, 1.0, LAYOUT_FADE_S);
+        }
+        self.icons.running()
     }
 
     fn settle(&mut self) {
@@ -260,8 +299,10 @@ impl TouchScreen {
 impl Render for TouchScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::screen::fit(window, TOUCH_DESIGN);
+        self.drawn = true;
         let moving = self.step();
-        if self.dnd_step() || moving {
+        let dragging = self.dnd_step();
+        if self.step_layout() || dragging || moving {
             window.request_animation_frame();
         }
 
