@@ -3,6 +3,7 @@
 mod anim;
 mod assets;
 mod autos;
+mod cover_screen;
 mod debug_overlay;
 mod dev_script;
 mod edge_swipes;

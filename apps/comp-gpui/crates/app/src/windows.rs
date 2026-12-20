@@ -2,6 +2,7 @@ use dash_core::settings::WindowsSettings;
 use dash_core::settings::placement::{self, Plan, WindowKey};
 use gpui_kit::*;
 
+use crate::cover_screen::{self, Order};
 use crate::hud::HudScreen;
 use crate::mock::MockData;
 use crate::settings;
@@ -115,6 +116,9 @@ pub fn displays(cx: &App) -> Vec<DisplayInfo> {
         .collect()
 }
 
+/// Where this is false, the window stays hidden until `cover_screen` has placed it.
+const COVERS_NATIVELY: bool = !cfg!(target_os = "macos");
+
 pub fn options(
     kind: ScreenKind,
     placement: &Placement,
@@ -126,7 +130,12 @@ pub fn options(
         Placement::Fullscreen {
             display, bounds, ..
         } => WindowOptions {
-            window_bounds: Some(WindowBounds::Fullscreen(*bounds)),
+            window_bounds: Some(if COVERS_NATIVELY {
+                WindowBounds::Fullscreen(*bounds)
+            } else {
+                WindowBounds::Windowed(*bounds)
+            }),
+            show: COVERS_NATIVELY,
             titlebar: None,
             display_id: Some(*display),
             is_movable: false,
@@ -135,11 +144,7 @@ pub fn options(
             ..Default::default()
         },
         Placement::Windowed { .. } => {
-            let area = cx
-                .primary_display()
-                .map(|d| d.visible_bounds().map(f32::from))
-                .unwrap_or_else(|| Bounds::new(point(0., 0.), HUD_DESIGN));
-            let bounds = dev_bounds(area, kind, open).map(px);
+            let bounds = windowed_bounds(kind, open, cx);
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: (!borderless).then(|| TitlebarOptions {
@@ -151,6 +156,14 @@ pub fn options(
             }
         }
     }
+}
+
+fn windowed_bounds(kind: ScreenKind, open: &[ScreenKind], cx: &App) -> Bounds<Pixels> {
+    let area = cx
+        .primary_display()
+        .map(|d| d.visible_bounds().map(f32::from))
+        .unwrap_or_else(|| Bounds::new(point(0., 0.), HUD_DESIGN));
+    dev_bounds(area, kind, open).map(px)
 }
 
 const DEV_SCALE: f32 = 2.0 / 3.0;
@@ -203,6 +216,20 @@ fn prepare_window(kind: ScreenKind, design_px: bool, window: &mut Window) {
     }
 }
 
+fn cover_if_fullscreen<V: 'static>(
+    placement: &Placement,
+    view: &Entity<V>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Placement::Fullscreen { display, .. } = placement {
+        if !COVERS_NATIVELY {
+            cover_screen::cover(window, *display, Order::Focus, cx);
+        }
+        cover_screen::hold(view, *display, window, cx);
+    }
+}
+
 gpui_kit::actions!(comp, [Retile]);
 
 const RETIRE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
@@ -222,8 +249,8 @@ pub fn closing_for_retile(id: WindowId) -> bool {
 }
 
 /// The open windows and where they went, so Re-tile (the Visual tab,
-/// Ctrl/Cmd+Shift+F) can move them. GPUI cannot move a window to another
-/// display, so a window whose placement changed is replaced by a new one.
+/// Ctrl/Cmd+Shift+F) can put them back. GPUI cannot move a window to another
+/// display, so a window whose display changed is replaced by a new one.
 pub struct Tiler {
     data: Entity<MockData>,
     force_windowed: bool,
@@ -274,7 +301,55 @@ pub fn open_all(
         KeyBinding::new("cmd-shift-f", Retile, None),
         KeyBinding::new("ctrl-shift-f", Retile, None),
     ]);
+    cx.observe_displays(|_, cx| {
+        for (_, handle, placement) in &cx.global::<Tiler>().open {
+            if let Placement::Fullscreen { display, .. } = placement {
+                cover_screen::restore_soon(*handle, *display, cx);
+            }
+        }
+    })
+    .detach();
     opened
+}
+
+/// Puts a window back without replacing it, if it can.
+fn put_back(
+    kind: ScreenKind,
+    old: &Placement,
+    new: &Placement,
+    open: &[ScreenKind],
+    design_px: bool,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    match (old, new) {
+        (
+            Placement::Fullscreen { display: from, .. },
+            Placement::Fullscreen { display: to, .. },
+        ) if from == to => {
+            cover_screen::cover(window, *to, Order::Raise, cx);
+            true
+        }
+        (Placement::Windowed { .. }, Placement::Windowed { .. }) => {
+            let home = windowed_bounds(kind, open, cx);
+            let near = |a: Pixels, b: Pixels| (a - b).abs() < px(2.);
+            let (at, size) = (window.bounds().origin, window.viewport_size());
+            let in_place = !window.is_fullscreen()
+                && !cover_screen::is_minimized(window)
+                && (design_px
+                    || near(at.x, home.origin.x)
+                        && near(at.y, home.origin.y)
+                        && near(size.width, home.size.width)
+                        && near(size.height, home.size.height)
+                        && window.display(cx).map(|d| d.id())
+                            == cx.primary_display().map(|d| d.id()));
+            if in_place {
+                cover_screen::raise(window, cx);
+            }
+            in_place
+        }
+        _ => false,
+    }
 }
 
 impl Tiler {
@@ -299,18 +374,23 @@ impl Tiler {
         let design_px = self.design_px && matches!(placement, Placement::Windowed { .. });
         let options = options(kind, placement, open, design_px, cx);
         let data = self.data.clone();
+        let placement = placement.clone();
         let opened = match kind {
             ScreenKind::Hud => {
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     prepare_window(kind, design_px, window);
-                    cx.new(|cx| HudScreen::new(data, cx))
+                    let view = cx.new(|cx| HudScreen::new(data, cx));
+                    cover_if_fullscreen(&placement, &view, window, cx);
+                    view
                 })?
                 .0
             }
             ScreenKind::Touch => {
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     prepare_window(kind, design_px, window);
-                    cx.new(|cx| TouchScreen::new(data, touch, cx))
+                    let view = cx.new(|cx| TouchScreen::new(data, touch, cx));
+                    cover_if_fullscreen(&placement, &view, window, cx);
+                    view
                 })?
                 .0
             }
@@ -334,9 +414,10 @@ pub fn tiling_text(cx: &App) -> String {
     lines.join("\n")
 }
 
-/// Re-plans every open window and replaces the ones whose placement changed;
-/// a replaced touchscreen window starts at `touch`. Deferred, so the window
-/// whose button asked for it is not removed in the middle of its own event.
+/// Re-plans every open window, puts each back in its place, and replaces the
+/// ones that cannot be moved there; a replaced touchscreen window starts at
+/// `touch`. Deferred, so the window whose button asked for it is not removed
+/// in the middle of its own event.
 pub fn retile(touch: TouchStart, cx: &mut App) {
     cx.defer(move |cx| {
         if !cx.has_global::<Tiler>() {
@@ -356,8 +437,12 @@ pub fn retile(touch: TouchStart, cx: &mut App) {
                 .find(|(k, _)| *k == kind)
                 .map(|(_, p)| tiler.adjust(p.clone()))
                 .unwrap_or_else(|| old.clone());
-            if new == old {
-                open.push((kind, handle, old));
+            let design_px = tiler.design_px;
+            let done = handle.update(cx, |_, window, cx| {
+                put_back(kind, &old, &new, &kinds, design_px, window, cx)
+            });
+            if done.unwrap_or(false) {
+                open.push((kind, handle, new));
                 continue;
             }
             eprintln!("comp-gpui: re-tile {} {:?}", kind.title(), new);
