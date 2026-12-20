@@ -20,7 +20,7 @@ host [options]
   --heads-up            the field and robot scene at 1920x1080 device pixels, like the main
                         display (needs --renderer bevy)
   --demo-drive          feed the heads-up scene the simulated run of crates/drive-sim, looped
-  --fps N               robot view frame rate (default 120, or 60 with --heads-up)
+  --fps N               robot view frame rate (default 120)
   --minimap-fps N       HUD minimap view frame rate (default 30)
   --no-minimap          start with the minimap view inactive
   --second-window       also open a second window with its own orbit view
@@ -56,8 +56,7 @@ fn main() -> anyhow::Result<()> {
         robot_fps: arg_value(&args, "--fps")
             .map(|v| v.parse())
             .transpose()?
-            // The merged scene cannot hold 120, and rates between the two drop frames unevenly.
-            .unwrap_or(if layout == Layout::HeadsUp { 60 } else { 120 }),
+            .unwrap_or(120),
         minimap_fps: arg_value(&args, "--minimap-fps")
             .map(|v| v.parse())
             .transpose()?

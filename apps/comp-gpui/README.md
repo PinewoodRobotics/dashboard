@@ -159,6 +159,8 @@ average 6 to 13).
 | Bevy | robot @120 + minimap @30 | 110 / 77 | 2.0 | 2.3 | 6.7 | 10 | 29 | 108 |
 | Godot | robot @120 + minimap @30 | 54 / 53 | 0.7 | 18.1 | 17.8 | 46 | 73 | 54 |
 
+- Shown fps and frame age here predate a fix to the overlay. Above roughly 60 fps it read shown fps
+  too low and frame age far too low: it showed 4 to 15 ms where a trace of the heads-up view gave 46.
 - The minimap held 30 / 30 fps with both, at 46 to 48 ms frame age.
 - Bevy's GPU ms leaves out time spent queued behind its own previous frame. Godot's camera orbits
   during the scripted input and Bevy's does not, so the two draw different angles.
@@ -184,12 +186,20 @@ color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `Planne
 host sends with `Bridge3d::set_drive` and `set_planned_path`. Only `drive-sim` feeds them so far.
 Parts of the field near the camera, or between it and the robot, dissolve.
 
-M1 Pro, 120 Hz display, MSAA 2x, merged models, window in front, 2026-12-20:
+M1 Pro, 120 Hz display, MSAA 2x, merged models, window in front, 2026-12-20. Two 37 s runs each on a
+quiet machine, from a trace of every presented frame. GPU use comes from two further runs:
 
-| Setting | Produced / shown fps (median) | GPU ms | Frame age ms |
-|---|---|---|---|
-| `--fps 60` (default with `--heads-up`) | 60 / 60, dips to 42 | 12 | 45 |
-| `--fps 120` | 91 / 66, between 28 and 120 | 11 | 4 |
+| Setting | Shown fps (mean) | Slowest 0.5 s | Gap between shown frames, median / p95 | Robot pose to display | GPU ms | GPU use |
+|---|---|---|---|---|---|---|
+| `--fps 120` (default) | 97 to 101 | 76 | 8 / 17 ms | 58 ms | 10 | 98% |
+| `--fps 60` | 59 to 60 | 54 | 17 / 17 to 25 ms | 56 to 60 ms | 12 to 13 | 68 to 80% |
+
+- About 41 ms of the latency is macOS showing the window's drawable, the same at either rate.
+- At 60 the producer's clock is not tied to the display's, so some frames arrive right at a refresh
+  and are shown one refresh early or late, or replaced.
+- With a second renderer drawing the robot at 30 fps, `--fps 120` showed 91 fps, with the pose 66 ms
+  old. The other renderer kept its 30 fps, but its frames took 12.4 ms on the GPU instead of 7.4.
+  Use `--fps 60` where the GPU is needed elsewhere or the machine is on battery.
 
 The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, nearly the same at
 480x270. Other GPU work on the machine took the scene down to 10 to 30 fps.
