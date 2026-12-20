@@ -1,7 +1,7 @@
 diff --git a/gpui-pre-apple/Cargo.toml b/gpui-pre-apple/Cargo.toml
 --- a/gpui-pre-apple/Cargo.toml
 +++ b/gpui-pre-apple/Cargo.toml
-@@ -173,6 +173,7 @@ default-features = false
+@@ -173,6 +173,7 @@
  [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-core-video]
  version = "0.3.2"
  features = [
@@ -9,7 +9,7 @@ diff --git a/gpui-pre-apple/Cargo.toml b/gpui-pre-apple/Cargo.toml
      "CVBuffer",
      "CVImageBuffer",
      "CVPixelBuffer",
-@@ -239,6 +240,7 @@ features = [
+@@ -239,6 +240,7 @@
      "MTLResource",
      "MTLTexture",
      "MTLTypes",
@@ -20,7 +20,7 @@ diff --git a/gpui-pre-apple/Cargo.toml b/gpui-pre-apple/Cargo.toml
 diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_renderer.rs
 --- a/gpui-pre-apple/src/metal_renderer.rs
 +++ b/gpui-pre-apple/src/metal_renderer.rs
-@@ -8,12 +8,13 @@ use gpui::{
+@@ -8,12 +8,13 @@
  #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
  use image::RgbaImage;
  use objc2::{Message, rc::Retained, runtime::ProtocolObject};
@@ -38,7 +38,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
  };
  use objc2_foundation::{NSRange, NSString};
  #[cfg(target_os = "macos")]
-@@ -31,7 +32,52 @@ use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
+@@ -31,8 +32,53 @@
  use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
  use parking_lot::Mutex;
  
@@ -51,7 +51,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +    ptr, slice,
 +    sync::{Arc, OnceLock},
 +};
-+
+ 
 +/// Called as a frame that draws surfaces is submitted, with the addresses of those surfaces'
 +/// CVPixelBuffers. What it returns is called on a Metal thread when that frame reaches the
 +/// display, with the drawable's `presentedTime` (seconds on the CACurrentMediaTime clock).
@@ -89,41 +89,340 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +    // SAFETY: Metal copies the block and calls it once, when the drawable is presented or dropped.
 +    unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&block)) };
 +}
- 
++
  // Exported to metal
  pub(crate) type PointF = gpui::Point<f32>;
-@@ -143,6 +189,7 @@ pub struct MetalRenderer {
-     monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-     polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-+    rgba_surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+ 
+@@ -135,14 +181,7 @@
+     /// For headless rendering, tracks whether output should be opaque
+     opaque: bool,
+     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+-    paths_rasterization_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    path_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+-    surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    pipelines: Pipelines,
      unit_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
      instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
      sprite_atlas: Arc<MetalAtlas>,
-@@ -393,6 +440,14 @@ impl MetalRenderer {
-             "surface_fragment",
-             MTLPixelFormat::BGRA8Unorm,
-         )?;
+@@ -156,6 +195,158 @@
+     headless_render_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+ }
+ 
++/// What every renderer shares: the device and the pipelines compiled for it.
++#[derive(Clone)]
++struct GpuSetup {
++    device: Retained<ProtocolObject<dyn MTLDevice>>,
++    pipelines: Pipelines,
++}
++
++#[derive(Clone)]
++struct Pipelines {
++    paths_rasterization_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    path_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    rgba_surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++}
++
++/// Compiling the shaders takes about 200 ms when macOS has not cached them, so it
++/// happens once per process, and [`prewarm`] starts it before the first window needs it.
++fn gpu_setup() -> Result<GpuSetup> {
++    static SETUP: Mutex<Option<GpuSetup>> = Mutex::new(None);
++    let mut setup = SETUP.lock();
++    if setup.is_none() {
++        let device = MetalRenderer::create_device()?;
++        let pipelines = Pipelines::new(&device)?;
++        *setup = Some(GpuSetup { device, pipelines });
++    }
++    setup.clone().context("setting up the GPU")
++}
++
++/// Sets up the GPU on a background thread. A renderer created meanwhile waits for it,
++/// and tries again itself if it failed.
++pub fn prewarm() {
++    let spawned = std::thread::Builder::new()
++        .name("gpu-setup".into())
++        .spawn(|| {
++            if let Err(error) = gpu_setup() {
++                log::error!("GPU setup failed: {error:#}");
++            }
++        });
++    if let Err(error) = spawned {
++        log::error!("cannot start the GPU setup thread: {error}");
++    }
++}
++
++impl Pipelines {
++    fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self> {
++        #[cfg(feature = "runtime_shaders")]
++        let library = device
++            .newLibraryWithSource_options_error(
++                &NSString::from_str(SHADERS_SOURCE_FILE),
++                Some(&objc2_metal::MTLCompileOptions::new()),
++            )
++            .context("building Metal library")?;
++        #[cfg(not(feature = "runtime_shaders"))]
++        let library = device
++            .newLibraryWithData_error(&dispatch2::DispatchData::from_static_bytes(
++                SHADERS_METALLIB,
++            ))
++            .context("loading Metal library")?;
++
++        let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
++            device,
++            &library,
++            "paths_rasterization",
++            "path_rasterization_vertex",
++            "path_rasterization_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++            PATH_SAMPLE_COUNT,
++        )?;
++        let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
++            device,
++            &library,
++            "path_sprites",
++            "path_sprite_vertex",
++            "path_sprite_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
++        let shadows_pipeline_state = build_pipeline_state(
++            device,
++            &library,
++            "shadows",
++            "shadow_vertex",
++            "shadow_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
++        let quads_pipeline_state = build_pipeline_state(
++            device,
++            &library,
++            "quads",
++            "quad_vertex",
++            "quad_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
++        let underlines_pipeline_state = build_pipeline_state(
++            device,
++            &library,
++            "underlines",
++            "underline_vertex",
++            "underline_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
++        let monochrome_sprites_pipeline_state = build_pipeline_state(
++            device,
++            &library,
++            "monochrome_sprites",
++            "monochrome_sprite_vertex",
++            "monochrome_sprite_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
++        let polychrome_sprites_pipeline_state = build_pipeline_state(
++            device,
++            &library,
++            "polychrome_sprites",
++            "polychrome_sprite_vertex",
++            "polychrome_sprite_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
++        let surfaces_pipeline_state = build_pipeline_state(
++            device,
++            &library,
++            "surfaces",
++            "surface_vertex",
++            "surface_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        )?;
 +        let rgba_surfaces_pipeline_state = build_pipeline_state(
-+            &device,
++            device,
 +            &library,
 +            "rgba_surfaces",
 +            "surface_vertex",
 +            "rgba_surface_fragment",
 +            MTLPixelFormat::BGRA8Unorm,
 +        )?;
++
++        Ok(Self {
++            paths_rasterization_pipeline_state,
++            path_sprites_pipeline_state,
++            shadows_pipeline_state,
++            quads_pipeline_state,
++            underlines_pipeline_state,
++            monochrome_sprites_pipeline_state,
++            polychrome_sprites_pipeline_state,
++            surfaces_pipeline_state,
++            rgba_surfaces_pipeline_state,
++        })
++    }
++}
++
+ #[repr(C)]
+ pub struct PathRasterizationVertex {
+     pub xy_position: Point<ScaledPixels>,
+@@ -171,10 +362,10 @@
+         transparent: bool,
+         use_display_p3: bool,
+     ) -> Result<Self> {
+-        let device = Self::create_device()?;
++        let gpu = gpu_setup()?;
+         let layer = CAMetalLayer::new();
+-        Self::configure_layer(&layer, &device, transparent, use_display_p3);
+-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
++        Self::configure_layer(&layer, &gpu.device, transparent, use_display_p3);
++        Self::new_internal(gpu, Some(layer), !transparent, instance_buffer_pool)
+     }
  
+     /// Creates a renderer for a CAMetalLayer owned by a platform view, such as
+@@ -185,10 +376,10 @@
+         layer: &CAMetalLayer,
+         transparent: bool,
+     ) -> Result<Self> {
+-        let device = Self::create_device()?;
++        let gpu = gpu_setup()?;
+         let layer = layer.retain();
+-        Self::configure_layer(&layer, &device, transparent, false);
+-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
++        Self::configure_layer(&layer, &gpu.device, transparent, false);
++        Self::new_internal(gpu, Some(layer), !transparent, instance_buffer_pool)
+     }
+ 
+     fn configure_layer(
+@@ -234,8 +425,7 @@
+     /// window, or AppKit. Use `render_scene_to_image()` to render scenes.
+     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Result<Self> {
+-        let device = Self::create_device()?;
+-        Self::new_internal(device, None, true, instance_buffer_pool)
++        Self::new_internal(gpu_setup()?, None, true, instance_buffer_pool)
+     }
+ 
+     #[cfg(target_os = "macos")]
+@@ -268,24 +458,12 @@
+     }
+ 
+     fn new_internal(
+-        device: Retained<ProtocolObject<dyn MTLDevice>>,
++        gpu: GpuSetup,
+         layer: Option<Retained<CAMetalLayer>>,
+         opaque: bool,
+         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+     ) -> Result<Self> {
+-        #[cfg(feature = "runtime_shaders")]
+-        let library = device
+-            .newLibraryWithSource_options_error(
+-                &NSString::from_str(SHADERS_SOURCE_FILE),
+-                Some(&objc2_metal::MTLCompileOptions::new()),
+-            )
+-            .context("building Metal library")?;
+-        #[cfg(not(feature = "runtime_shaders"))]
+-        let library = device
+-            .newLibraryWithData_error(&dispatch2::DispatchData::from_static_bytes(
+-                SHADERS_METALLIB,
+-            ))
+-            .context("loading Metal library")?;
++        let GpuSetup { device, pipelines } = gpu;
+ 
+         fn to_float2_bits(point: PointF) -> u64 {
+             let mut output = point.y.to_bits() as u64;
+@@ -328,72 +506,6 @@
+         }
+         .context("allocating unit vertex buffer")?;
+ 
+-        let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
+-            &device,
+-            &library,
+-            "paths_rasterization",
+-            "path_rasterization_vertex",
+-            "path_rasterization_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-            PATH_SAMPLE_COUNT,
+-        )?;
+-        let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
+-            &device,
+-            &library,
+-            "path_sprites",
+-            "path_sprite_vertex",
+-            "path_sprite_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let shadows_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "shadows",
+-            "shadow_vertex",
+-            "shadow_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let quads_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "quads",
+-            "quad_vertex",
+-            "quad_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let underlines_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "underlines",
+-            "underline_vertex",
+-            "underline_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let monochrome_sprites_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "monochrome_sprites",
+-            "monochrome_sprite_vertex",
+-            "monochrome_sprite_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let polychrome_sprites_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "polychrome_sprites",
+-            "polychrome_sprite_vertex",
+-            "polychrome_sprite_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let surfaces_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "surfaces",
+-            "surface_vertex",
+-            "surface_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-
          let command_queue = device.newCommandQueue().context("creating command queue")?;
          let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
-@@ -431,6 +486,7 @@ impl MetalRenderer {
-             monochrome_sprites_pipeline_state,
-             polychrome_sprites_pipeline_state,
-             surfaces_pipeline_state,
-+            rgba_surfaces_pipeline_state,
+         #[expect(
+@@ -423,14 +535,7 @@
+             is_unified_memory,
+             opaque,
+             command_queue,
+-            paths_rasterization_pipeline_state,
+-            path_sprites_pipeline_state,
+-            shadows_pipeline_state,
+-            quads_pipeline_state,
+-            underlines_pipeline_state,
+-            monochrome_sprites_pipeline_state,
+-            polychrome_sprites_pipeline_state,
+-            surfaces_pipeline_state,
++            pipelines,
              unit_vertices,
              instance_buffer_pool,
              sprite_atlas,
-@@ -636,6 +692,7 @@ impl MetalRenderer {
+@@ -636,6 +741,7 @@
              }
          };
  
@@ -131,10 +430,75 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          if self.presents_with_transaction {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
-@@ -1367,6 +1424,47 @@ impl MetalRenderer {
+@@ -1000,7 +1106,7 @@
+         let command_encoder = command_buffer
+             .renderCommandEncoderWithDescriptor(&render_pass_descriptor)
+             .context("creating path render command encoder")?;
+-        command_encoder.setRenderPipelineState(&self.paths_rasterization_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.paths_rasterization_pipeline_state);
+         // SAFETY: The binding contains vertices.len() shader-compatible vertices at an aligned offset.
+         // Metal retains the buffer, and writer.finish publishes CPU writes before submission.
+         // The viewport bytes are copied from a live value into the matching shader slot.
+@@ -1042,7 +1148,7 @@
+             return;
          }
-     }
  
+-        command_encoder.setRenderPipelineState(&self.shadows_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.shadows_pipeline_state);
+         // SAFETY: Six unit vertices and the scene's shadow range match the uploaded shader layouts and slots.
+         // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
+         unsafe {
+@@ -1087,7 +1193,7 @@
+             return;
+         }
+ 
+-        command_encoder.setRenderPipelineState(&self.quads_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.quads_pipeline_state);
+         // SAFETY: Six unit vertices and the scene's quad range match the uploaded shader layouts and slots.
+         // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
+         unsafe {
+@@ -1136,7 +1242,7 @@
+             .as_ref()
+             .context("missing path intermediate texture")?;
+ 
+-        command_encoder.setRenderPipelineState(&self.path_sprites_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.path_sprites_pipeline_state);
+         // SAFETY: The shader slots match the unit vertices, copied viewport, and retained path texture.
+         // The preceding render pass writes this tracked texture before it is sampled.
+         unsafe {
+@@ -1209,7 +1315,7 @@
+             return;
+         }
+ 
+-        command_encoder.setRenderPipelineState(&self.underlines_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.underlines_pipeline_state);
+         // SAFETY: Six unit vertices and the scene's underline range match the uploaded shader layouts and slots.
+         // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
+         unsafe {
+@@ -1262,7 +1368,7 @@
+             DevicePixels(texture.width() as i32),
+             DevicePixels(texture.height() as i32),
+         );
+-        command_encoder.setRenderPipelineState(&self.monochrome_sprites_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.monochrome_sprites_pipeline_state);
+         // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
+         // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
+         unsafe {
+@@ -1324,7 +1430,7 @@
+             DevicePixels(texture.width() as i32),
+             DevicePixels(texture.height() as i32),
+         );
+-        command_encoder.setRenderPipelineState(&self.polychrome_sprites_pipeline_state);
++        command_encoder.setRenderPipelineState(&self.pipelines.polychrome_sprites_pipeline_state);
+         // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
+         // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
+         unsafe {
+@@ -1365,6 +1471,47 @@
+                 sprites.start,
+             );
+         }
++    }
++
 +    fn core_video_plane_texture(
 +        &self,
 +        image_buffer: &CVPixelBuffer,
@@ -174,12 +538,10 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +        let texture = ptr::NonNull::new(texture).context("retrieving CoreVideo Metal texture")?;
 +        // SAFETY: The successful create call transfers ownership of this non-null texture.
 +        Ok(unsafe { CFRetained::from_raw(texture) })
-+    }
-+
+     }
+ 
      fn draw_surfaces(
-         &mut self,
-         surfaces: &[PaintSurface],
-@@ -1380,7 +1478,6 @@ impl MetalRenderer {
+@@ -1380,7 +1527,6 @@
              return Ok(());
          }
  
@@ -187,7 +549,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The unit vertices, SurfaceBounds instances, and copied viewport match the shader layouts and slots.
          // Metal retains the buffers, and writer.finish publishes CPU writes before submission.
          unsafe {
-@@ -1409,40 +1506,53 @@ impl MetalRenderer {
+@@ -1409,40 +1555,53 @@
              );
  
              let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
@@ -200,7 +562,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +                let texture = self.core_video_plane_texture(image_buffer, 0, metal_format)?;
 +                let metal_texture =
 +                    CVMetalTextureGetTexture(&texture).context("retrieving RGBA Metal texture")?;
-+                command_encoder.setRenderPipelineState(&self.rgba_surfaces_pipeline_state);
++                command_encoder.setRenderPipelineState(&self.pipelines.rgba_surfaces_pipeline_state);
 +                // SAFETY: The size is copied from a live value and the texture matches its shader slot.
 +                // The frame completion handler retains the CoreVideo wrapper until GPU reads finish.
 +                unsafe {
@@ -232,7 +594,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
                  pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
                  "unsupported surface pixel format: {pixel_format:#x}"
              );
-+            command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
++            command_encoder.setRenderPipelineState(&self.pipelines.surfaces_pipeline_state);
  
 -            let plane_texture = |plane, format| -> Result<CFRetained<CVMetalTexture>> {
 -                let width = CVPixelBufferGetWidthOfPlane(image_buffer, plane);
@@ -270,10 +632,12 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
              let y_metal_texture =
                  CVMetalTextureGetTexture(&y_texture).context("retrieving luma Metal texture")?;
              let cb_cr_metal_texture = CVMetalTextureGetTexture(&cb_cr_texture)
-@@ -1482,6 +1592,20 @@ impl MetalRenderer {
+@@ -1480,6 +1639,20 @@
+         }
+         Ok(())
      }
- }
- 
++}
++
 +/// CVBuffer attachment key marking a `kCVPixelFormatType_32BGRA` buffer whose bytes are actually
 +/// in R, G, B, A order. CoreVideo refuses IOSurfaces tagged `'RGBA'`, so producers that can only
 +/// write RGBA8 (Godot's viewport textures) tag the surface `'BGRA'` and set this attachment.
@@ -286,12 +650,10 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +    value
 +        .and_then(|value| value.downcast::<CFBoolean>().ok())
 +        .is_some_and(|value| value.as_bool())
-+}
-+
+ }
+ 
  fn new_command_encoder_for_texture(
-     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
-     texture: &ProtocolObject<dyn MTLTexture>,
-@@ -1923,9 +2047,10 @@ mod tests {
+@@ -1923,9 +2096,10 @@
      use super::*;
      use objc2_core_foundation::{CFDictionary, CFType};
      use objc2_core_video::{
@@ -305,10 +667,12 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
      };
      use objc2_metal::MTLCommandBufferStatus;
  
-@@ -2038,6 +2163,97 @@ mod tests {
+@@ -2036,9 +2210,100 @@
+             DisplayLinkMode::Detached
+         ));
          Ok(())
-     }
- 
++    }
++
 +    fn bgra_surface_buffer(bytes: [u8; 4], bytes_are_rgba: bool) -> CFRetained<CVPixelBuffer> {
 +        let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
 +        let attributes = CFDictionary::from_slices(
@@ -353,8 +717,8 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +            }
 +        }
 +        image_buffer
-+    }
-+
+     }
+ 
 +    fn render_single_surface(image_buffer: CFRetained<CVPixelBuffer>) -> image::RgbaImage {
 +        let bounds = Bounds {
 +            origin: Point::default(),
@@ -376,7 +740,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +            .unwrap()
 +    }
 +
-+    #[test]
+     #[test]
 +    fn render_bgra_surface() {
 +        let image = render_single_surface(bgra_surface_buffer([10, 20, 200, 255], false));
 +        for pixel in image.pixels() {
@@ -400,13 +764,14 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +        }
 +    }
 +
-     #[test]
++    #[test]
      fn render_core_video_surface() {
          let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
+         let attributes = CFDictionary::from_slices(
 diff --git a/gpui-pre-apple/src/shaders.metal b/gpui-pre-apple/src/shaders.metal
 --- a/gpui-pre-apple/src/shaders.metal
 +++ b/gpui-pre-apple/src/shaders.metal
-@@ -899,6 +899,15 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
+@@ -899,6 +899,15 @@
    return ycbcrToRGBTransform * ycbcr;
  }
  
@@ -425,7 +790,7 @@ diff --git a/gpui-pre-apple/src/shaders.metal b/gpui-pre-apple/src/shaders.metal
 diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.rs
 --- a/gpui-pre-apple/src/text_system.rs
 +++ b/gpui-pre-apple/src/text_system.rs
-@@ -47,13 +47,6 @@ use pathfinder_geometry::{
+@@ -47,13 +47,6 @@
  use smallvec::SmallVec;
  use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
  
@@ -439,7 +804,7 @@ diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.
  use crate::open_type::apply_features_and_fallbacks;
  
  #[allow(non_upper_case_globals)]
-@@ -220,44 +213,6 @@ impl PlatformTextSystem for AppleTextSystem {
+@@ -220,46 +213,8 @@
      ) -> TextRenderingMode {
          TextRenderingMode::Grayscale
      }
@@ -457,8 +822,8 @@ diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.
 -        let level = ((4.0 * luminance) + 0.5).floor() as i32;
 -        level.clamp(0, 4) as u8
 -    }
--}
--
+ }
+ 
 -#[cfg(target_os = "macos")]
 -fn font_smoothing_allowed_by_user() -> bool {
 -    static ALLOWED: OnceLock<bool> = OnceLock::new();
@@ -481,6 +846,8 @@ diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.
 -        // Only an explicit value of `0` means that font smoothing is disabled.
 -        number.to_i64() != Some(0)
 -    })
- }
- 
+-}
+-
  impl AppleTextSystemState {
+     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+         let fonts = fonts

@@ -417,6 +417,19 @@ diff --git a/gpui-pre-macos/src/gpui_macos.rs b/gpui-pre-macos/src/gpui_macos.rs
      pub use gpui_apple::metal_renderer::MetalHeadlessRenderer;
  }
  
+diff --git a/gpui-pre-macos/src/platform.rs b/gpui-pre-macos/src/platform.rs
+--- a/gpui-pre-macos/src/platform.rs
++++ b/gpui-pre-macos/src/platform.rs
+@@ -215,6 +215,9 @@
+ impl MacPlatform {
+     pub fn new(headless: bool) -> Self {
+         let marker = main_thread_marker().expect("Mac platform not created on main thread");
++        if !headless {
++            renderer::prewarm();
++        }
+         let dispatcher = Arc::new(AppleDispatcher::new());
+ 
+         #[cfg(feature = "font-kit")]
 diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
 --- a/gpui-pre-macos/src/window.rs
 +++ b/gpui-pre-macos/src/window.rs
@@ -447,10 +460,13 @@ diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
  static mut WINDOW_STATE_ARCHIVER_DELEGATE_CLASS: *const AnyClass = ptr::null();
  static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
  
-@@ -283,6 +286,32 @@
-             );
-             decl.register()
-         };
+@@ -280,7 +283,33 @@
+             decl.add_method(
+                 sel!(updateLayer),
+                 blurred_view_update_layer as extern "C" fn(_, Sel),
++            );
++            decl.register()
++        };
 +        DIRECT_TOUCH_RECOGNIZER_CLASS = {
 +            let mut decl =
 +                ClassBuilder::new(c"GPUIDirectTouchRecognizer", class!(NSGestureRecognizer))
@@ -466,7 +482,7 @@ diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
 +            decl.add_method(
 +                sel!(touchesEndedWithEvent:),
 +                direct_touches_ended as extern "C" fn(_, Sel, *mut AnyObject),
-+            );
+             );
 +            decl.add_method(
 +                sel!(touchesCancelledWithEvent:),
 +                direct_touches_cancelled as extern "C" fn(_, Sel, *mut AnyObject),
@@ -475,11 +491,9 @@ diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
 +                sel!(reset),
 +                direct_touch_recognizer_reset as extern "C" fn(_, Sel),
 +            );
-+            decl.register()
-+        };
+             decl.register()
+         };
          WINDOW_STATE_ARCHIVER_DELEGATE_CLASS = {
-             let mut decl =
-                 ClassBuilder::new(c"GPUIWindowStateArchiverDelegate", class!(NSObject)).unwrap();
 @@ -684,6 +713,7 @@
      keystroke_for_do_command: Option<Keystroke>,
      do_command_handled: Option<bool>,
@@ -516,10 +530,13 @@ diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
      fn render_to_image(&self, scene: &gpui::Scene) -> Result<RgbaImage> {
          let mut this = self.0.lock();
          this.renderer.render_to_image(scene)
-@@ -2514,6 +2549,156 @@
-     }
- }
- 
+@@ -2511,6 +2546,156 @@
+         let rc2 = rc1.clone();
+         mem::forget(rc1);
+         rc2
++    }
++}
++
 +/// While a finger is down the touch stream carries the interaction: pointer
 +/// events AppKit still synthesizes from it (clicks, cursor moves, scroll-wheel
 +/// pans, Sidecar's pinch-to-magnify) would act on the same press twice.
@@ -667,12 +684,9 @@ diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
 +        drop(lock);
 +        callback(PlatformInput::Touch(event));
 +        window_state.lock().event_callback = Some(callback);
-+    }
-+}
-+
- unsafe fn drop_window_state(object: &AnyObject) {
-     unsafe {
-         let raw = *object
+     }
+ }
+ 
 @@ -2855,6 +3040,9 @@
      let mut lock = window_state.as_ref().lock();
      let window_height = lock.content_size().height;
