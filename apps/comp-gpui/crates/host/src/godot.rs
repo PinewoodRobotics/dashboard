@@ -23,9 +23,32 @@ const BRIDGE_LIB: &str = "godot_bridge.dll";
 const LAUNCH_HOOK_LIB: Option<&str> = Some("libgodot_launch_hook.dylib");
 #[cfg(not(target_os = "macos"))]
 const LAUNCH_HOOK_LIB: Option<&str> = None;
+#[cfg(not(windows))]
+const BEVY_BIN: &str = "comp-renderer";
+#[cfg(windows)]
+const BEVY_BIN: &str = "comp-renderer.exe";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The child process that renders the views. Both speak the same protocol.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Renderer {
+    Godot,
+    /// `crates/renderer`, built next to the host.
+    Bevy,
+}
+
+impl Renderer {
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "godot" => Ok(Self::Godot),
+            "bevy" => Ok(Self::Bevy),
+            other => bail!("unknown renderer {other}; use godot or bevy"),
+        }
+    }
+}
+
 pub struct GodotConfig {
+    pub renderer: Renderer,
     pub binary: PathBuf,
     pub project: PathBuf,
     /// Where the bridge and launch hook dylibs were built: the host's own target profile dir.
@@ -46,6 +69,7 @@ impl GodotConfig {
             std::env::var_os(key).map(PathBuf::from).unwrap_or(fallback)
         };
         Self {
+            renderer: Renderer::Godot,
             binary: env_path("GODOT_BIN", PathBuf::from(DEFAULT_GODOT_BIN)),
             project: app.join("godot"),
             lib_dir,
@@ -58,6 +82,40 @@ impl GodotConfig {
                 .map(|args| args.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default(),
         }
+    }
+
+    fn command(&self, port: u16) -> Command {
+        let mut command = match self.renderer {
+            Renderer::Godot => self.godot_command(),
+            Renderer::Bevy => Command::new(self.lib_dir.join(BEVY_BIN)),
+        };
+        command
+            .args(["--port", &port.to_string()])
+            .arg("--robot")
+            .arg(&self.robot_glb)
+            .arg("--field")
+            .arg(&self.field_glb)
+            .args(&self.extra_args);
+        command
+    }
+
+    fn godot_command(&self) -> Command {
+        let mut command = Command::new(&self.binary);
+        command
+            .args(
+                std::env::var("GODOT_ARGS")
+                    .unwrap_or_default()
+                    .split_whitespace(),
+            )
+            .arg("--path")
+            .arg(&self.project)
+            .arg("--");
+        if let Some(hook) = LAUNCH_HOOK_LIB.map(|name| self.project.join("bin").join(name))
+            && hook.exists()
+        {
+            command.env("DYLD_INSERT_LIBRARIES", hook);
+        }
+        command
     }
 }
 
@@ -101,7 +159,9 @@ pub struct GodotSupervisor {
 
 impl GodotSupervisor {
     pub fn start(config: GodotConfig) -> Result<(Self, async_channel::Receiver<GodotEvent>)> {
-        prepare_project(&config)?;
+        if config.renderer == Renderer::Godot {
+            prepare_project(&config)?;
+        }
         let (tx, rx) = async_channel::unbounded();
         let supervisor = Self {
             link: ProducerLink::default(),
@@ -178,30 +238,10 @@ fn run_once(
 ) -> Result<(u32, String)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let mut command = Command::new(&config.binary);
-    command
-        .args(
-            std::env::var("GODOT_ARGS")
-                .unwrap_or_default()
-                .split_whitespace(),
-        )
-        .arg("--path")
-        .arg(&config.project)
-        .arg("--")
-        .args(["--port", &port.to_string()])
-        .arg("--robot")
-        .arg(&config.robot_glb)
-        .arg("--field")
-        .arg(&config.field_glb)
-        .args(&config.extra_args);
-    if let Some(hook) = LAUNCH_HOOK_LIB.map(|name| config.project.join("bin").join(name))
-        && hook.exists()
-    {
-        command.env("DYLD_INSERT_LIBRARIES", hook);
-    }
+    let mut command = config.command(port);
     let child = command
         .spawn()
-        .with_context(|| format!("spawning {}", config.binary.display()))?;
+        .with_context(|| format!("spawning {}", command.get_program().display()))?;
     let pid = child.id();
     *child_slot.lock().unwrap() = Some(child);
     if shutdown.load(Ordering::SeqCst) {

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use host::bridge3d::Bridge3d;
-use host::godot::GodotConfig;
+use host::godot::{GodotConfig, Renderer};
 use host::test_pattern::TestPattern;
 
 use crate::shell::{DRAWER_WIDTH, KIOSK_VIEW_PX, Layout, ShellOptions, open_shell_window};
@@ -14,6 +14,7 @@ gpui_kit::actions!(host, [Quit]);
 
 const USAGE: &str = "\
 host [options]
+  --renderer NAME       godot (default) or bevy, which runs comp-renderer from the host's folder
   --test-pattern        show a host-written shared texture instead of Godot
   --kiosk               robot view full-bleed at 1920x515 device pixels, like the touchscreen
   --fps N               robot view frame rate (default 120)
@@ -69,6 +70,9 @@ fn main() -> anyhow::Result<()> {
     let demo_touch = flag("--demo-touch");
     let demo_resize = flag("--demo-resize");
     let mut config = GodotConfig::from_env();
+    if let Some(name) = arg_value(&args, "--renderer") {
+        config.renderer = Renderer::parse(&name)?;
+    }
     if flag("--no-idle-return") {
         config.extra_args.push("--no-idle-return".into());
     }
