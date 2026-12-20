@@ -81,8 +81,11 @@ impl Producer {
                 self.handle(event)?;
             }
             let event = match self.next_wake() {
-                Wake::Now if self.tick()? => continue,
-                Wake::Now | Wake::OnEvent => self.events.recv().ok(),
+                Wake::Now => {
+                    self.tick()?;
+                    continue;
+                }
+                Wake::OnEvent => self.events.recv().ok(),
                 Wake::At(when) => {
                     match self
                         .events
@@ -220,7 +223,7 @@ impl Producer {
         }
     }
 
-    fn tick(&mut self) -> Result<bool> {
+    fn tick(&mut self) -> Result<()> {
         let now = Instant::now();
         let robot = RobotPose::demo((now - self.started).as_secs_f64());
         let world = self.app.world_mut();
@@ -230,9 +233,6 @@ impl Producer {
             {
                 drawing.push(view);
             }
-        }
-        if drawing.is_empty() {
-            return Ok(false);
         }
         self.stages.place_robot(robot, world);
         let heads_up = drawing
@@ -264,7 +264,7 @@ impl Producer {
             }
         }
         if drawn.is_empty() {
-            return Ok(true);
+            return Ok(());
         }
         let encoded_us = drawn.iter().map(|frame: &Pending| frame.encoded_us).min();
         let encoded_us = encoded_us.unwrap_or(0);
@@ -302,7 +302,7 @@ impl Producer {
             }
             let _ = sender.send(Event::Drawn);
         })?;
-        Ok(true)
+        Ok(())
     }
 }
 

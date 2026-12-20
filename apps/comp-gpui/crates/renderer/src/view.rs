@@ -161,9 +161,12 @@ impl View {
         self.input_stamp = self.input_stamp.max(stamp);
     }
 
-    /// `settled` lists the models that have loaded or failed to.
+    /// `settled` lists the models that have loaded or failed to. A view whose host has stopped
+    /// acking, as GPUI does for a covered window, cannot draw until the next ack.
     pub fn can_draw(&self, settled: &[ModelKey]) -> bool {
-        self.active && self.kind.needs().iter().all(|key| settled.contains(key))
+        self.active
+            && self.ring.has_free_slot()
+            && self.kind.needs().iter().all(|key| settled.contains(key))
     }
 
     pub fn due_at(&self) -> Instant {

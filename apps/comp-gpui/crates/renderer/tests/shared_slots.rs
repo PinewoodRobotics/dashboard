@@ -99,6 +99,58 @@ fn views_at_different_rates_are_complete_from_their_first_frame() {
 }
 
 #[test]
+fn a_view_that_is_never_acked_leaves_the_others_at_full_rate_and_resumes_on_its_ack() {
+    const FPS: u32 = 60;
+    const SECONDS: u32 = 3;
+    let mut host = FakeHost::launch(RENDERER, &[]);
+    host.open(1, Scene::Cube, (640, 300), FPS);
+    host.open(2, Scene::Cube, (320, 200), FPS);
+
+    let mut stalled = None;
+    let mut run = |host: &mut FakeHost, ack_both: bool| {
+        let mut frames = [0; 2];
+        let end = Instant::now() + Duration::from_secs(SECONDS.into());
+        while let Some(message) = host.next(end) {
+            let ToHost::Frame {
+                view,
+                generation,
+                slot,
+                seq,
+                ..
+            } = message
+            else {
+                continue;
+            };
+            frames[view as usize - 1] += 1;
+            let ack = ToProducer::Ack {
+                view,
+                generation,
+                slot,
+                seq,
+            };
+            if view == 1 || ack_both {
+                host.send(&ack);
+            } else {
+                stalled = Some(ack);
+            }
+        }
+        (frames, stalled.take())
+    };
+
+    host.frame(1, 1, TIMEOUT);
+    let full = FPS * SECONDS * 9 / 10;
+    let (frames, newest) = run(&mut host, false);
+    eprintln!("view 2 never acked: {frames:?} frames in {SECONDS} s");
+    assert!(frames[0] >= full, "{frames:?}");
+    assert!(frames[1] <= 4, "{frames:?}");
+
+    host.send(&newest.expect("view 2 sent no frame"));
+    let (frames, _) = run(&mut host, true);
+    eprintln!("view 2 acked again: {frames:?} frames in {SECONDS} s");
+    assert!(frames.iter().all(|&count| count >= full), "{frames:?}");
+}
+
+#[test]
 fn stops_at_the_ring_limit_and_echoes_input_stamps() {
     let mut host = FakeHost::launch(RENDERER, &["--color-bars".into()]);
     host.open(7, Scene::Robot, (320, 200), 120);

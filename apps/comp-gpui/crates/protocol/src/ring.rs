@@ -20,7 +20,7 @@ impl RingState {
 
     // The previously displayed slot stays reserved for one more ack because the host's GPU may
     // still be sampling it from the frame before the one that acked the new slot.
-    pub fn acquire(&mut self, seq: u64) -> Option<u32> {
+    fn free_slot(&self) -> Option<u32> {
         let in_flight = self
             .slot_seq
             .iter()
@@ -29,11 +29,19 @@ impl RingState {
         if self.max_ahead > 0 && in_flight >= self.max_ahead {
             return None;
         }
-        let free = (0..self.slot_seq.len() as u32).find(|&slot| {
+        (0..self.slot_seq.len() as u32).find(|&slot| {
             Some(slot) != self.displayed
                 && Some(slot) != self.previously_displayed
                 && self.slot_seq[slot as usize] <= self.acked_seq
-        })?;
+        })
+    }
+
+    pub fn has_free_slot(&self) -> bool {
+        self.free_slot().is_some()
+    }
+
+    pub fn acquire(&mut self, seq: u64) -> Option<u32> {
+        let free = self.free_slot()?;
         self.slot_seq[free as usize] = seq;
         Some(free)
     }
