@@ -24,17 +24,25 @@ const GIVE_UP_AFTER: u32 = 3;
 
 static LOG_EVERY: OnceLock<Duration> = OnceLock::new();
 
+pub struct Renderer {
+    launched: Launched,
+    has_models: bool,
+}
+
 /// Starts the renderer. It needs no GPUI, so it can load while the app does.
-pub fn launch() -> Option<Launched> {
+pub fn launch() -> Option<Renderer> {
     let config = GodotConfig::heads_up_from_env();
+    let mut has_models = true;
     for path in [&config.robot_glb, &config.field_glb] {
         if !path.exists() {
             eprintln!("comp-gpui: no 3D model at {}", path.display());
+            has_models = false;
         }
     }
-    Launched::start(config)
+    let launched = Launched::start(config)
         .inspect_err(|e| eprintln!("comp-gpui: no 3D view: {e:#}"))
-        .ok()
+        .ok()?;
+    Some(Renderer { launched, has_models })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,6 +56,7 @@ enum PathSource {
 
 pub struct Robot3d {
     bridge: Entity<Bridge3d>,
+    has_models: bool,
     data: Entity<MockData>,
     autos: Entity<AutoService>,
     path: PathSource,
@@ -61,17 +70,18 @@ struct Handle(Entity<Robot3d>);
 impl Global for Handle {}
 
 pub fn install(
-    launched: Launched,
+    renderer: Renderer,
     data: Entity<MockData>,
     autos: Entity<AutoService>,
     cx: &mut App,
 ) {
-    let bridge = Bridge3d::adopt(launched, cx);
+    let bridge = Bridge3d::adopt(renderer.launched, cx);
     let robot = cx.new(|cx| {
         cx.observe(&data, |this: &mut Robot3d, _, cx| this.send(cx)).detach();
         cx.observe(&autos, |this: &mut Robot3d, _, cx| this.send(cx)).detach();
         let mut this = Robot3d {
             bridge,
+            has_models: renderer.has_models,
             data,
             autos,
             path: PathSource::Nothing,
@@ -115,11 +125,13 @@ impl Robot3d {
         &self.bridge
     }
 
-    /// What to say about a view without current frames.
-    pub fn trouble(&self, has_frame: bool, cx: &App) -> Option<&'static str> {
-        if self.bridge.read(cx).failures() >= GIVE_UP_AFTER {
+    /// What to say about a view, if anything is wrong with it.
+    pub fn trouble(&self, view: &View3d, cx: &App) -> Option<&'static str> {
+        if view.is_live() {
+            (!self.has_models).then_some("3D models missing")
+        } else if self.bridge.read(cx).failures() >= GIVE_UP_AFTER {
             Some("3D view unavailable")
-        } else if has_frame {
+        } else if view.has_frame() {
             Some("3D view is restarting")
         } else if self.started.elapsed() > SLOW {
             Some("3D view is still loading")

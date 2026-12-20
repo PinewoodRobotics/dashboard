@@ -88,12 +88,7 @@ impl Scene {
         let (Some(robot), Some(view)) = (&self.robot, &self.view) else {
             return Some("3D view unavailable");
         };
-        let view = view.read(cx);
-        if view.is_live() {
-            None
-        } else {
-            robot.read(cx).trouble(view.has_frame(), cx)
-        }
+        robot.read(cx).trouble(view.read(cx), cx)
     }
 
     pub fn render(
