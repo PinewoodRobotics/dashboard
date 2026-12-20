@@ -188,6 +188,17 @@ impl AutosModel {
         self.mechanisms.get(name)
     }
 
+    /// The path of an auto in blue-origin meters and driving order; empty if it has none.
+    pub fn field_path(&self, auto: &str, alliance: Alliance) -> Vec<[f32; 2]> {
+        let Some(playback) = self.library.get_auto(auto).filter(|p| p.has_path()) else {
+            return Vec::new();
+        };
+        (0..playback.sample_count)
+            .map(|index| playback.sample_at(index, alliance))
+            .map(|pose| [pose.x as f32, pose.y as f32])
+            .collect()
+    }
+
     pub fn preview_mechanisms(&self) -> Option<&Arc<AutoMechanisms>> {
         self.mechanisms(&self.preview_name)
     }

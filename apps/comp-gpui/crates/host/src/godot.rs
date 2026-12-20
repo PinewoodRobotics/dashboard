@@ -45,6 +45,13 @@ impl Renderer {
             other => bail!("unknown renderer {other}; use godot or bevy"),
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Godot => "Godot",
+            Self::Bevy => "comp-renderer",
+        }
+    }
 }
 
 pub struct GodotConfig {
@@ -54,6 +61,8 @@ pub struct GodotConfig {
     /// Where the bridge and launch hook dylibs were built: the host's own target profile dir.
     pub lib_dir: PathBuf,
     pub robot_glb: PathBuf,
+    /// A lighter robot for Bevy's heads-up scene while its camera is not close.
+    pub robot_far_glb: Option<PathBuf>,
     pub field_glb: PathBuf,
     pub extra_args: Vec<String>,
 }
@@ -74,6 +83,7 @@ impl GodotConfig {
             project: app.join("godot"),
             lib_dir,
             robot_glb: env_path("PWRUP_ROBOT_GLB", app.join("models/Robot-Full.glb")),
+            robot_far_glb: None,
             field_glb: env_path(
                 "PWRUP_FIELD_GLB",
                 app.join("../comp/cad-assets/field-2026.glb"),
@@ -82,6 +92,38 @@ impl GodotConfig {
                 .map(|args| args.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default(),
         }
+    }
+
+    /// comp-renderer with the lighter models in `models/light`, or with the originals if those
+    /// are missing or `PWRUP_MODELS=original`. `PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` still win.
+    pub fn heads_up_from_env() -> Self {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let light = ["robot-close.glb", "robot-drive.glb", "field.glb"]
+            .map(|name| app.join("models/light").join(name));
+        let merged =
+            ["robot.glb", "field.glb"].map(|name| app.join("../comp-godot/assets/models").join(name));
+        let mut config = Self {
+            renderer: Renderer::Bevy,
+            ..Self::from_env()
+        };
+        let wants_original = std::env::var_os("PWRUP_MODELS").is_some_and(|v| v == "original");
+        let (robot, far, field) = if !wants_original && light.iter().all(|path| path.exists()) {
+            let [close, drive, field] = light;
+            (close, Some(drive), field)
+        } else if merged.iter().all(|path| path.exists()) {
+            let [robot, field] = merged;
+            (robot, None, field)
+        } else {
+            return config;
+        };
+        if std::env::var_os("PWRUP_ROBOT_GLB").is_none() {
+            config.robot_glb = robot;
+            config.robot_far_glb = far;
+        }
+        if std::env::var_os("PWRUP_FIELD_GLB").is_none() {
+            config.field_glb = field;
+        }
+        config
     }
 
     fn command(&self, port: u16) -> Command {
@@ -94,8 +136,11 @@ impl GodotConfig {
             .arg("--robot")
             .arg(&self.robot_glb)
             .arg("--field")
-            .arg(&self.field_glb)
-            .args(&self.extra_args);
+            .arg(&self.field_glb);
+        if let Some(far) = &self.robot_far_glb {
+            command.arg("--robot-far").arg(far);
+        }
+        command.args(&self.extra_args);
         command
     }
 
@@ -248,7 +293,7 @@ fn run_once(
         kill(child_slot);
     }
 
-    let stream = accept_from_child(&listener, child_slot);
+    let stream = accept_from_child(&listener, child_slot, config.renderer.name());
     let stream = match stream {
         Ok(stream) => stream,
         Err(error) => {
@@ -273,6 +318,7 @@ fn run_once(
 fn accept_from_child(
     listener: &TcpListener,
     child_slot: &Mutex<Option<Child>>,
+    name: &str,
 ) -> Result<TcpStream> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -288,10 +334,10 @@ fn accept_from_child(
         if let Some(child) = child_slot.lock().unwrap().as_mut()
             && let Some(status) = child.try_wait()?
         {
-            bail!("Godot exited before connecting: {status}");
+            bail!("{name} exited before connecting: {status}");
         }
         if Instant::now() > deadline {
-            bail!("Godot did not connect within {CONNECT_TIMEOUT:?}");
+            bail!("{name} did not connect within {CONNECT_TIMEOUT:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }

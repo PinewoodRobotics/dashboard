@@ -20,6 +20,9 @@ pub const MATCH_STATE_PREFIX: &str = "/matchhud/state/";
 pub const LANE_TOPIC: &str = "/AdvantageKit/RealOutputs/SwerveSubsystem/AdjustingVelocity";
 /// The key [`MatchModel::ingest`] takes for [`LANE_TOPIC`].
 pub const LANE_KEY: &str = "lane_alignment";
+pub const CONTROL_TOPIC: &str = crate::nt::topics::FMS_CONTROL_DATA;
+/// The key [`MatchModel::ingest`] takes for [`CONTROL_TOPIC`].
+pub const CONTROL_KEY: &str = "control_word";
 
 /// Every `/matchhud/state/*` topic the robot publishes
 /// (MatchStatusSubsystem.java) with its NT type.
@@ -133,6 +136,10 @@ pub struct MatchModel {
     pub nt_ready: bool,
     pub seq: i64,
     pub connected_flag: bool,
+    /// This and the next two are None until the robot publishes them on this connection.
+    pub enabled: Option<bool>,
+    pub autonomous: Option<bool>,
+    pub control_word: Option<i64>,
     pub phase: Phase,
     pub hub: Hub,
     pub header: Header,
@@ -147,6 +154,7 @@ pub struct MatchModel {
     pub toast: LaneToast,
     fresh_seq: bool,
     fresh_connected: bool,
+    fresh_phase: bool,
     last_seq_change_us: i64,
     link_ok: bool,
     now_us: i64,
@@ -164,6 +172,9 @@ impl MatchModel {
             nt_ready: false,
             seq: 0,
             connected_flag: false,
+            enabled: None,
+            autonomous: None,
+            control_word: None,
             phase: Phase::PreMatch,
             hub: Hub::None,
             header: Header::Hidden,
@@ -176,6 +187,7 @@ impl MatchModel {
             toast: LaneToast::default(),
             fresh_seq: false,
             fresh_connected: false,
+            fresh_phase: false,
             last_seq_change_us: 0,
             link_ok: false,
             now_us: 0,
@@ -191,6 +203,10 @@ impl MatchModel {
         self.nt_ready = ready;
         self.fresh_seq = false;
         self.fresh_connected = false;
+        self.fresh_phase = false;
+        self.enabled = None;
+        self.autonomous = None;
+        self.control_word = None;
         if ready {
             self.last_seq_change_us = now_us;
         }
@@ -220,7 +236,16 @@ impl MatchModel {
                 self.fresh_connected = true;
                 self.connected_flag = on;
             }
+            "enabled" => self.enabled = Some(on),
+            "autonomous" => self.autonomous = Some(on),
+            CONTROL_KEY => {
+                self.control_word = match *v {
+                    Value::Int(word) => Some(word),
+                    _ => None,
+                }
+            }
             "match_phase" => {
+                self.fresh_phase = true;
                 let p = Phase::from_value(v);
                 if p != self.phase {
                     self.phase = p;
@@ -254,6 +279,11 @@ impl MatchModel {
             }
         }
         None
+    }
+
+    /// `phase`, unless it is left over from a previous connection.
+    pub fn live_phase(&self) -> Option<Phase> {
+        self.fresh_phase.then_some(self.phase)
     }
 
     /// Robot data arrived on this connection: seq > 0 or the DS-attached flag.

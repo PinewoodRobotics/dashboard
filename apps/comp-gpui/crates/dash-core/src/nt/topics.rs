@@ -49,6 +49,9 @@ pub const PP_VALID_AUTOS: &str = "/AdvantageKit/RealOutputs/PathPlanner/ValidNam
 /// Optional: published only by robot code with the README's snippet.
 pub const PP_DEPLOY_HASH: &str = "/AdvantageKit/RealOutputs/PathPlanner/DeployHash";
 
+/// Published by WPILib itself: enabled, e-stop and the like as bits.
+pub const FMS_CONTROL_DATA: &str = "/FMSInfo/FMSControlData";
+
 pub const PERIODIC_FAST: f64 = 0.02;
 pub const PERIODIC_DEFAULT: f64 = 0.1;
 
@@ -73,6 +76,7 @@ pub fn subscription_groups(auto_state: &str) -> Vec<SubscriptionGroup> {
         PP_SELECTED_AUTO_VALID,
         PP_VALID_AUTOS,
         PP_DEPLOY_HASH,
+        FMS_CONTROL_DATA,
     ]
     .map(String::from)
     .to_vec();
@@ -113,7 +117,7 @@ mod tests {
         assert!(g[0].options.prefix);
         assert_eq!(g[0].topics, vec!["/matchhud/state/".to_string()]);
         assert_eq!(g[1].topics.len(), 3);
-        assert_eq!(g[2].topics.len(), 6);
+        assert_eq!(g[2].topics.len(), 7);
         assert!(g[2].topics.contains(&"/Shared/PathPlanner/SelectedPath/State".to_string()));
         assert_eq!(match_topic("seq"), "/matchhud/state/seq");
     }

@@ -74,6 +74,9 @@ pub struct View3d {
     ring: Option<Ring>,
     latest: Option<FrameInfo>,
     shown: Option<Shown>,
+    /// The frame on screen is from the process that runs now.
+    is_live: bool,
+    embedded: bool,
     captured: Option<u8>,
     touches: Vec<TouchId>,
     producer: FpsCounter,
@@ -103,6 +106,8 @@ impl View3d {
             ring: None,
             latest: None,
             shown: None,
+            is_live: false,
+            embedded: false,
             captured: None,
             touches: Vec::new(),
             producer: FpsCounter::default(),
@@ -123,6 +128,18 @@ impl View3d {
 
     pub fn scene(&self) -> Scene {
         self.scene
+    }
+
+    pub(crate) fn embed(&mut self) {
+        self.embedded = true;
+    }
+
+    pub fn has_frame(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.is_live
     }
 
     pub fn is_active(&self) -> bool {
@@ -155,12 +172,18 @@ impl View3d {
     /// current size. The last frame stays on screen until the new process sends one.
     pub fn on_connected(&mut self, pid: u32) {
         self.producer_pid = Some(pid);
+        self.is_live = false;
         self.opened = false;
         self.latest = None;
         self.ring = None;
         if let Some(size) = self.measured {
             self.open(size);
         }
+    }
+
+    pub fn on_disconnected(&mut self, cx: &mut Context<Self>) {
+        self.is_live = false;
+        cx.notify();
     }
 
     fn open(&mut self, size: DeviceSize) {
@@ -272,6 +295,7 @@ impl View3d {
             return;
         }
         let buffer = ring.buffers[frame.slot as usize].clone();
+        self.is_live = true;
         self.painted.tick();
         #[cfg(target_os = "macos")]
         present::painted(
@@ -392,14 +416,20 @@ impl View3d {
             }
             _ => return false,
         };
-        self.send_pointer(phase, event.position, origin, |p| {
+        self.touch(event.id.0, phase, event.position - origin);
+        true
+    }
+
+    /// `at` is from the top left corner of the view. `id` must not be reused for another finger
+    /// before its up or cancel.
+    pub fn touch(&self, id: u64, phase: PointerPhase, at: Point<Pixels>) {
+        self.send_pointer(phase, at, Point::default(), |p| {
             p.kind = PointerKind::Touch;
-            p.id = event.id.0;
+            p.id = id;
             if matches!(phase, PointerPhase::Down | PointerPhase::Up) {
                 p.button = protocol::buttons::LEFT;
             }
         });
-        true
     }
 
     pub fn stats_lines(&self) -> Vec<String> {
@@ -469,7 +499,8 @@ impl Render for View3d {
             .shown
             .as_ref()
             .map(|s| (s.buffer.clone(), s.width, s.height));
-        let waiting = shown.is_none();
+        let waiting = shown.is_none() && !self.embedded;
+        let takes_touches = !self.embedded;
         let entity = cx.entity().downgrade();
         let surface = canvas(
             {
@@ -494,6 +525,9 @@ impl Render for View3d {
                         paint_slot(window, rect, buffer)
                     });
                 }
+                if takes_touches {
+                    register_touch_handler(entity.clone(), bounds, hitbox.clone(), window);
+                }
                 register_pointer_handlers(entity, bounds, hitbox, window);
             },
         )
@@ -515,7 +549,7 @@ impl Render for View3d {
                         .child(
                             self.error
                                 .clone()
-                                .unwrap_or_else(|| "waiting for Godot...".into()),
+                                .unwrap_or_else(|| "waiting for the renderer...".into()),
                         ),
                 )
             })
@@ -574,10 +608,33 @@ fn mods_code(modifiers: &Modifiers) -> u8 {
     mods
 }
 
+/// A touch that starts on the view is claimed from GPUI's gesture recognizer and goes to the
+/// renderer finger by finger, which turns one finger into rotation and two into pinch zoom and
+/// pan.
+fn register_touch_handler(
+    entity: WeakEntity<View3d>,
+    bounds: Bounds<Pixels>,
+    hitbox: Hitbox,
+    window: &mut Window,
+) {
+    let origin = bounds.origin;
+    window.on_mouse_event(move |event: &TouchEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let starts_here =
+            event.phase == TouchPhase::Started && hitbox.is_hovered_at(event.position, window);
+        let owned = entity
+            .update(cx, |view, _| view.on_touch(event, starts_here, origin))
+            .unwrap_or(false);
+        if owned && event.phase == TouchPhase::Started {
+            window.prevent_default();
+        }
+    });
+}
+
 /// A press that lands on the view (not on GPUI content occluding it) captures the pointer
-/// until that button is released, wherever the pointer goes meanwhile. A touch that starts
-/// on the view is claimed from GPUI's gesture recognizer and goes to Godot finger by finger,
-/// where OrbitInput turns one finger into rotation and two into pinch zoom and pan.
+/// until that button is released, wherever the pointer goes meanwhile.
 fn register_pointer_handlers(
     entity: WeakEntity<View3d>,
     bounds: Bounds<Pixels>,
@@ -585,23 +642,6 @@ fn register_pointer_handlers(
     window: &mut Window,
 ) {
     let origin = bounds.origin;
-    window.on_mouse_event({
-        let entity = entity.clone();
-        let hitbox = hitbox.clone();
-        move |event: &TouchEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble {
-                return;
-            }
-            let starts_here =
-                event.phase == TouchPhase::Started && hitbox.is_hovered_at(event.position, window);
-            let owned = entity
-                .update(cx, |view, _| view.on_touch(event, starts_here, origin))
-                .unwrap_or(false);
-            if owned && event.phase == TouchPhase::Started {
-                window.prevent_default();
-            }
-        }
-    });
     window.on_mouse_event({
         let entity = entity.clone();
         let hitbox = hitbox.clone();
