@@ -89,18 +89,15 @@ impl DirectTouches {
         })
     }
 
-    /// Translates one NSTouch. `coalesced` holds the touch's coalesced
-    /// samples for a move, oldest first and ending with the touch itself;
-    /// each becomes its own Moved event so velocity sees every sample.
+    /// Translates one NSTouch.
     ///
     /// # Safety
-    /// `touch` and every element of `coalesced` must be NSTouch-like objects
-    /// answering `type`, `phase`, `identity` and `locationInView:`, and
-    /// `view` must be null or a view they can be located in.
+    /// `touch` must be an NSTouch-like object answering `type`, `phase`,
+    /// `identity` and `locationInView:`, and `view` must be null or a view it
+    /// can be located in.
     pub unsafe fn translate(
         &mut self,
         touch: &AnyObject,
-        coalesced: &[Retained<AnyObject>],
         view: *mut AnyObject,
         geometry: ViewGeometry,
     ) -> SmallVec<[TouchEvent; 1]> {
@@ -114,11 +111,8 @@ impl DirectTouches {
             return events;
         };
         let identity: Retained<AnyObject> = unsafe { msg_send![touch, identity] };
-        let locate = |touch: &AnyObject| {
-            let location: NSPoint = unsafe { msg_send![touch, locationInView: view] };
-            position_in_view(location, geometry)
-        };
-        let position = locate(touch);
+        let location: NSPoint = unsafe { msg_send![touch, locationInView: view] };
+        let position = position_in_view(location, geometry);
         let event = |id, phase, position| TouchEvent {
             id,
             phase,
@@ -149,11 +143,6 @@ impl DirectTouches {
         let id = self.active[index].id;
         match phase {
             TouchPhase::Moved => {
-                for sample in coalesced.iter().map(|sample| locate(sample)) {
-                    if sample != position {
-                        events.push(event(id, TouchPhase::Moved, sample));
-                    }
-                }
                 self.active[index].position = position;
                 events.push(event(id, TouchPhase::Moved, position));
             }
@@ -284,12 +273,8 @@ mod tests {
         flipped: false,
     };
 
-    fn run(
-        touches: &mut DirectTouches,
-        touch: &AnyObject,
-        coalesced: &[Retained<AnyObject>],
-    ) -> Vec<(u64, TouchPhase, f32, f32)> {
-        unsafe { touches.translate(touch, coalesced, ptr::null_mut(), GEOMETRY) }
+    fn run(touches: &mut DirectTouches, touch: &AnyObject) -> Vec<(u64, TouchPhase, f32, f32)> {
+        unsafe { touches.translate(touch, ptr::null_mut(), GEOMETRY) }
             .into_iter()
             .map(|e| {
                 assert!(e.predicted_position.is_none() && e.force.is_none());
@@ -318,25 +303,24 @@ mod tests {
     fn a_finger_keeps_one_id_from_began_to_ended() {
         autoreleasepool(|_| {
             let mut touches = DirectTouches::default();
-            let began = run(&mut touches, &touch(7, NS_TOUCH_PHASE_BEGAN, 10.0, 590.0), &[]);
+            let began = run(&mut touches, &touch(7, NS_TOUCH_PHASE_BEGAN, 10.0, 590.0));
             assert_eq!(began, vec![(1, TouchPhase::Started, 10.0, 10.0)]);
             assert!(touches.is_active());
 
-            let moved = run(&mut touches, &touch(7, NS_TOUCH_PHASE_MOVED, 30.0, 580.0), &[]);
+            let moved = run(&mut touches, &touch(7, NS_TOUCH_PHASE_MOVED, 30.0, 580.0));
             assert_eq!(moved, vec![(1, TouchPhase::Moved, 30.0, 20.0)]);
 
             let still = run(
                 &mut touches,
                 &touch(7, NS_TOUCH_PHASE_STATIONARY, 30.0, 580.0),
-                &[],
             );
             assert!(still.is_empty());
 
-            let ended = run(&mut touches, &touch(7, NS_TOUCH_PHASE_ENDED, 31.0, 579.0), &[]);
+            let ended = run(&mut touches, &touch(7, NS_TOUCH_PHASE_ENDED, 31.0, 579.0));
             assert_eq!(ended, vec![(1, TouchPhase::Ended, 31.0, 21.0)]);
             assert!(!touches.is_active());
 
-            let late = run(&mut touches, &touch(7, NS_TOUCH_PHASE_MOVED, 40.0, 500.0), &[]);
+            let late = run(&mut touches, &touch(7, NS_TOUCH_PHASE_MOVED, 40.0, 500.0));
             assert!(late.is_empty(), "a move after the end is not a touch");
         });
     }
@@ -345,19 +329,19 @@ mod tests {
     fn two_fingers_get_distinct_ids_and_a_reused_identity_a_new_one() {
         autoreleasepool(|_| {
             let mut touches = DirectTouches::default();
-            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 100.0, 300.0), &[]);
-            run(&mut touches, &touch(2, NS_TOUCH_PHASE_BEGAN, 200.0, 300.0), &[]);
+            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 100.0, 300.0));
+            run(&mut touches, &touch(2, NS_TOUCH_PHASE_BEGAN, 200.0, 300.0));
             assert_eq!(
-                run(&mut touches, &touch(2, NS_TOUCH_PHASE_MOVED, 210.0, 300.0), &[]),
+                run(&mut touches, &touch(2, NS_TOUCH_PHASE_MOVED, 210.0, 300.0)),
                 vec![(2, TouchPhase::Moved, 210.0, 300.0)]
             );
             assert_eq!(
-                run(&mut touches, &touch(1, NS_TOUCH_PHASE_MOVED, 90.0, 300.0), &[]),
+                run(&mut touches, &touch(1, NS_TOUCH_PHASE_MOVED, 90.0, 300.0)),
                 vec![(1, TouchPhase::Moved, 90.0, 300.0)]
             );
-            run(&mut touches, &touch(1, NS_TOUCH_PHASE_ENDED, 90.0, 300.0), &[]);
+            run(&mut touches, &touch(1, NS_TOUCH_PHASE_ENDED, 90.0, 300.0));
             assert_eq!(
-                run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 50.0, 300.0), &[]),
+                run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 50.0, 300.0)),
                 vec![(3, TouchPhase::Started, 50.0, 300.0)]
             );
         });
@@ -367,34 +351,12 @@ mod tests {
     fn a_began_for_a_tracked_identity_cancels_the_stale_touch_first() {
         autoreleasepool(|_| {
             let mut touches = DirectTouches::default();
-            run(&mut touches, &touch(4, NS_TOUCH_PHASE_BEGAN, 10.0, 10.0), &[]);
+            run(&mut touches, &touch(4, NS_TOUCH_PHASE_BEGAN, 10.0, 10.0));
             assert_eq!(
-                run(&mut touches, &touch(4, NS_TOUCH_PHASE_BEGAN, 20.0, 20.0), &[]),
+                run(&mut touches, &touch(4, NS_TOUCH_PHASE_BEGAN, 20.0, 20.0)),
                 vec![
                     (1, TouchPhase::Cancelled, 10.0, 590.0),
                     (2, TouchPhase::Started, 20.0, 580.0)
-                ]
-            );
-        });
-    }
-
-    #[test]
-    fn coalesced_samples_become_moves_in_order() {
-        autoreleasepool(|_| {
-            let mut touches = DirectTouches::default();
-            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 0.0, 600.0), &[]);
-            let main = touch(1, NS_TOUCH_PHASE_MOVED, 30.0, 600.0);
-            let coalesced = [
-                touch(1, NS_TOUCH_PHASE_MOVED, 10.0, 600.0),
-                touch(1, NS_TOUCH_PHASE_MOVED, 20.0, 600.0),
-                touch(1, NS_TOUCH_PHASE_MOVED, 30.0, 600.0),
-            ];
-            assert_eq!(
-                run(&mut touches, &main, &coalesced),
-                vec![
-                    (1, TouchPhase::Moved, 10.0, 0.0),
-                    (1, TouchPhase::Moved, 20.0, 0.0),
-                    (1, TouchPhase::Moved, 30.0, 0.0)
                 ]
             );
         });
@@ -405,7 +367,7 @@ mod tests {
         autoreleasepool(|_| {
             let mut touches = DirectTouches::default();
             let indirect = touch_of_type(1, NS_TOUCH_PHASE_BEGAN, 0.0, 0.0, 1);
-            assert!(run(&mut touches, &indirect, &[]).is_empty());
+            assert!(run(&mut touches, &indirect).is_empty());
             assert!(!touches.is_active());
         });
     }
@@ -414,9 +376,9 @@ mod tests {
     fn cancel_all_ends_every_tracked_touch_at_its_last_position() {
         autoreleasepool(|_| {
             let mut touches = DirectTouches::default();
-            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 1.0, 599.0), &[]);
-            run(&mut touches, &touch(2, NS_TOUCH_PHASE_BEGAN, 2.0, 598.0), &[]);
-            run(&mut touches, &touch(2, NS_TOUCH_PHASE_MOVED, 5.0, 590.0), &[]);
+            run(&mut touches, &touch(1, NS_TOUCH_PHASE_BEGAN, 1.0, 599.0));
+            run(&mut touches, &touch(2, NS_TOUCH_PHASE_BEGAN, 2.0, 598.0));
+            run(&mut touches, &touch(2, NS_TOUCH_PHASE_MOVED, 5.0, 590.0));
             let cancelled: Vec<_> = touches
                 .cancel_all()
                 .into_iter()

@@ -2592,7 +2592,6 @@ const GESTURE_STATE_BEGAN: NSInteger = 1;
 const GESTURE_STATE_CHANGED: NSInteger = 2;
 const GESTURE_STATE_ENDED: NSInteger = 3;
 const GESTURE_STATE_CANCELLED: NSInteger = 4;
-const NS_EVENT_TYPE_DIRECT_TOUCH: NSUInteger = 37;
 
 extern "C" fn direct_touches_began(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     unsafe {
@@ -2656,24 +2655,16 @@ fn handle_direct_touches(this: &AnyObject, event: *mut AnyObject, phase: NSUInte
             height: bounds.size.height,
             flipped: flipped.as_bool(),
         };
-        let event_type: NSUInteger = msg_send![event, type];
-        let has_coalesced = phase == direct_touch::NS_TOUCH_PHASE_MOVED
-            && event_type == NS_EVENT_TYPE_DIRECT_TOUCH
-            && msg_send![event, respondsToSelector: sel!(coalescedTouchesForTouch:)];
 
         let window_state = get_window_state(&*view);
         let mut events = Vec::new();
         {
             let mut lock = window_state.lock();
             for touch in touches.iter() {
-                let coalesced: Vec<Retained<AnyObject>> = if has_coalesced {
-                    let samples: Option<Retained<NSArray<AnyObject>>> =
-                        msg_send![event, coalescedTouchesForTouch: &*touch];
-                    samples.map(|samples| samples.to_vec()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                events.extend(lock.direct_touches.translate(&touch, &coalesced, view, geometry));
+                // Never ask for coalescedTouchesForTouch: here. NSEvent answers the
+                // selector but raises "Invalid message sent to event" for
+                // DirectTouch events, which aborts the app.
+                events.extend(lock.direct_touches.translate(&touch, view, geometry));
             }
         }
 

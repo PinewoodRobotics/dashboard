@@ -218,11 +218,12 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
   `GPUIDirectTouchRecognizer` (an `NSGestureRecognizer` with `allowedTouchTypes =
   NSTouchTypeMaskDirect`) to the window's view. It maps each `NSTouch.identity` (compared with
   `isEqual:`) to a fresh `TouchId`, converts `locationInView:` (view points, which are GPUI
-  pixels, so no backing scale applies) to top-left coordinates, expands
-  `coalescedTouchesForTouch:` samples into moves, and cancels whatever is still down when AppKit
-  resets it. The recognizer begins on the first touch, which claims the touches from AppKit, and
-  while any touch is down the view drops mouse, scroll-wheel, magnify, swipe and pressure events
-  so promoted input cannot act twice. Older macOS installs nothing and behaves as before.
+  pixels, so no backing scale applies) to top-left coordinates, and cancels whatever is still down
+  when AppKit resets it. It must not call `coalescedTouchesForTouch:`, which raises for direct
+  touch events and aborts the app. The recognizer begins on the first touch, which claims the
+  touches from AppKit, and while any touch is down the view drops mouse, scroll-wheel, magnify,
+  swipe and pressure events so promoted input cannot act twice. Older macOS installs nothing and
+  behaves as before.
   Pressure and predicted positions are not reported (AppKit has neither for direct touches).
 - **Windows**: `vendor/gpui-pre-windows` turns the `WM_POINTERDOWN`, `UPDATE` and `UP` messages of
   `PT_TOUCH` pointers into the same events and keeps them from `DefWindowProc`, so Windows makes no
