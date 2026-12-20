@@ -149,6 +149,7 @@ impl WindowsWindowInner {
             }
             WM_MOUSEWHEEL => self.handle_mouse_wheel_msg(handle, wparam, lparam),
             WM_MOUSEHWHEEL => self.handle_mouse_horizontal_wheel_msg(handle, wparam, lparam),
+            WM_POINTERACTIVATE => self.handle_pointer_activate_msg(wparam),
             WM_POINTERDOWN => self.handle_pointer_msg(handle, PointerMessage::Down, wparam, lparam),
             WM_POINTERUPDATE => {
                 self.handle_pointer_msg(handle, PointerMessage::Update, wparam, lparam)
@@ -430,6 +431,12 @@ impl WindowsWindowInner {
         LRESULT(0)
     }
 
+    /// Like `WM_MOUSEACTIVATE`, because `DefWindowProc` never sees the touch that
+    /// follows. Other pointers are left to it: resting on a trackpad must not activate.
+    fn handle_pointer_activate_msg(&self, wparam: WPARAM) -> Option<isize> {
+        (pointer_type(wparam.loword() as u32) == Some(PT_TOUCH)).then_some(PA_ACTIVATE as isize)
+    }
+
     /// Returning `Some` for a touch keeps it from `DefWindowProc`, which would
     /// turn it into mouse messages, pans and press-and-hold right clicks.
     fn handle_pointer_msg(
@@ -440,10 +447,9 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         let pointer_id = wparam.loword() as u32;
-        let mut pointer_type = POINTER_INPUT_TYPE::default();
-        let is_touch = match unsafe { GetPointerType(pointer_id, &mut pointer_type) } {
-            Ok(()) => pointer_type == PT_TOUCH,
-            Err(_) => self.state.touches.borrow().contains(pointer_id),
+        let is_touch = match pointer_type(pointer_id) {
+            Some(pointer_type) => pointer_type == PT_TOUCH,
+            None => self.state.touches.borrow().contains(pointer_id),
         };
         if !is_touch {
             return None;
@@ -1889,6 +1895,12 @@ fn is_mouse_message(msg: u32) -> bool {
         msg,
         WM_MOUSEFIRST..=WM_MOUSELAST | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK
     )
+}
+
+fn pointer_type(pointer_id: u32) -> Option<POINTER_INPUT_TYPE> {
+    let mut pointer_type = POINTER_INPUT_TYPE::default();
+    unsafe { GetPointerType(pointer_id, &mut pointer_type) }.ok()?;
+    Some(pointer_type)
 }
 
 /// The physical screen positions coalesced into the current message of a

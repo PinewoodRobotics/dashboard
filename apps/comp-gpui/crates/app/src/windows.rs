@@ -132,7 +132,6 @@ pub fn options(
             is_movable: false,
             is_resizable: false,
             app_id: Some("pwrup-comp".into()),
-            focus: !crate::focus_guard::enabled(),
             ..Default::default()
         },
         Placement::Windowed { .. } => {
@@ -148,7 +147,6 @@ pub fn options(
                     ..Default::default()
                 }),
                 app_id: Some("pwrup-comp".into()),
-                focus: !crate::focus_guard::enabled(),
                 ..Default::default()
             }
         }
@@ -199,7 +197,7 @@ pub fn resize_to_design_pixels(kind: ScreenKind, window: &mut Window) {
 // unnamed in the taskbar and Alt+Tab.
 fn prepare_window(kind: ScreenKind, design_px: bool, window: &mut Window) {
     window.set_window_title(kind.title());
-    crate::focus_guard::install(window);
+    crate::edge_swipes::disable(window);
     if design_px {
         resize_to_design_pixels(kind, window);
     }

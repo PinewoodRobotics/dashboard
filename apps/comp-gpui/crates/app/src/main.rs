@@ -5,7 +5,7 @@ mod assets;
 mod autos;
 mod debug_overlay;
 mod dev_script;
-mod focus_guard;
+mod edge_swipes;
 mod hud;
 mod icons;
 mod input;

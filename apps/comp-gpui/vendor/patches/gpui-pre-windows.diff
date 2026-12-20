@@ -228,7 +228,7 @@ index 4cce3e0..2ed80fa 100644
  #[repr(C, align(16))]
  struct BatchParams {
 diff --git a/gpui-pre-windows/src/events.rs b/gpui-pre-windows/src/events.rs
-index 4dd0c38..23bbc86 100644
+index 4dd0c38..3559c94 100644
 --- a/gpui-pre-windows/src/events.rs
 +++ b/gpui-pre-windows/src/events.rs
 @@ -10,7 +10,7 @@ use windows::{
@@ -250,10 +250,11 @@ index 4dd0c38..23bbc86 100644
          let handled = match msg {
              // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
              // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
-@@ -146,6 +149,12 @@ impl WindowsWindowInner {
+@@ -146,6 +149,13 @@ impl WindowsWindowInner {
              }
              WM_MOUSEWHEEL => self.handle_mouse_wheel_msg(handle, wparam, lparam),
              WM_MOUSEHWHEEL => self.handle_mouse_horizontal_wheel_msg(handle, wparam, lparam),
++            WM_POINTERACTIVATE => self.handle_pointer_activate_msg(wparam),
 +            WM_POINTERDOWN => self.handle_pointer_msg(handle, PointerMessage::Down, wparam, lparam),
 +            WM_POINTERUPDATE => {
 +                self.handle_pointer_msg(handle, PointerMessage::Update, wparam, lparam)
@@ -263,7 +264,7 @@ index 4dd0c38..23bbc86 100644
              WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
              WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
              WM_CHAR => self.handle_char_msg(wparam),
-@@ -226,6 +235,7 @@ impl WindowsWindowInner {
+@@ -226,6 +236,7 @@ impl WindowsWindowInner {
          // Don't resize the renderer when the window is minimized, but record that it was minimized so
          // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
          if wparam.0 == SIZE_MINIMIZED as usize {
@@ -271,7 +272,7 @@ index 4dd0c38..23bbc86 100644
              self.state
                  .restore_from_minimized
                  .set(self.state.callbacks.request_frame.take());
-@@ -408,6 +418,104 @@ impl WindowsWindowInner {
+@@ -408,6 +419,109 @@ impl WindowsWindowInner {
          Some(0)
      }
  
@@ -287,6 +288,12 @@ index 4dd0c38..23bbc86 100644
 +        LRESULT(0)
 +    }
 +
++    /// Like `WM_MOUSEACTIVATE`, because `DefWindowProc` never sees the touch that
++    /// follows. Other pointers are left to it: resting on a trackpad must not activate.
++    fn handle_pointer_activate_msg(&self, wparam: WPARAM) -> Option<isize> {
++        (pointer_type(wparam.loword() as u32) == Some(PT_TOUCH)).then_some(PA_ACTIVATE as isize)
++    }
++
 +    /// Returning `Some` for a touch keeps it from `DefWindowProc`, which would
 +    /// turn it into mouse messages, pans and press-and-hold right clicks.
 +    fn handle_pointer_msg(
@@ -297,10 +304,9 @@ index 4dd0c38..23bbc86 100644
 +        lparam: LPARAM,
 +    ) -> Option<isize> {
 +        let pointer_id = wparam.loword() as u32;
-+        let mut pointer_type = POINTER_INPUT_TYPE::default();
-+        let is_touch = match unsafe { GetPointerType(pointer_id, &mut pointer_type) } {
-+            Ok(()) => pointer_type == PT_TOUCH,
-+            Err(_) => self.state.touches.borrow().contains(pointer_id),
++        let is_touch = match pointer_type(pointer_id) {
++            Some(pointer_type) => pointer_type == PT_TOUCH,
++            None => self.state.touches.borrow().contains(pointer_id),
 +        };
 +        if !is_touch {
 +            return None;
@@ -376,7 +382,7 @@ index 4dd0c38..23bbc86 100644
      fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
          let input = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
              PlatformInput::KeyUp(KeyUpEvent { keystroke })
-@@ -871,12 +979,13 @@ impl WindowsWindowInner {
+@@ -871,12 +985,13 @@ impl WindowsWindowInner {
      }
  
      fn handle_dpi_changed_msg(
@@ -391,7 +397,7 @@ index 4dd0c38..23bbc86 100644
  
          let is_maximized = self.state.is_maximized();
          let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
-@@ -944,7 +1053,8 @@ impl WindowsWindowInner {
+@@ -944,7 +1059,8 @@ impl WindowsWindowInner {
          Some(0)
      }
  
@@ -401,7 +407,7 @@ index 4dd0c38..23bbc86 100644
          let new_monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
          if new_monitor.is_invalid() {
              log::error!("No monitor detected!");
-@@ -1370,7 +1480,7 @@ impl WindowsWindowInner {
+@@ -1370,7 +1486,7 @@ impl WindowsWindowInner {
          self.state.direct_manipulation.update();
  
          let events = self.state.direct_manipulation.drain_events();
@@ -410,7 +416,7 @@ index 4dd0c38..23bbc86 100644
              if let Some(mut func) = self.state.callbacks.input.take() {
                  for event in events {
                      func(event);
-@@ -1774,6 +1884,23 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
+@@ -1774,6 +1890,29 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
      at_cursor_is_input || before_cursor_is_input
  }
  
@@ -419,6 +425,12 @@ index 4dd0c38..23bbc86 100644
 +        msg,
 +        WM_MOUSEFIRST..=WM_MOUSELAST | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK
 +    )
++}
++
++fn pointer_type(pointer_id: u32) -> Option<POINTER_INPUT_TYPE> {
++    let mut pointer_type = POINTER_INPUT_TYPE::default();
++    unsafe { GetPointerType(pointer_id, &mut pointer_type) }.ok()?;
++    Some(pointer_type)
 +}
 +
 +/// The physical screen positions coalesced into the current message of a

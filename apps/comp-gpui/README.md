@@ -322,14 +322,19 @@ logon, and their `\\.\DISPLAYn` names can change between runs, so pick monitors 
 
 #### Windows gestures that take touches away
 
-Two Windows features grab touches before any window sees them, and neither can be turned off for
-one window that never activates (`System.EdgeGesture.DisableTouchWhenFullscreen` only works while
-the window is active). Both are on by default, so turn them off on the competition laptop:
+Two Windows features grab touches before any window sees them. Both are on by default, so turn them
+off on the competition laptop:
 
 - Three- and four-finger gestures: with three fingers on one window it gets none of them. Settings >
   Bluetooth & devices > Touch, or `TouchGestureSetting` = 0 (DWORD) in `HKCU\Control Panel\Desktop`.
 - Edge swipes: a swipe in from the left edge opened Widgets and the window saw nothing.
   `AllowEdgeSwipe` = 0 (DWORD) in `HKLM\SOFTWARE\Policies\Microsoft\Windows\EdgeUI`.
+
+The dashboard also sets `System.EdgeGesture.DisableTouchWhenFullscreen` on its windows
+(`crates/app/src/edge_swipes.rs`). It only works while a window is fullscreen and active, so the
+policy is still needed whenever another app has focus. Microsoft documents it up to Windows 10
+1703, and it is untested here on Windows 11. Microsoft documents no per-window switch for the
+three- and four-finger gestures.
 
 Restart afterwards. The translucent dot Windows may draw under a finger (Settings >
 Accessibility > Mouse pointer and touch) does not affect input and is left alone.
@@ -400,27 +405,16 @@ the checklist below is for the laptop and isolates one layer per step.
   a VM-only 2D overlay inside each SubViewport. The robot (13.0 M triangles) and field load, but
   their pixels, orbit input and the minimap camera were not seen on Windows.
 
-### Keyboard focus stays on the Driver Station
+### Keyboard focus
 
-The Driver Station disables the robot on Enter and e-stops it on space, so whatever window has
-keyboard focus during a match matters. On Windows the dashboard's windows never activate when
-touched or clicked (`crates/app/src/focus_guard.rs`): each HWND gets `WS_EX_NOACTIVATE` and is
-subclassed to answer `WM_MOUSEACTIVATE` with `MA_NOACTIVATE` and `WM_POINTERACTIVATE` with
-`PA_NOACTIVATE` (GPUI itself answers `MA_ACTIVATE`, which overrides the style), and they open
-without taking focus. Taps and clicks still act normally.
+The dashboard's windows are normal windows on Windows: they take focus when they open, and a click
+or touch activates them. The Driver Station only sees its keys (Enter disables, space e-stops)
+while it has focus, so click it after using the dashboard if you need them. App shortcuts (Ctrl+Q,
+Ctrl+Shift+F, F3) work once a dashboard window is active.
 
-A window that never activates gets no keystrokes, so while a text field (the Settings tab's
-connection fields) has focus its window may activate and takes the foreground. When the field
-loses focus (a tap elsewhere on the dashboard, Tab out of the last field) the foreground goes back
-to the window that had it before, and a tap on another app while editing blurs the field. App
-shortcuts (Ctrl+Q, Ctrl+Shift+F, F3) therefore only work while a field is being edited;
-Re-tile has a button on the Visual tab. `PWRUP_ALLOW_ACTIVATE=1` restores normal activation.
-
-Checked in the VM with Notepad standing in for the Driver Station (`touch-inject
---report-foreground`): taps on the panel switcher and the settings rail acted while the
-foreground stayed on Notepad, and keystrokes sent afterwards landed in Notepad. A tap on the NT
-Port field made the dashboard the foreground and a typed digit landed in the field; a tap on an
-empty part of the dashboard, or on Notepad, blurred the field and Notepad was the foreground again.
+A touch activates the window through `WM_POINTERACTIVATE`, which the vendored GPUI answers with
+`PA_ACTIVATE` for touches, and the same touch still arrives as a touch. This compiles but has not
+been run on Windows yet.
 
 ### Touchscreen to display mapping
 
@@ -607,8 +601,9 @@ All commands run in PowerShell from `apps\comp-gpui`.
   the debug layers on real shared textures (checklist steps 1 and 5).
 - **Release builds**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
 - **Real touch**: `WM_POINTER` touch was checked with injected fingers only, in a Windows 11 x64 VM
-  (three displays, mixed scales, negative coordinates, Notepad keeping focus), and compiled but not
-  run for ARM64. A real digitizer, its palm rejection and its display mapping are untested.
+  (three displays, mixed scales, negative coordinates), while the windows still refused focus, and
+  compiled but not run for ARM64. A first tap that also activates the window, a real digitizer,
+  its palm rejection and its display mapping are untested.
 - **Two physical displays**: the VM now has two virtual monitors next to its main display, but
   fullscreen placement on the panel and the external display, re-tiling and moving windows
   between displays have not been checked there or on the laptop yet.
