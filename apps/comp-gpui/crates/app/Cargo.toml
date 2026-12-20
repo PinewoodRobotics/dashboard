@@ -11,9 +11,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 dash-core = { path = "../dash-core" }
+drive-sim = { path = "../drive-sim" }
 futures = "0.3"
 gpui-kit = "0.9.1"
+host = { path = "../host" }
 image = { version = "0.25", default-features = false, features = ["gif", "png"] }
+protocol = { path = "../protocol" }
 serde_json = "1"
 unicode-segmentation = "1"
 

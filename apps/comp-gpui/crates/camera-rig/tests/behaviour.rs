@@ -544,6 +544,17 @@ fn losing_the_alliance_keeps_the_side_and_learning_it_swings_over() {
 }
 
 #[test]
+fn starting_on_a_leftover_pose_shows_the_robot_there() {
+    let here = input(Mode::Human, pose(5.0, 3.0, 2.8));
+    let leftover = RigInput {
+        pose_trusted: false,
+        ..here
+    };
+    assert_same_view(&settled(leftover), &settled(here), 1e-9, 1e-9, "leftover");
+    assert!(settled(leftover).robot.is_some());
+}
+
+#[test]
 fn starting_with_no_data_shows_the_parked_framing_and_no_robot() {
     let nothing = RigInput {
         pose: None,

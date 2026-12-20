@@ -260,17 +260,19 @@ impl CameraRig {
     }
 
     /// Moves the view on by `dt` seconds. The first call starts settled, in
-    /// the parked view if the mode is unknown.
+    /// the parked view if the mode is unknown, and around the robot even if
+    /// its pose is a leftover: there is no view yet to hold.
     pub fn advance(&mut self, dt: f64, input: &RigInput) -> CameraView {
-        let pose = input
+        let newest = input
             .pose
-            .filter(|p| input.pose_trusted && [p.x, p.y, p.heading].iter().all(|v| v.is_finite()));
+            .filter(|p| [p.x, p.y, p.heading].iter().all(|v| v.is_finite()));
+        let pose = newest.filter(|_| input.pose_trusted);
         if let Some(is_red) = input.is_red {
             self.is_red = is_red;
         }
         let view = self.requested_view(input.mode);
         if !self.started {
-            self.start(view, pose);
+            self.start(view, newest);
             return self.view();
         }
         let elapsed = if dt.is_finite() { dt.max(0.0) } else { 0.0 };

@@ -1,14 +1,19 @@
-//! The values the screens show, as a plain struct seeded with demo values.
-//! NetworkTables will replace `MockData::demo_tick` later; screens only read
-//! these fields and write the user-facing settings back.
+//! The values the screens show, as a plain struct: filled by `nt_source` from
+//! a robot, by `demo`, or frozen for a fixture. Screens only read these
+//! fields and write the user-facing settings back.
 
 use std::time::Instant;
 
+use dash_core::autos::Pose;
+use dash_core::drive_state::{Drive, DriveAdapter};
+use dash_core::match_model::{
+    Aim, CONTROL_KEY, Clock, Header, Hub, LANE_KEY, MatchEvent, Phase,
+};
 use dash_core::nt;
-use dash_core::match_model::{Aim, Clock, Header, Hub, LANE_KEY, MatchEvent, Phase};
 use dash_core::request_state::{RequestTopics, Value};
 pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 
+use crate::demo::Moment;
 use crate::match_feed::MatchFeed;
 use crate::nt_source::NtLink;
 
@@ -38,6 +43,8 @@ pub struct MatchState {
     pub show_buffer: bool,
     /// The robot publishes the table at all (false: the No Robot Data fixture).
     pub published: bool,
+    /// `/FMSInfo/FMSControlData`.
+    pub control_word: Option<i64>,
 }
 
 impl MatchState {
@@ -86,6 +93,9 @@ impl MatchState {
         ];
         if let Some(red) = self.is_red_alliance {
             out.push(("is_red_alliance", Value::Bool(red)));
+        }
+        if let Some(word) = self.control_word {
+            out.push((CONTROL_KEY, Value::Int(word)));
         }
         out
     }
@@ -275,6 +285,9 @@ pub struct MockData {
     pub matchs: MatchState,
     /// The HUD's match model, fed from `matchs`, `pose` and `lane`.
     pub match_feed: MatchFeed,
+    /// Who drives the robot and where it is, for the 3D view and the warnings.
+    pub drive: Drive,
+    pub drive_adapter: DriveAdapter,
     pub connection: ConnectionSettings,
     pub visual: VisualSettings,
     /// The NT client's diagnostics (Settings tab); seeded in mock mode.
@@ -288,6 +301,7 @@ pub struct MockData {
     pub auto_selection: AutoSelection,
     pub demo_started: Instant,
     pub demo: bool,
+    pub demo_at: Moment,
     /// The live connection (`--nt-host` / `--nt-port`): the services talk to
     /// the robot through it instead of the mock link, and the mock robot
     /// does not answer requests.
@@ -311,6 +325,11 @@ pub enum Scenario {
     Stale,
     AutoAlign,
     AutoAlignReady,
+    /// Between autonomous and teleop.
+    AutoGap,
+    /// Disabled in teleop.
+    Disabled,
+    Estop,
 }
 
 impl Scenario {
@@ -331,6 +350,9 @@ impl Scenario {
             "stale" => Self::Stale,
             "auto_align" => Self::AutoAlign,
             "auto_align_ready" => Self::AutoAlignReady,
+            "auto_gap" => Self::AutoGap,
+            "disabled" => Self::Disabled,
+            "estop" => Self::Estop,
             _ => return None,
         })
     }
@@ -360,6 +382,7 @@ impl MatchState {
             show_shift_indicator: false,
             show_buffer: false,
             published: true,
+            control_word: None,
         }
     }
 }
@@ -375,6 +398,8 @@ impl MockData {
             } else {
                 Clock::frozen(10_000_000)
             }),
+            drive: Drive::default(),
+            drive_adapter: DriveAdapter::default(),
             connection: ConnectionSettings::default(),
             visual: VisualSettings::default(),
             nt: seed_diagnostics(),
@@ -396,6 +421,7 @@ impl MockData {
             auto_selection: AutoSelection::seed(),
             demo_started: now,
             demo: scenario == Scenario::Demo,
+            demo_at: Moment::after(0.0),
             nt_link: None,
         };
         data.apply(scenario);
@@ -426,8 +452,11 @@ impl MockData {
                 } else {
                     Phase::PostMatch
                 };
+                m.enabled = false;
             }
-            Scenario::Autonomous => {
+            Scenario::Autonomous | Scenario::AutoGap => {
+                m.enabled = scenario == Scenario::Autonomous;
+                m.autonomous = true;
                 m.phase = Phase::Autonomous;
                 m.hub = Hub::Both;
                 m.header = Header::Purple;
@@ -491,6 +520,11 @@ impl MockData {
                 self.nt = lost_diagnostics(&self.nt);
             }
             Scenario::LaneToast => shift_active(m),
+            Scenario::Disabled | Scenario::Estop => {
+                shift_active(m);
+                m.enabled = false;
+                m.control_word = Some(if scenario == Scenario::Estop { 0x28 } else { 0x20 });
+            }
         }
         self.sync_match();
         // The Godot fixtures' nt_link / nt_steps / match.advance_s, in order.
@@ -508,6 +542,7 @@ impl MockData {
             Scenario::Stale => {
                 self.match_feed.clock.advance_s(1.5);
                 self.match_feed.step();
+                self.refresh_drive();
             }
             _ => {}
         }
@@ -535,102 +570,72 @@ impl MockData {
         }
         events.extend(feed.publish(topics));
         events.extend(feed.step());
+        self.refresh_drive();
         events
     }
 
-    /// The demo match: 5 s of pre-match, then the 2026 timeline (20 s auto,
-    /// 10 s transition, four 25 s shifts, 30 s endgame), looping, with the
-    /// hub alternating per shift and a lane-alignment toggle every 12 s,
-    /// published like the robot's 20 ms loop. Returns whether the match model
-    /// raised an event; the HUD redraws every frame regardless.
+    /// Returns whether it changed.
+    pub fn refresh_drive(&mut self) -> bool {
+        let p = &self.pose;
+        let pose = p.valid.then(|| Pose::new(p.x_m, p.y_m, p.heading_rad));
+        let feed = &self.match_feed;
+        let drive = if self.demo {
+            self.demo_at.drive()
+        } else {
+            self.drive_adapter.update(&feed.model, pose, feed.now_us())
+        };
+        std::mem::replace(&mut self.drive, drive) != drive
+    }
+
+    /// Moves the demo on to now. Returns whether the match model raised an event; the HUD
+    /// redraws every frame regardless.
     pub fn demo_tick(&mut self) -> bool {
         if !self.demo {
             return false;
         }
-        let now = Instant::now();
-        const PRE: f64 = 5.0;
-        const AUTO: f64 = 20.0;
-        const TELEOP: f64 = 140.0;
-        const POST: f64 = 5.0;
-        let cycle = PRE + AUTO + TELEOP + POST;
-        let t = now.duration_since(self.demo_started).as_secs_f64() % cycle;
-        let mut m = MatchState::seed();
-        m.seq = self.matchs.seq + 1;
-        if t < PRE {
-            m.phase = Phase::PreMatch;
-        } else if t < PRE + AUTO {
-            let left = PRE + AUTO - t;
-            m.phase = Phase::Autonomous;
-            m.hub = Hub::Both;
-            m.header = Header::Purple;
-            m.aim = Aim::GpsAuto;
-            m.total_time_remaining_s = left + TELEOP;
-            m.period_time_remaining_s = left;
-            m.show_shift_indicator = true;
-        } else if t < PRE + AUTO + TELEOP {
-            let left = PRE + AUTO + TELEOP - t;
-            m.total_time_remaining_s = left;
-            m.period_time_remaining_s = left;
-            m.show_shift_indicator = true;
-            if left > 130.0 {
-                m.phase = Phase::Transition;
-                m.hub = Hub::Both;
-                m.header = Header::Green;
-                m.aim = Aim::ManualAiming;
-                m.period_time_remaining_s = left - 130.0;
-                m.shift_time_remaining_s = left - 130.0;
-                m.shift_time_with_buffer_s = left - 130.0;
-            } else if left > 30.0 {
-                let into = 130.0 - left;
-                let shift = (into / 25.0) as usize;
-                let shift_left = 25.0 - (into - shift as f64 * 25.0);
-                m.phase =
-                    [Phase::Shift1, Phase::Shift2, Phase::Shift3, Phase::Shift4][shift.min(3)];
-                let ours = shift % 2 == 0;
-                let in_buffer = !ours && shift_left > 22.0;
-                m.period_time_remaining_s = shift_left;
-                m.shift_time_remaining_s = shift_left;
-                m.aim = Aim::GpsAuto;
-                if ours {
-                    m.hub = Hub::Active;
-                    m.header = Header::Green;
-                    m.shift_time_with_buffer_s = shift_left + 3.0;
-                } else if in_buffer {
-                    m.hub = Hub::Warning;
-                    m.header = Header::Yellow;
-                    m.show_buffer = true;
-                    m.buffer_remaining_s = shift_left - 22.0;
-                } else {
-                    m.hub = Hub::Inactive;
-                    m.aim = Aim::ShooterDisabled;
-                }
-            } else {
-                m.phase = Phase::Endgame;
-                m.hub = Hub::Both;
-                m.header = Header::Green;
-                m.aim = Aim::ManualAiming;
-                m.show_shift_indicator = false;
-            }
-        } else {
-            m.phase = Phase::PostMatch;
+        let at = Moment::after(self.demo_started.elapsed().as_secs_f64());
+        let seq = self.matchs.seq + 1;
+        self.matchs = at.match_state();
+        self.matchs.seq = seq;
+        self.align = at.align();
+        self.lane = at.lane();
+        self.demo_at = at;
+        if let Some(pose) = at.drive().pose {
+            self.pose = RobotPose {
+                x_m: pose.x,
+                y_m: pose.y,
+                heading_rad: pose.heading,
+                valid: true,
+            };
         }
-        m.enabled = !matches!(m.phase, Phase::PreMatch | Phase::PostMatch);
-        self.lane.adjusting_velocity = Some(((t / 12.0) as u32) % 2 == 1);
-        self.matchs = m;
-        self.demo_drive(t);
         !self.sync_match().is_empty()
     }
+}
 
-    /// The demo robot laps an oval on the blue half and auto-aligns for the
-    /// last 7 s of every 25 s.
-    fn demo_drive(&mut self, t: f64) {
-        let a = std::f64::consts::TAU / 20.0 * t;
-        self.pose.x_m = 4.5 + 2.4 * a.cos();
-        self.pose.y_m = 4.03 + 2.2 * a.sin();
-        self.pose.heading_rad = (2.2 * a.cos()).atan2(-2.4 * a.sin());
-        let phase = t.rem_euclid(25.0);
-        self.align.active = phase > 18.0;
-        self.align.distance_m = ((25.0 - phase) / 7.0 * 2.0).max(0.0);
-        self.align.ready = self.align.distance_m < 0.5;
+#[cfg(test)]
+mod tests {
+    use dash_core::drive_state::DriveState;
+
+    use super::*;
+
+    #[test]
+    fn fixtures_say_who_drives() {
+        for (scenario, state) in [
+            (Scenario::PreMatch, Some(DriveState::Parked)),
+            (Scenario::Autonomous, Some(DriveState::Auto)),
+            (Scenario::AutoGap, Some(DriveState::Hold)),
+            (Scenario::ShiftActive, Some(DriveState::Human)),
+            (Scenario::Disabled, Some(DriveState::Fault)),
+            (Scenario::Estop, Some(DriveState::Estop)),
+            (Scenario::NtDisconnected, Some(DriveState::Human)),
+            (Scenario::Stale, Some(DriveState::Human)),
+            (Scenario::PostMatch, Some(DriveState::Parked)),
+            (Scenario::NoData, None),
+        ] {
+            let data = MockData::new(scenario);
+            assert_eq!(data.drive.state, state, "{scenario:?}");
+            let held = matches!(scenario, Scenario::NtDisconnected | Scenario::Stale);
+            assert_eq!(data.drive.pose_is_live, state.is_some() && !held, "{scenario:?}");
+        }
     }
 }

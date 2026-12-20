@@ -1,40 +1,30 @@
 use std::rc::Rc;
-use std::time::Instant;
 
 use dash_core::autos::AutosModel;
-use dash_core::match_model::time_format::{mm_ss_cc, nn_dd};
-use dash_core::match_model::{Aim, Banner, Header, LaneToast, TOAST_DURATION_S};
+use dash_core::match_model::{Aim, Banner, LaneToast, TOAST_DURATION_S};
 use dash_core::playback::{StartPoseCheck, StartPoseLevel};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-mod camera_overlay;
-mod minimap;
+mod clock;
+mod notice;
+pub mod scene;
 
 use crate::autos::AutoService;
 use crate::icons::{SF_ASCENT, SF_DESCENT, SF_SPACE, lucide, sf, sf_symbol};
 use crate::input;
-use crate::mock::MockData;
+use crate::hud::notice::{Warning, calm_chip, chip};
+use crate::hud::scene::Scene;
+use crate::mock::{AutoAlign, MockData};
 use crate::theme::{
-    ACCENT, BLACK, BLUE, CARD, ERROR, HUD_DESIGN, INTER, MONO, ORANGE, PURPLE, TOAST_BG,
-    TOAST_BORDER, WHITE, YELLOW, ZINC_300, ZINC_400, alpha, hex, tabular, u, weight,
+    ACCENT, BLACK, BLUE, ERROR, HUD_DESIGN, INTER, ORANGE, WHITE, ZINC_300, ZINC_400,
+    ZINC_500, alpha, hex, tabular, u, weight,
 };
-use crate::widgets::dpx;
 use crate::windows::ScreenKind;
 
-const FONT_TIMER_LARGE: f32 = 128.0;
-const FONT_TIMER_SMALL: f32 = 64.0;
-const HEADER_H: f32 = 180.0;
-const SHIFT_CENTER_Y: f32 = 335.5;
-const SHIFT_ICON_PX: f32 = 200.0;
-const BUFFER_POS: Point<f32> = Point { x: 975.0, y: 224.0 };
-const TOAST_OFFSET: f32 = 24.0;
-const TOAST_W: f32 = 356.0;
+const TOAST_LIFT: f32 = 50.0;
 const TOAST_ANIM_S: f64 = 0.4;
-/// Godot's Tokens.TEXT_DIM: the timers while the robot link is down or stale.
-const TEXT_DIM: Rgba = alpha(WHITE, 0.45);
-/// HudLayout.MINIMAP's top edge: the auto label sits just inside it.
-const AUTO_LABEL_TOP: f32 = 480.0 + 14.0;
+/// From the edges of the window.
+const MARGIN: f32 = 28.0;
 const START_AMBER: Rgba = hex(0xfbbf24);
 
 /// hhea ascender and descender per em, which set CSS `line-height: normal`
@@ -135,11 +125,11 @@ fn baseline_row(runs: Vec<Run>) -> (Div, f32) {
     (row, max_ascent)
 }
 
-/// MatchHUD.tsx, plus Godot's pre-match auto label and start pose chip.
+/// The main display: the robot on the field in 3D, and around its edges what MatchHUD.tsx showed.
 pub struct HudScreen {
     data: Entity<MockData>,
     autos: Option<Entity<AutoService>>,
-    minimap: minimap::Minimap,
+    scene: Scene,
 }
 
 impl HudScreen {
@@ -149,26 +139,18 @@ impl HudScreen {
         if let Some(a) = &autos {
             cx.observe(a, |_, _, cx| cx.notify()).detach();
         }
+        cx.on_release(|this, cx| this.scene.close(cx)).detach();
         Self {
             data,
             autos,
-            minimap: minimap::Minimap::new(),
+            scene: Scene::new(cx),
         }
-    }
-}
-
-fn header_color(h: Header) -> Option<Rgba> {
-    match h {
-        Header::Hidden => None,
-        Header::Green => Some(ACCENT),
-        Header::Yellow => Some(YELLOW),
-        Header::Purple => Some(PURPLE),
     }
 }
 
 fn aim_icon(aim: Aim) -> (u32, Rgba) {
     match aim {
-        Aim::ShooterDisabled => (sf::AIM_DISABLED, CARD),
+        Aim::ShooterDisabled => (sf::AIM_DISABLED, ZINC_500),
         Aim::GpsAuto => (sf::AIM_GPS, BLUE),
         Aim::ManualAiming => (sf::AIM_MANUAL, ORANGE),
     }
@@ -184,121 +166,90 @@ impl Render for HudScreen {
         if !feed.clock.is_frozen() {
             window.request_animation_frame();
         }
-        let text = if m.link_ok() { WHITE } else { TEXT_DIM };
-        let auto_model = self.autos.as_ref().map(|a| &a.read(cx).model);
-        let overlay = auto_model.and_then(|a| a.hud_overlay().cloned());
-        let label = auto_model.and_then(AutoLabel::of);
+        let state = data.drive.state;
+        let banner = m.banner();
+        let scene = self.scene.render(state, banner == Banner::None, window, cx);
 
-        let mut root = div()
+        let label = self
+            .autos
+            .as_ref()
+            .filter(|_| !data.demo)
+            .and_then(|autos| AutoLabel::of(&autos.read(cx).model));
+        let waiting = (state.is_none() && banner != Banner::None)
+            .then(|| calm_chip("unplug", notice::waiting(banner)));
+        let trouble = self.scene.trouble(cx).map(|text| calm_chip("box", text));
+        let bottom = div()
+            .absolute()
+            .left_0()
+            .bottom(u(MARGIN))
+            .w(u(HUD_DESIGN.width))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(u(10.))
+            .children(label.map(AutoLabel::render))
+            .children(waiting)
+            .children(trouble);
+
+        let toast =
+            toast_motion(&m.toast, now_us).map(|motion| lane_toast(m.toast.visible_on, motion));
+        let corner = div()
+            .absolute()
+            .right(u(MARGIN))
+            .top(u(MARGIN))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(u(12.))
+            .children(data.demo.then(|| {
+                chip("play", "DEMO", START_AMBER)
+                    .font_weight(weight(700))
+                    .border_color(START_AMBER)
+            }))
+            .children(align_chip(&data.align))
+            .children(toast);
+
+        let root = div()
             .relative()
             .w(u(HUD_DESIGN.width))
             .h(u(HUD_DESIGN.height))
             .overflow_hidden()
-            .bg(BLACK)
             .font_family(INTER)
-            .text_color(WHITE);
-
-        root = root.child(
-            self.minimap
-                .render(data, overlay.as_ref(), Instant::now(), window),
-        );
-
-        if m.show_shift_indicator {
-            let shift = m.shift_display(now_us);
-            if let Some(b) = shift.buffer {
-                let (int, dec) = nn_dd(b);
-                let (row, _) = baseline_row(vec![
-                    run(int, MONO, MONO_M, FONT_TIMER_SMALL, text),
-                    run(dec, MONO, MONO_M, FONT_TIMER_SMALL, text),
-                    run(" with buffer", INTER, INTER_M, FONT_TIMER_SMALL, text),
-                ]);
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(u(BUFFER_POS.x))
-                        .top(u(BUFFER_POS.y))
-                        .child(row),
-                );
-            }
-            let (icon, color) = aim_icon(m.aim);
-            let (int, dec) = nn_dd(shift.main);
-            let space_line = (SF_M.ascent + SF_M.descent) * SHIFT_ICON_PX;
-            let mut runs = Vec::from(symbol_runs(icon, SHIFT_ICON_PX, color));
-            runs.push(run(int, MONO, MONO_M, FONT_TIMER_LARGE, text));
-            runs.push(run(dec, MONO, MONO_M, FONT_TIMER_SMALL, text));
-            let (row, _) = baseline_row(runs);
-            let top = SHIFT_CENTER_Y - space_line / 2.0;
-            root = root.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(u(top))
-                    .w(u(HUD_DESIGN.width))
-                    .flex()
-                    .justify_center()
-                    .child(row),
-            );
-        }
-
-        let header = header_color(m.header);
-        let (mmss, cc) = mm_ss_cc(m.total_display(now_us));
-        let (timer, _) = baseline_row(vec![
-            run(mmss, MONO, MONO_M, FONT_TIMER_LARGE, text),
-            run(cc, MONO, MONO_M, FONT_TIMER_SMALL, text),
-        ]);
-        let timer_line = (MONO_M.ascent + MONO_M.descent) * FONT_TIMER_LARGE;
-        root = root.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(u(HUD_DESIGN.width))
-                .h(u(HEADER_H))
-                .when_some(header, |d, c| d.bg(c))
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(u((HEADER_H - timer_line) / 2.0))
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(timer),
-                ),
-        );
-
-        if let Some(label) = label {
-            root = root.child(label.render());
-        }
-
-        if let Some(overlay) = camera_overlay::render(data, Instant::now(), window) {
-            root = root.child(overlay);
-        }
-
-        if let Some(motion) = toast_motion(&m.toast, now_us) {
-            root = root.child(lane_toast(m.toast.visible_on, motion, window));
-        }
-
-        let banner_kind = m.banner();
-        if banner_kind != Banner::None {
-            root = root.child(banner(banner_kind));
-        }
+            .text_color(WHITE)
+            .child(clock::render(m, now_us))
+            .child(corner)
+            .child(bottom)
+            .children(Warning::of(state, banner).map(Warning::render));
 
         let data = self.data.clone();
-        root = root
+        let root = root
             .child(crate::touch_test::layer(ScreenKind::Hud, HUD_DESIGN, window, cx))
             .child(crate::debug_overlay::layer(&data, window, cx));
 
         let observer: input::Observer = Rc::new(|_, _, _| {});
         div()
+            .relative()
             .size_full()
             .bg(BLACK)
+            .child(scene)
             .child(input::install_root(root, observer))
     }
 }
 
-/// Godot's HUD AutoLabel and StartChip over the top of the minimap: the
-/// pre-match auto (or "Preview" with the playback time while the HUD mirrors
+/// CameraOverlay.tsx's status line. Its camera picture has never been ported.
+fn align_chip(align: &AutoAlign) -> Option<Div> {
+    if !align.active {
+        return None;
+    }
+    Some(if align.ready {
+        chip("crosshair", "Ready to auto align", ACCENT)
+    } else {
+        let text = format!("{:.1} m from the target", align.distance_m);
+        chip("crosshair", text, WHITE).font_features(tabular())
+    })
+}
+
+/// Godot's HUD AutoLabel and StartChip: the pre-match auto (or "Preview" with the playback time while the HUD mirrors
 /// the touchscreen preview), and below it the start pose check.
 #[derive(Clone, Debug, PartialEq)]
 struct AutoLabel {
@@ -401,10 +352,6 @@ impl AutoLabel {
                 .child(text(c.text(), 24., 600, col).font_features(tabular()))
         });
         div()
-            .absolute()
-            .left_0()
-            .top(u(AUTO_LABEL_TOP))
-            .w(u(HUD_DESIGN.width))
             .flex()
             .flex_col()
             .items_center()
@@ -442,66 +389,16 @@ fn toast_motion(t: &LaneToast, now_us: i64) -> Option<(f32, f32)> {
     Some((p, 1.0 - p))
 }
 
-/// Sonner's default toast metrics and motion with the web Toaster's classes
-/// (components/ui/sonner.tsx, MatchHUD.tsx).
-fn lane_toast(on: bool, (shown, lift): (f32, f32), window: &Window) -> impl IntoElement {
-    let color = if on { ACCENT } else { ERROR };
-    let height = 16.0 * 2.0 + 19.5 + 2.0;
-    let icon = if on {
-        "sonner/success.svg"
+fn lane_toast(on: bool, (shown, lift): (f32, f32)) -> impl IntoElement {
+    let (icon, text, color) = if on {
+        ("circle-check", "Lane Alignment ON", ACCENT)
     } else {
-        "sonner/error.svg"
+        ("x", "Lane Alignment OFF", ERROR)
     };
-    let shadow: Hsla = crate::theme::alpha(BLACK, 0.1).into();
-    div()
-        .absolute()
-        .left(u(TOAST_OFFSET))
-        .top(u(TOAST_OFFSET - lift * height))
-        .w(u(TOAST_W))
+    chip(icon, text, color)
+        .relative()
+        .top(u(-lift * TOAST_LIFT))
         .opacity(shown)
-        .flex()
-        .items_center()
-        .gap(u(6.))
-        .p(u(16.))
-        .rounded(u(8.))
-        .border(u(1.))
-        .border_color(TOAST_BORDER)
-        .bg(TOAST_BG)
-        .shadow(vec![
-            BoxShadow::new(px(0.), dpx(window, 10.), shadow)
-                .blur_radius(dpx(window, 15.))
-                .spread_radius(dpx(window, -3.)),
-            BoxShadow::new(px(0.), dpx(window, 4.), shadow)
-                .blur_radius(dpx(window, 6.))
-                .spread_radius(dpx(window, -4.)),
-        ])
-        .text_color(color)
-        .text_size(u(13.))
-        .line_height(u(19.5))
-        .child(
-            div()
-                .flex_none()
-                .ml(u(-3.))
-                .mr(u(4.))
-                .size(u(16.))
-                .child(svg().path(icon).size(u(16.)).text_color(color)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(u(8.))
-                .child(sf_symbol(sf::LANE_ALIGNMENT, 16.8, color))
-                .child(
-                    div()
-                        .font_weight(weight(500))
-                        .child(format!("Lane Alignment {}", if on { "ON" } else { "OFF" })),
-                ),
-        )
-}
-
-fn banner(kind: Banner) -> impl IntoElement {
-    crate::widgets::status_pill(HUD_DESIGN, kind.text())
 }
 
 #[cfg(test)]
@@ -509,7 +406,8 @@ mod tests {
     use dash_core::match_model::{Header, LaneToast};
     use dash_core::request_state::Value;
 
-    use super::{header_color, toast_motion};
+    use super::clock::header_colors;
+    use super::toast_motion;
 
     #[test]
     fn header_colors_and_visibility() {
@@ -521,7 +419,7 @@ mod tests {
             (7, None),
         ];
         for (v, rgb) in want {
-            let got = header_color(Header::from_value(&Value::Int(v)));
+            let got = header_colors(Header::from_value(&Value::Int(v))).map(|(fill, _)| fill);
             assert_eq!(got, rgb.map(crate::theme::hex), "header_color {v}");
         }
     }

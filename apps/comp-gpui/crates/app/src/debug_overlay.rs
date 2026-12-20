@@ -100,6 +100,11 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
         })
         .collect();
 
+    out.push(row(
+        dash_core::nt::topics::FMS_CONTROL_DATA,
+        "int",
+        m.control_word.map(Value::Int),
+    ));
     let p = &d.pathplanner;
     let sel = &d.auto_selection.link;
     out.extend([
@@ -379,7 +384,7 @@ mod tests {
         let d = MockData::new(Scenario::ShiftActive);
         let rows = topics(&d);
         assert_eq!(rows.iter().filter(|r| r.name.starts_with(MATCH)).count(), 28);
-        assert_eq!(rows.len(), 28 + 3 + 1 + 4 + 2);
+        assert_eq!(rows.len(), 28 + 3 + 1 + 1 + 4 + 2);
         assert!(rows.windows(2).all(|w| w[0].name < w[1].name));
         let camera = rows.iter().find(|r| r.name.ends_with("camera_topic")).unwrap();
         assert!(camera.value.is_none(), "the FIR robot never publishes it");

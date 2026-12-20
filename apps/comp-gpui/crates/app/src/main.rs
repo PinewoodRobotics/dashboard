@@ -5,6 +5,7 @@ mod assets;
 mod autos;
 mod cover_screen;
 mod debug_overlay;
+mod demo;
 mod dev_script;
 mod edge_swipes;
 mod hud;
@@ -13,6 +14,7 @@ mod input;
 mod match_feed;
 mod mock;
 mod nt_source;
+mod robot3d;
 mod screen;
 mod settings;
 mod theme;
@@ -45,12 +47,13 @@ struct Args {
     script: Vec<dev_script::Step>,
     nt_host: Option<String>,
     nt_port: Option<u16>,
+    live: bool,
     settings: Option<PathBuf>,
     auto_fixture: Option<autos::Fixture>,
 }
 
-const USAGE: &str = "usage: comp-gpui [--screen=both|hud|touch] [--fixture=NAME] [--tab=ID] [--tray] \
-[--nt-down] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
+const USAGE: &str = "usage: comp-gpui [--live | --demo] [--screen=both|hud|touch] [--fixture=NAME] \
+[--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
 [--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH]";
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -66,6 +69,7 @@ fn parse_args() -> anyhow::Result<Args> {
         script: Vec::new(),
         nt_host: None,
         nt_port: None,
+        live: false,
         settings: None,
         auto_fixture: None,
     };
@@ -94,6 +98,9 @@ fn parse_args() -> anyhow::Result<Args> {
                     Some(TabId::parse(id).ok_or_else(|| anyhow::anyhow!("unknown tab {id}"))?)
             }
             ("--tray", None) => args.touch.tray = true,
+            ("--demo", None) => args.scenario = Scenario::Demo,
+            ("--live", None) => args.live = true,
+            ("--log-3d", Some(s)) => robot3d::log_every(Duration::from_secs_f32(s.parse()?)),
             ("--nt-down", None) => nt_down = true,
             ("--windowed", None) => args.windowed = true,
             ("--design-size", None) => args.design_px = true,
@@ -112,12 +119,21 @@ fn parse_args() -> anyhow::Result<Args> {
     if nt_down && args.scenario == Scenario::Demo {
         args.scenario = Scenario::NtDisconnected;
     }
+    args.live |= args.nt_host.is_some() || args.nt_port.is_some();
     Ok(args)
 }
 
 fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     input::set_mouse_as_touch(args.mouse_as_touch);
+    let renderer = args
+        .screens
+        .contains(&ScreenKind::Hud)
+        .then(|| {
+            hud::scene::prepare();
+            robot3d::launch()
+        })
+        .flatten();
     let loading = settings::load(settings::Options::new(
         args.settings.clone(),
         args.scenario != Scenario::Demo,
@@ -153,7 +169,7 @@ fn main() -> anyhow::Result<()> {
 
             let data = cx.new(|_| MockData::new(args.scenario));
             settings::install(&data, loading, cx);
-            if args.nt_host.is_some() || args.nt_port.is_some() {
+            if args.live {
                 let (host, port) = (args.nt_host.clone(), args.nt_port);
                 let mut source = data.update(cx, |d, _| nt_source::NtSource::start(d, host, port));
                 let data = data.clone();
@@ -188,6 +204,9 @@ fn main() -> anyhow::Result<()> {
             }
 
             autos::init(data.clone(), args.auto_fixture.clone(), cx);
+            if let Some(renderer) = renderer {
+                robot3d::install(renderer, data.clone(), autos::service(cx), cx);
+            }
             let opened = windows::open_all(
                 &data,
                 windows::OpenOptions {

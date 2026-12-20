@@ -10,7 +10,8 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use dash_core::match_model::{self, Aim, Header, Hub, LANE_KEY, Phase};
+use dash_core::match_model::{self, Aim, CONTROL_KEY, Header, Hub, LANE_KEY, Phase};
+use dash_core::drive_state::{Drive, DriveAdapter};
 use dash_core::nt::protocol::NtValue;
 use dash_core::nt::{self, Clock, NtService, topics};
 use dash_core::request_state::Value;
@@ -82,6 +83,7 @@ fn refresh(data: &mut MockData, v: &impl TopicView) {
     s.shift_time_with_buffer_s = f("shift_time_with_buffer_s", 0.0);
     s.buffer_remaining_s = f("buffer_remaining_s", 0.0);
     s.is_red_alliance = v.live_bool(&m("is_red_alliance"));
+    s.control_word = v.get(topics::FMS_CONTROL_DATA).and_then(NtValue::as_i64);
 
     let p = &data.pose;
     data.pose = RobotPose {
@@ -126,6 +128,8 @@ fn refresh(data: &mut MockData, v: &impl TopicView) {
 /// The topic-backed fields as they are before anything arrives.
 fn blank(data: &mut MockData) {
     data.demo = false;
+    data.drive = Drive::default();
+    data.drive_adapter = DriveAdapter::default();
     data.nt_connected = false;
     data.match_feed = MatchFeed::new(match_model::Clock::new());
     data.matchs = MatchState {
@@ -266,6 +270,7 @@ impl NtSource {
             let key = match v.name.strip_prefix(topics::MATCH_STATE_PREFIX) {
                 Some(key) => key,
                 None if &*v.name == topics::LANE_ADJUSTING_VELOCITY => LANE_KEY,
+                None if &*v.name == topics::FMS_CONTROL_DATA => CONTROL_KEY,
                 None => continue,
             };
             if let Some(value) = v.value.to_control_value() {
@@ -277,6 +282,7 @@ impl NtSource {
         if !pumped.is_empty() {
             refresh(data, &*nt);
         }
+        changed |= data.refresh_drive();
         let nt_connected = nt.is_ready();
         if nt_connected != data.nt_connected {
             data.nt_connected = nt_connected;
