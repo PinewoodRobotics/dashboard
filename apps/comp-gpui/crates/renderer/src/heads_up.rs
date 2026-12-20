@@ -8,6 +8,7 @@ use protocol::{DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPh
 
 use crate::centerline::Pose;
 use crate::field::Field;
+use crate::ground::Stance;
 use crate::look::CARPET_Y;
 use crate::model::{Model, ModelKey};
 use crate::path_line::PathLine;
@@ -27,6 +28,8 @@ pub struct HeadsUp {
     /// The last alliance that was known, like the rig's.
     is_red: Option<bool>,
     robot: Entity,
+    /// The robot itself, which leans with the ground under `robot`.
+    body: Entity,
     looks: RobotLooks,
     field: Field,
     path: PathLine,
@@ -40,6 +43,9 @@ impl HeadsUp {
         let robot = world
             .spawn((Transform::default(), Visibility::default()))
             .id();
+        let body = world
+            .spawn((Transform::default(), Visibility::default(), ChildOf(robot)))
+            .id();
         // The parked close-up is lit the same wherever the robot stands. Nothing else in the
         // scene takes light from entities.
         for light in stage::spawn_lights(StageKind::Robot, &layers, world) {
@@ -50,6 +56,7 @@ impl HeadsUp {
             drive: DriveState::UNKNOWN,
             is_red: None,
             robot,
+            body,
             looks: RobotLooks::default(),
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
@@ -62,7 +69,7 @@ impl HeadsUp {
         match key {
             ModelKey::Robot => {
                 let layers = StageKind::HeadsUp.layers();
-                let parent = stage::upright(self.robot, world);
+                let parent = stage::upright(self.body, world);
                 self.looks.add_model(model, parent, &layers, world);
             }
             ModelKey::Field => {
@@ -106,11 +113,17 @@ impl HeadsUp {
         self.path.update(dt, pose, &view.path, warm_up, world);
 
         let driving = view.field_opacity as f32;
-        let seen = self.seen_points(&view);
+        // Parked there is no field, so the robot does not lean on one either.
+        let stance = view.robot.map_or(Stance::default(), |robot| {
+            let place = frame::to_world(robot.x, robot.y);
+            Stance::at(place.x, place.z, robot.heading).scaled(view.field_opacity)
+        });
+        let raised = stance.height as f32;
+        let seen = self.seen_points(&view, raised);
         let eye = stage::vec3(view.position);
         let sight = view.robot.filter(|_| driving > 0.0).map(|robot| Sight {
             eye,
-            robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M),
+            robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
             points: &seen,
         });
         self.field.show(dt, driving, sight.as_ref(), warm_up, world);
@@ -132,6 +145,9 @@ impl HeadsUp {
             stage::robot_transform(robot.x, robot.y, robot.heading),
             visibility,
         ));
+        world
+            .entity_mut(self.body)
+            .insert(lean(stance, frame::yaw(robot.heading)));
 
         Shot {
             transform: Transform {
@@ -145,20 +161,29 @@ impl HeadsUp {
         }
     }
 
-    fn seen_points(&self, view: &CameraView) -> Vec<Vec3> {
+    fn seen_points(&self, view: &CameraView, raised: f32) -> Vec<Vec3> {
         let Some(robot) = view.robot else {
             return Vec::new();
         };
         let corners = [-ROBOT_HALF_M, ROBOT_HALF_M];
         let corners = corners.into_iter().flat_map(|x| corners.map(|y| (x, y)));
         let robot = corners.flat_map(|(x, y)| {
-            ROBOT_SEEN_M.map(|height| on_field(robot.x + x, robot.y + y, height))
+            ROBOT_SEEN_M.map(|height| on_field(robot.x + x, robot.y + y, height + raised))
         });
         let path = self.path.sight_points().into_iter();
         robot
             .chain(path.map(|[x, y]| on_field(x, y, 0.0)))
             .collect()
     }
+}
+
+/// Puts the robot's wheels on the plane of `stance`, inside an entity that is turned by `yaw`.
+fn lean(stance: Stance, yaw: f64) -> Transform {
+    let yaw = Quat::from_rotation_y(yaw as f32);
+    let rotation = yaw.inverse() * Quat::from_rotation_z(stance.slope.atan() as f32) * yaw;
+    let wheels = Vec3::Y * CARPET_Y;
+    Transform::from_translation(wheels + Vec3::Y * stance.height as f32 - rotation * wheels)
+        .with_rotation(rotation)
 }
 
 fn on_field(x: f64, y: f64, height: f32) -> Vec3 {
@@ -219,5 +244,32 @@ fn rig_input(drive: &DriveState) -> RigInput {
             DriveMode::Parked => Mode::Parked,
             DriveMode::Unknown => Mode::Unknown,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_leaning_robot_stands_on_the_plane_of_its_stance() {
+        let stance = Stance {
+            height: 0.1,
+            slope: 0.2,
+        };
+        for heading in [0.0, 0.7, -2.0] {
+            let pose = stage::robot_transform(5.0, 2.0, heading);
+            let body = pose * lean(stance, frame::yaw(heading));
+            for wheel in [Vec3::ZERO, Vec3::X, Vec3::Z] {
+                let at = body * (wheel * 0.3 + Vec3::Y * CARPET_Y);
+                let plane = 0.1 + 0.2 * (at.x - pose.translation.x) + CARPET_Y;
+                assert!((at.y - plane).abs() < 1e-5, "{heading}: {at} {plane}");
+            }
+        }
+        let level = lean(Stance::default(), 1.0);
+        assert!(
+            level.translation.length() < 1e-6
+                && level.rotation.angle_between(Quat::IDENTITY) < 1e-3
+        );
     }
 }

@@ -86,7 +86,7 @@ fn flat_vertex(@builtin(instance_index) instance: u32, @location(0) position: ve
     let world_from_local = get_world_from_local(instance);
     var world = mesh_position_local_to_world(world_from_local, vec4(position, 1.0));
     @if(ROBOT_SHADOW)
-    world.y = CARPET_Y + ROBOT_SHADOW_LIFT + bump_height(world_from_local[3].xz);
+    world.y = CARPET_Y + ROBOT_SHADOW_LIFT + bump_height(world.xz);
 
     var out: FlatFragment;
     out.clip = position_world_to_clip(world.xyz);

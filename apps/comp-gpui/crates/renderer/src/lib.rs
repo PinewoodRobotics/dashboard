@@ -10,6 +10,7 @@ mod debug_log;
 mod engine;
 mod field;
 mod field_parts;
+mod ground;
 mod heads_up;
 mod link;
 mod look;

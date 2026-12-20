@@ -29,6 +29,8 @@ const LOOK: Handle<Shader> = uuid_handle!("5f0f8f2b-6a0d-4b0e-a3a5-3d1f2c8b7e10"
 
 const FLOOR_M: f32 = 120.0;
 const ROBOT_SHADOW_M: f32 = 2.6;
+/// Enough that it bends over the ridge of a bump.
+const ROBOT_SHADOW_CUTS: u32 = 79;
 const FOOTPRINT_X_M: (f32, f32) = (3.05, 4.24);
 const FOOTPRINT_Z_M: f32 = 1.17;
 const FOOTPRINT_LIFT_M: f32 = 0.003;
@@ -303,7 +305,7 @@ impl Field {
             rest: Vec::new(),
             structures: Vec::new(),
         };
-        let floor = square(Vec2::splat(FLOOR_M), world);
+        let floor = square(Vec2::splat(FLOOR_M), 0, world);
         let carpet = Transform::from_xyz(0.0, CARPET_Y, 0.0);
         field.floor.passes = [Pass::Solid, Pass::Depth, Pass::Surface]
             .map(|pass| {
@@ -311,7 +313,7 @@ impl Field {
                 (pass, field.spawn(&floor, shape, pass, carpet, world))
             })
             .to_vec();
-        let shadow = square(Vec2::splat(ROBOT_SHADOW_M), world);
+        let shadow = square(Vec2::splat(ROBOT_SHADOW_M), ROBOT_SHADOW_CUTS, world);
         field.robot_shadow = field.spawn(
             &shadow,
             Shape::RobotShadow,
@@ -403,7 +405,7 @@ impl Field {
             .map(|(kind, low, high, layers)| {
                 let footprint = (kind == Kind::Hub).then(|| {
                     let (near, far) = FOOTPRINT_X_M;
-                    let mesh = square(Vec2::new(far - near, FOOTPRINT_Z_M), world);
+                    let mesh = square(Vec2::new(far - near, FOOTPRINT_Z_M), 0, world);
                     let middle = low.midpoint(high).x.signum() * (near + far) / 2.0;
                     let place = Transform::from_xyz(middle, CARPET_Y + FOOTPRINT_LIFT_M, 0.0);
                     self.spawn(&mesh, Shape::Footprint, Pass::Surface, place, world)
@@ -477,7 +479,8 @@ impl Field {
     }
 }
 
-fn square(size: Vec2, world: &mut World) -> Handle<Mesh> {
-    let mesh = Mesh::from(Plane3d::new(Vec3::Y, size / 2.0));
+fn square(size: Vec2, cuts: u32, world: &mut World) -> Handle<Mesh> {
+    let mesh = Plane3d::new(Vec3::Y, size / 2.0).mesh().subdivisions(cuts);
+    let mesh = Mesh::from(mesh);
     world.resource_mut::<Assets<Mesh>>().add(mesh)
 }

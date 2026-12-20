@@ -5,7 +5,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import package::renderer::look::{CARPET_Y, KEY_DIRECTION, from_srgb, light};
+import package::renderer::look::{CARPET_Y, KEY_DIRECTION, from_srgb, height_under_robot, light};
 
 const AMBIENT = 0.45;
 const SHINE = 0.08;
@@ -19,7 +19,8 @@ const FULLY_LIT_M = 0.35;
 fn driving_color(tag: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var color = from_srgb(unpack4x8unorm(tag).rgb) * light(normal, AMBIENT);
     if tag >> 31u == 0u {
-        color *= mix(LOWEST, 1.0, smoothstep(0.0, FULLY_LIT_M, position.y - CARPET_Y));
+        let height = position.y - CARPET_Y - height_under_robot(position.xz);
+        color *= mix(LOWEST, 1.0, smoothstep(0.0, FULLY_LIT_M, height));
     }
     let halfway = normalize(normalize(view.world_position - position) + KEY_DIRECTION);
     return color + SHINE * pow(max(dot(normal, halfway), 0.0), SHINE_POWER);

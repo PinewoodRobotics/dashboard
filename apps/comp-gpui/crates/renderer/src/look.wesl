@@ -40,15 +40,36 @@ fn dithered(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     return color + 0.9 * noise * srgb_step;
 }
 
-// Height above the carpet of the bump that robots drive over, 0 beside it.
-fn bump_height(field: vec2<f32>) -> f32 {
-    let across = abs(field.y);
-    let from_ridge = abs(abs(field.x) - 3.645);
-    if across < 0.55 || across > 2.47 || from_ridge > 0.605 {
+// The bumps that robots drive over, as in ground.rs.
+const RIDGE_X_M = 3.645;
+const FOOT_M = 0.605;
+const EDGE_M = 0.565;
+const EDGE_HEIGHT_M = 0.0165;
+const SLOPE = 0.265;
+const LEVEL_FROM_M = 2.5;
+const LEVEL_AT_M = 2.95;
+
+fn ramp_height(x: f32) -> f32 {
+    let from_ridge = abs(abs(x) - RIDGE_X_M);
+    if from_ridge > FOOT_M {
         return 0.0;
     }
-    if from_ridge > 0.565 {
-        return 0.0165 * (0.605 - from_ridge) / 0.04;
+    if from_ridge > EDGE_M {
+        return EDGE_HEIGHT_M * (FOOT_M - from_ridge) / (FOOT_M - EDGE_M);
     }
-    return 0.0165 + 0.265 * (0.565 - from_ridge);
+    return EDGE_HEIGHT_M + SLOPE * (EDGE_M - from_ridge);
+}
+
+// Height above the carpet of the bump, 0 beside it.
+fn bump_height(field: vec2<f32>) -> f32 {
+    let across = abs(field.y);
+    if across < 0.55 || across > 2.47 {
+        return 0.0;
+    }
+    return ramp_height(field.x);
+}
+
+// The same for what does not lie on the bump but stands on it, without its sheer ends.
+fn height_under_robot(field: vec2<f32>) -> f32 {
+    return ramp_height(field.x) * (1.0 - smoothstep(LEVEL_FROM_M, LEVEL_AT_M, abs(field.y)));
 }
