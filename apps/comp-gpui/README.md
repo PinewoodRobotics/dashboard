@@ -198,6 +198,13 @@ host sends with `Bridge3d::set_drive` and `set_planned_path`. Only `drive-sim` f
   them by position, so it fits the 2026 field only.
 - `field-contact-shadow.png`, the darker carpet beside structures, is baked from the 2026 field too.
 - The path is 0.70 m wide. A replan within 15 cm slides into place, any other crossfades.
+- One finger or the left mouse button turns the view around the robot, two fingers, the wheel or a
+  trackpad pinch zoom it. It holds while a finger is down, and goes home 1 s after the last one
+  lifts. The glide and return are the Electron dashboard's (`camera-rig/src/peek.rs`). A person
+  driving can turn it 60 degrees to either side, AI and parked all the way round. A change of mode
+  or alliance ends it, and fingers still down then do nothing until they are put down again.
+- `--demo-peek` with `--demo-drive` plays scripted touches through the window (`render_run --peek`
+  does so offscreen), and `PWRUP_GODOT_ARGS=--log-camera` prints the camera's angles every frame.
 
 GPU ms per frame over the simulated run at 1920x1080, drawn back to back, median / p95 (M1 Pro,
 2026-12-20): 10.6 / 11.6 before this look, 7.7 / 8.6 with it. The table below is from before it.
