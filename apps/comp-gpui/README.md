@@ -179,12 +179,28 @@ average 6 to 13).
 target/release/host --renderer bevy --heads-up --demo-drive    # 1920x1080, simulated run, looped
 cargo run --release -p renderer --example render_run -- OUT_DIR --stills 5,11 \
   --robot $PWRUP_ROBOT_GLB --field $PWRUP_FIELD_GLB            # offscreen MP4 and PNGs; --red for red
+cargo run --release -p renderer --example driving_look -- OUT_DIR \
+  --robot $PWRUP_ROBOT_GLB --field $PWRUP_FIELD_GLB            # the four poses the look was designed at
 ```
+
+`render_run --timing` prints the GPU and CPU time per frame instead, and `--renderer PATH` runs
+another build of `comp-renderer`.
 
 Field and robot in one view, with `camera-rig` choosing the camera, the field fade and the path
 color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `PlannedPath`, which the
 host sends with `Bridge3d::set_drive` and `set_planned_path`. Only `drive-sim` feeds them so far.
-Parts of the field near the camera, or between it and the robot, dissolve.
+
+- The dark driving look is computed in `look.wesl` and drawn without tone mapping, so a color in the
+  code is that color on the screen. `look.rs` holds the palette, `camera-rig`'s settings the cameras
+  and the path colors.
+- A hub, tower, trench or wall fades out as a whole when it blocks the robot, goes down to 12% when
+  it stands over the path, and is gone before the camera swings through it. `field_parts.rs` finds
+  them by position, so it fits the 2026 field only.
+- `field-contact-shadow.png`, the darker carpet beside structures, is baked from the 2026 field too.
+- The path is 0.70 m wide. A replan within 15 cm slides into place, any other crossfades.
+
+GPU ms per frame over the simulated run at 1920x1080, drawn back to back, median / p95 (M1 Pro,
+2026-12-20): 10.6 / 11.6 before this look, 7.7 / 8.6 with it. The table below is from before it.
 
 M1 Pro, 120 Hz display, MSAA 2x, merged models, window in front, 2026-12-20. Two 37 s runs each on a
 quiet machine, from a trace of every presented frame. GPU use comes from two further runs:
