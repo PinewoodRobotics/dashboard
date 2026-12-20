@@ -56,6 +56,8 @@ pub fn current_choice(
     let (tone, icon, status) = if !link.connected() {
         let text = if sync.enforceable() {
             "No robot connection: sent once it connects"
+        } else if sync.held_back() {
+            "No robot connection: sent once a robot has this auto"
         } else {
             "No robot connection"
         };
@@ -72,7 +74,13 @@ pub fn current_choice(
             "bot",
             "Set on the robot, not chosen here".to_owned(),
         )
-    } else if sync.awaiting_robot_list() {
+    } else if sync.unavailable() {
+        (
+            Tone::Bad,
+            "triangle-alert",
+            "Not available on this robot".to_owned(),
+        )
+    } else if sync.held_back() {
         (
             Tone::Wait,
             "clock-alert",
@@ -205,6 +213,24 @@ mod tests {
         let mut link = up(Some("Left"));
         link.set(PP_SELECTED_AUTO_VALID, Value::Bool(false));
         assert_eq!(choice("Left", &link).tone, Tone::Bad);
+    }
+
+    #[test]
+    fn a_choice_this_robot_lacks_is_shown_as_unavailable() {
+        let mut link = up(Some("Right"));
+        assert_eq!(
+            choice("New", &link).status,
+            "Held back until the robot lists this auto"
+        );
+        link.set(PP_VALID_AUTOS, Value::StringArray(vec!["Right".into()]));
+        let c = choice("New", &link);
+        assert_eq!((c.name.as_str(), c.tone), ("New", Tone::Bad));
+        assert_eq!(c.status, "Not available on this robot");
+        link.up = false;
+        assert_eq!(
+            choice("New", &link).status,
+            "No robot connection: sent once a robot has this auto"
+        );
     }
 
     #[test]

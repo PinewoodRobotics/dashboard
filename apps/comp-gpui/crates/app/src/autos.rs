@@ -536,6 +536,8 @@ impl AutoService {
                 s.conflict,
                 s.selected.clone(),
                 s.robot_names.clone(),
+                s.held_back(),
+                s.unavailable(),
             )
         };
         let shown_before = shown(sync);

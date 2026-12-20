@@ -19,8 +19,8 @@ pub const FLICKER_WINDOW_US: i64 = 10_000_000;
 pub const FLICKER_THRESHOLD: usize = 10;
 pub const PENDING_TIMEOUT_US: i64 = 1_500_000;
 /// Robot code that never publishes ValidNames/Autos: once its State has been
-/// live this long without the list, a stored choice outside the export is
-/// dropped, as it was before robot-only autos existed.
+/// live this long without the list, a choice outside the export counts as
+/// unavailable on it.
 pub const ROBOT_LIST_WAIT_US: i64 = 3_000_000;
 
 pub const LOCK_TOPIC: &str = "/matchhud/state/enabled";
@@ -119,6 +119,10 @@ pub struct AutoSelectionSync {
     prev_robot: String,
     mismatch_us: VecDeque<i64>,
     known_since_us: Option<i64>,
+    /// `robot_names` came from the current connection, not an earlier robot.
+    robot_listed: bool,
+    /// This robot's list has arrived, or it has had long enough to send one.
+    robot_list_settled: bool,
     events: Vec<SyncEvent>,
 }
 
@@ -142,6 +146,8 @@ impl AutoSelectionSync {
             prev_robot: NONE.to_owned(),
             mismatch_us: VecDeque::new(),
             known_since_us: None,
+            robot_listed: false,
+            robot_list_settled: false,
             events: Vec::new(),
         }
     }
@@ -183,41 +189,34 @@ impl AutoSelectionSync {
     }
 
     /// A stored choice that matches neither the library nor the robot's list
-    /// is cleared; until the robot's list (or its absence) is known it waits,
-    /// unpublished.
+    /// is kept, unpublished, until a robot that lists it connects.
     pub fn set_library(&mut self, link: &dyn ControlLink, names: Vec<String>, now_us: i64) {
         self.names = names;
         self.resolve_selected(link, now_us);
     }
 
     fn resolve_selected(&mut self, link: &dyn ControlLink, now_us: i64) {
-        self.refresh_robot_names(link);
+        self.refresh_robot_names(link, now_us);
         if self.names.is_empty() || self.selected.is_empty() || self.selected == NONE {
             return;
         }
         let m = find_match(&self.selected, &self.names)
             .or_else(|| find_match(&self.selected, &self.robot_names))
             .map(str::to_owned);
-        match m {
-            None if self.robot_list_settled(link, now_us) => self.set_selected(String::new()),
-            Some(m) if m != self.selected => self.set_selected(m),
-            _ => {}
+        if let Some(m) = m {
+            self.set_selected(m);
         }
     }
 
-    fn robot_list_settled(&self, link: &dyn ControlLink, now_us: i64) -> bool {
-        self.robot_list_live(link)
-            || self
-                .known_since_us
-                .is_some_and(|k| now_us - k >= ROBOT_LIST_WAIT_US)
+    /// The choice is held back: neither the library nor the connected robot
+    /// has it, as far as is known yet.
+    pub fn held_back(&self) -> bool {
+        !self.selected.is_empty() && !self.enforceable()
     }
 
-    pub fn awaiting_robot_list(&self) -> bool {
-        if self.selected.is_empty() || self.selected == NONE {
-            return false;
-        }
-        find_match(&self.selected, &self.names).is_none()
-            && find_match(&self.selected, &self.robot_names).is_none()
+    /// The choice is held back because the connected robot does not have it.
+    pub fn unavailable(&self) -> bool {
+        self.held_back() && self.robot_list_settled
     }
 
     pub fn robot_list_live(&self, link: &dyn ControlLink) -> bool {
@@ -234,9 +233,18 @@ impl AutoSelectionSync {
         }
     }
 
-    fn refresh_robot_names(&mut self, link: &dyn ControlLink) {
+    fn refresh_robot_names(&mut self, link: &dyn ControlLink, now_us: i64) {
+        self.robot_listed &= link.connected();
         if self.robot_list_live(link) {
             self.robot_names = self.robot_list(link);
+            self.robot_listed = true;
+        }
+        self.robot_list_settled = self.robot_listed
+            || self
+                .known_since_us
+                .is_some_and(|k| now_us - k >= ROBOT_LIST_WAIT_US);
+        if self.robot_list_settled && !self.robot_listed {
+            self.robot_names.clear();
         }
     }
 
@@ -262,14 +270,14 @@ impl AutoSelectionSync {
     }
 
     /// Whether the choice may be published: No Auto, a library auto, or one
-    /// the robot lists.
+    /// the connected robot lists.
     pub fn enforceable(&self) -> bool {
         if self.selected.is_empty() {
             return false;
         }
         self.selected == NONE
             || find_match(&self.selected, &self.names).is_some()
-            || find_match(&self.selected, &self.robot_names).is_some()
+            || (self.robot_listed && find_match(&self.selected, &self.robot_names).is_some())
     }
 
     pub fn locked(&self, link: &dyn ControlLink) -> bool {
@@ -301,6 +309,9 @@ impl AutoSelectionSync {
         if let Some(local) = find_match(&self.selected, &all) {
             return local.to_owned();
         }
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
         if self.robot_known(link) {
             let r = self.robot_auto(link);
             if r == NONE {
@@ -327,9 +338,11 @@ impl AutoSelectionSync {
             choice.to_owned()
         };
         self.set_selected(s);
-        let wire = wire_name(&self.selected);
-        self.request.send(link, now_us, wire);
-        self.last_sync_us = now_us;
+        if self.enforceable() {
+            let wire = wire_name(&self.selected);
+            self.request.send(link, now_us, wire);
+            self.last_sync_us = now_us;
+        }
         true
     }
 
@@ -827,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn library_clears_unknown_and_fixes_case() {
+    fn library_keeps_unknown_and_fixes_case() {
         let mut w = World::new();
         let mut s = w.sync("Gone Auto");
         assert_eq!(
@@ -845,8 +858,10 @@ mod tests {
         );
         w.robot_list(&NAMES);
         w.update(&mut s);
-        assert_eq!(s.selected, "");
-        assert_eq!(selections(&mut s), vec![String::new()]);
+        w.tick(&mut s, 5.0);
+        assert!(s.unavailable());
+        assert_eq!(s.selected, "Gone Auto");
+        assert_eq!(selections(&mut s), Vec::<String>::new(), "nothing to save");
         assert_eq!(w.count(), 0);
         let s2 = w.sync("stay and shoot");
         assert_eq!(s2.selected, "Stay And Shoot");
@@ -855,23 +870,60 @@ mod tests {
     }
 
     #[test]
-    fn stored_choice_is_dropped_when_the_robot_never_lists_autos() {
+    fn stored_choice_is_unavailable_when_the_robot_never_lists_autos() {
         let mut w = World::new();
         let mut s = w.sync("Gone Auto");
-        assert!(s.awaiting_robot_list());
+        assert!(s.held_back());
         w.link.up = true;
         w.tick(&mut s, 5.0);
-        assert_eq!(
-            s.selected, "Gone Auto",
+        assert!(
+            !s.unavailable(),
             "a connection without the robot's State proves nothing"
         );
         w.state("Stay And Shoot");
         w.tick(&mut s, 2.0);
-        assert_eq!(s.selected, "Gone Auto", "the list may still be on its way");
+        assert!(!s.unavailable(), "the list may still be on its way");
         w.tick(&mut s, 1.5);
-        assert_eq!(s.selected, "", "robot code without ValidNames/Autos");
-        assert!(!s.awaiting_robot_list());
+        assert!(s.unavailable(), "robot code without ValidNames/Autos");
+        assert_eq!(s.selected, "Gone Auto");
         assert_eq!(w.count(), 0);
+    }
+
+    #[test]
+    fn a_robot_without_the_choice_neither_loses_nor_receives_it() {
+        let mut w = World::new();
+        let mut s = w.sync("New Auto");
+        w.link.up = true;
+        w.state("Stay And Shoot");
+        w.robot_list(&["New Auto"]);
+        w.update(&mut s);
+        assert_eq!(w.last().as_deref(), Some("New Auto"));
+        let sent = w.count();
+
+        w.link.up = false;
+        w.update(&mut s);
+        w.link.values.remove(PP_VALID_AUTOS);
+        w.link.up = true;
+        w.tick(&mut s, 1.0);
+        assert_eq!(w.count(), sent, "the last robot's list proves nothing here");
+        w.robot_list(&NAMES);
+        w.tick(&mut s, 5.0);
+        assert!(s.unavailable());
+        assert_eq!(s.active_name(&w.link), "New Auto", "not the robot's auto");
+        assert!(s.select(&mut w.link, "New Auto", w.now));
+        assert!(!s.resync(&mut w.link, w.now));
+        assert_eq!(w.count(), sent);
+        assert_eq!(s.selected, "New Auto");
+        assert_eq!(selections(&mut s), Vec::<String>::new());
+
+        w.link.up = false;
+        w.update(&mut s);
+        assert!(!s.unavailable());
+        w.robot_list(&["New Auto"]);
+        w.link.up = true;
+        w.tick(&mut s, 0.1);
+        assert_eq!(w.count(), sent + 1, "requested again");
+        assert_eq!(w.last().as_deref(), Some("New Auto"));
     }
 
     #[test]
@@ -882,10 +934,11 @@ mod tests {
         w.robot_list(&["New Auto"]);
         let mut s = w.sync("New Auto");
         w.update(&mut s);
-        assert!(!s.awaiting_robot_list());
+        assert!(!s.held_back());
         w.link.values.remove(PP_VALID_AUTOS);
         w.tick(&mut s, 5.0);
         assert_eq!(s.selected, "New Auto");
+        assert!(!s.held_back());
     }
 
     #[test]
@@ -995,8 +1048,8 @@ mod tests {
         assert_eq!(s.selected, "New Auto");
         assert_eq!(
             s.active_name(&w.link),
-            "",
-            "not highlighted before the robot lists it"
+            "New Auto",
+            "shown before the robot lists it"
         );
         w.link.up = true;
         w.state("NONE");

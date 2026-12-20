@@ -45,7 +45,10 @@ const ROBOT_ONLY_DESC: &str = "On the robot: no preview, not exported";
 const ROBOT_ONLY_DETAIL: &str =
     "The robot has this auto, but the dashboard's export does not, so there is no preview.";
 const UNCONFIRMED_DESC: &str = "Saved choice: not exported, robot list unknown";
-const UNCONFIRMED_DETAIL: &str = "Saved choice, not in the dashboard's export. Held back until the robot's auto list confirms it, dropped if the robot does not have it.";
+const UNCONFIRMED_DETAIL: &str =
+    "Saved choice, not in the dashboard's export. Held back until a robot that has it connects.";
+const UNAVAILABLE_DESC: &str = "Saved choice: not available on this robot";
+const UNAVAILABLE_DETAIL: &str = "Saved choice, not available on this robot. It stays saved and is sent when a robot that has it connects.";
 const PATHS_DIFFER: &str =
     "The robot's paths differ from this export: the preview may be out of date";
 const LOCK_TEXT: &str = "Auto selector locked while match is active.";
@@ -387,24 +390,32 @@ pub fn render(
             lib.display_name(n).to_owned()
         })
     };
-    let (robot_only, unconfirmed, active, robot_has, locked, conflict, selected, choice) = s
-        .read_link(cx, |sync, link| {
-            let active = sync.active_name(link);
-            (
-                sync.robot_only_names(),
-                if sync.awaiting_robot_list() {
-                    vec![sync.selected.clone()]
-                } else {
-                    Vec::new()
-                },
-                active.clone(),
-                sync.robot_known(link) && same_auto(&sync.robot_auto(link), &active),
-                sync.locked(link),
-                sync.conflict,
-                sync.selected.clone(),
-                current_choice(sync, link, title),
-            )
-        });
+    let (
+        robot_only,
+        unconfirmed,
+        unavailable,
+        active,
+        robot_has,
+        locked,
+        conflict,
+        selected,
+        choice,
+    ) = s.read_link(cx, |sync, link| {
+        let active = sync.active_name(link);
+        let robot_only = sync.robot_only_names();
+        let unlisted = sync.held_back() && find_match(&sync.selected, &robot_only).is_none();
+        (
+            robot_only,
+            unlisted.then(|| sync.selected.clone()),
+            sync.unavailable(),
+            active.clone(),
+            sync.robot_known(link) && same_auto(&sync.robot_auto(link), &active),
+            sync.locked(link),
+            sync.conflict,
+            sync.selected.clone(),
+            current_choice(sync, link, title),
+        )
+    });
     let confirmed = robot_has && choice.tone != Tone::Bad;
     let choice_title = if choice.name.is_empty() {
         "None chosen".to_owned()
@@ -445,6 +456,8 @@ pub fn render(
             title: n.clone(),
             desc: if robot_only.contains(n) {
                 ROBOT_ONLY_DESC
+            } else if unavailable {
+                UNAVAILABLE_DESC
             } else {
                 UNCONFIRMED_DESC
             }
@@ -491,6 +504,8 @@ pub fn render(
         NO_AUTO_DETAIL.to_owned()
     } else if robot_only.contains(&viewing) {
         ROBOT_ONLY_DETAIL.to_owned()
+    } else if is_extra && unavailable {
+        UNAVAILABLE_DETAIL.to_owned()
     } else if is_extra {
         UNCONFIRMED_DETAIL.to_owned()
     } else {
