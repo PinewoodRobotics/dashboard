@@ -16,6 +16,7 @@ use crate::mock::{AutoAlign, LaneSignal, MatchState};
 /// The simulated robot jumps back to its start when it starts over. By the end of this the view
 /// is parked, where that does not show.
 const STAND_S: f64 = 3.0;
+pub const LAP_S: f64 = DURATION_S + STAND_S;
 const LINK_LOST: std::ops::Range<f64> = 19.0..21.5;
 const GAP: std::ops::Range<f64> = 31.0..31.5;
 const AUTO_ALIGN: std::ops::Range<f64> = 4.0..7.0;
@@ -44,7 +45,7 @@ pub struct Moment(f64);
 
 impl Moment {
     pub fn after(elapsed_s: f64) -> Self {
-        Self(elapsed_s.rem_euclid(DURATION_S + STAND_S))
+        Self(elapsed_s.rem_euclid(LAP_S))
     }
 
     fn sim_t(self) -> f64 {
@@ -142,7 +143,7 @@ mod tests {
     use super::*;
 
     fn lap() -> impl Iterator<Item = Moment> {
-        (0..).map(|i| f64::from(i) * 0.02).take_while(|t| *t < DURATION_S + STAND_S).map(Moment)
+        (0..).map(|i| f64::from(i) * 0.02).take_while(|t| *t < LAP_S).map(Moment)
     }
 
     #[test]
@@ -171,6 +172,6 @@ mod tests {
         let parked = |at: &(f64, Drive)| at.1.state == Some(DriveState::Parked);
         assert!(states.iter().rev().take(140).all(parked));
         assert!(states.iter().take(90).all(parked));
-        assert_eq!(Moment::after(DURATION_S + STAND_S + 1.0), Moment(1.0));
+        assert_eq!(Moment::after(LAP_S + 1.0), Moment(1.0));
     }
 }

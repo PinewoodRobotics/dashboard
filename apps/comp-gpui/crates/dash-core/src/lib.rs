@@ -1,4 +1,5 @@
 pub mod autos;
+pub mod chime;
 pub mod dnd;
 pub mod drive_state;
 pub mod field;

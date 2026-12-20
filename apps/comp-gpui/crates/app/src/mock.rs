@@ -583,8 +583,8 @@ impl MockData {
         std::mem::replace(&mut self.drive, drive) != drive
     }
 
-    /// Moves the demo on to now. Returns whether the match model raised an event; the HUD
-    /// redraws every frame regardless.
+    /// Moves the demo on to now. Returns whether the match model raised an event or who drives
+    /// changed; the HUD redraws every frame regardless.
     pub fn demo_tick(&mut self) -> bool {
         if !self.demo {
             return false;
@@ -604,7 +604,8 @@ impl MockData {
                 valid: true,
             };
         }
-        !self.sync_match().is_empty()
+        let state = self.drive.state;
+        !self.sync_match().is_empty() || self.drive.state != state
     }
 }
 
@@ -633,5 +634,22 @@ mod tests {
             let held = matches!(scenario, Scenario::NtDisconnected | Scenario::Stale);
             assert_eq!(data.drive.pose_is_live, state.is_some() && !held, "{scenario:?}");
         }
+    }
+
+    #[test]
+    fn the_demo_tells_whenever_who_drives_changes() {
+        let mut data = MockData::new(Scenario::Demo);
+        let start = Instant::now();
+        let mut changes = 0;
+        for i in 0..(crate::demo::LAP_S / 0.02) as u32 {
+            data.demo_started = start - std::time::Duration::from_secs_f64(f64::from(i) * 0.02);
+            let before = data.drive.state;
+            let told = data.demo_tick();
+            if data.drive.state != before {
+                changes += 1;
+                assert!(told, "{before:?} to {:?} unannounced", data.drive.state);
+            }
+        }
+        assert!(changes >= 8, "{changes}");
     }
 }

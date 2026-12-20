@@ -3,6 +3,7 @@
 mod anim;
 mod assets;
 mod autos;
+mod chime;
 mod cover_screen;
 mod debug_overlay;
 mod demo;
@@ -50,11 +51,12 @@ struct Args {
     live: bool,
     settings: Option<PathBuf>,
     auto_fixture: Option<autos::Fixture>,
+    mute: bool,
 }
 
 const USAGE: &str = "usage: comp-gpui [--live | --demo] [--screen=both|hud|touch] [--fixture=NAME] \
 [--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
-[--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH]";
+[--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute]";
 
 fn parse_args() -> anyhow::Result<Args> {
     let mut args = Args {
@@ -72,6 +74,7 @@ fn parse_args() -> anyhow::Result<Args> {
         live: false,
         settings: None,
         auto_fixture: None,
+        mute: false,
     };
     let mut nt_down = false;
     for a in std::env::args().skip(1) {
@@ -113,6 +116,7 @@ fn parse_args() -> anyhow::Result<Args> {
                 args.nt_port = Some(p.parse().map_err(|_| anyhow::anyhow!("bad --nt-port {p}"))?)
             }
             ("--settings", Some(p)) => args.settings = Some(PathBuf::from(p)),
+            ("--mute", None) => args.mute = true,
             _ => anyhow::bail!("unknown argument {a}\n{USAGE}"),
         }
     }
@@ -203,6 +207,9 @@ fn main() -> anyhow::Result<()> {
                 .detach();
             }
 
+            if !args.mute {
+                chime::install(&data, cx);
+            }
             autos::init(data.clone(), args.auto_fixture.clone(), cx);
             if let Some(renderer) = renderer {
                 robot3d::install(renderer, data.clone(), autos::service(cx), cx);

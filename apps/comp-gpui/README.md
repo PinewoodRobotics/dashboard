@@ -24,6 +24,11 @@ started again; if it or the models are missing, a small note says so and the res
   topics: enabled, autonomous, match phase and the `/FMSInfo/FMSControlData` word (e-stop, test, field).
   Once the robot publishes its own drive state, only that file has to change. Self-driving during
   teleop cannot be told from a human today.
+- **Chimes**: two notes up when an AI takes the robot (autonomous starts, FSD engages), the same
+  two down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
+  The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by
+  `crates/app/src/chime.rs` (NSSound on macOS, PlaySound on Windows); `--mute` turns it off and
+  `cargo run -p dash-core --example chime_wav -- DIR` writes both as WAV files.
 - **Models** are not in git. The default is the lighter set, `models/light/robot-close.glb` (parked
   or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`.
   `PWRUP_MODELS=original`, or a missing light set, uses comp-godot's merged originals;
