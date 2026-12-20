@@ -1,15 +1,15 @@
-//! Auto selector (AutoSelector.tsx, Godot's auto_tab.gd). The left third
-//! (PathListPane.tsx): "No Auto", then every exported auto, then the autos
-//! the robot lists that the export lacks (selectable, no preview); a tap
-//! views one. The rest (PathDetailPane.tsx): its left half has the viewed
-//! auto's title, file and description over the Select button (Selecting...,
-//! Selected, Locked During Match); its right half the preview box, or the
-//! Howard error picture when the auto has no preview. The preview can expand
-//! over the whole tab. An amber banner covers the top while the robot is
-//! enabled, a popup when another dashboard fights over the selection.
-//! Selection logic lives in `dash_core::selection_sync`; the export summary
-//! and Reload Autos are on the Settings tab ([`export_box`]).
+//! Auto selector (AutoSelector.tsx, Godot's auto_tab.gd), laid out for a
+//! portrait touchscreen. From the top: the current choice and whether the
+//! robot has it ([`choice`]); the viewed auto's title, description, preview
+//! and Select button; and the list, nearest the hand: "No Auto", then every
+//! exported auto, then the autos the robot lists that the export lacks
+//! (selectable, no preview). A tap on the list views an auto, Select chooses
+//! it. Everything above the list has a fixed height, so rows never move under
+//! a finger. A popup covers the tab when another dashboard fights over the
+//! selection. Selection logic lives in `dash_core::selection_sync`; the
+//! export summary and Reload Autos are on the Settings tab ([`export_box`]).
 
+mod choice;
 mod export_box;
 mod kit;
 mod preview;
@@ -20,33 +20,32 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_core::autos::FreshnessLevel;
-use dash_core::selection_sync::NONE;
+use dash_core::selection_sync::{NONE, find_match, same_auto};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use choice::{Choice, Tone, current_choice, title_of};
 pub(super) use export_box::export_box;
-use kit::{Btn, Look, ROSE, ROSE_TEXT, text};
+use kit::{AMBER, Btn, Look, ROSE, ROSE_TEXT, text};
 use preview::{Notes, PreviewState};
 
 use super::TouchScreen;
 use crate::autos::{AutoService, service};
 use crate::icons::lucide;
 use crate::theme::{
-    ACCENT, BLACK, CARD, PANEL, RAIL_W, TOUCH_DESIGN, TRANSPARENT, WHITE, ZINC_100, ZINC_300,
-    ZINC_500, alpha, hex, touch_weight, u,
+    ACCENT, BLACK, CARD, PANEL, SELECTED_FILL, TRANSPARENT, WHITE, ZINC_100, ZINC_300, ZINC_400,
+    ZINC_600, alpha, hex, touch_weight, u,
 };
-use crate::widgets::{Axis2, Scroll, press_state, reveal_in_scroll, tappable};
+use crate::widgets::{Axis2, OnTap, Scroll, press_state, reveal_in_scroll, tappable};
 
 const NO_AUTO_DESC: &str = "Do not run an autonomous routine";
-const RETRY_TEXT: &str = "Failed to load. Tap to retry.";
-const EMPTY_TEXT: &str = "No paths found";
 const NO_AUTO_DETAIL: &str =
     "Do not run an autonomous routine. The robot will stay still during autonomous.";
-const ROBOT_ONLY_FILE: &str = "On the robot: no preview, not exported";
+const ROBOT_ONLY_DESC: &str = "On the robot: no preview, not exported";
 const ROBOT_ONLY_DETAIL: &str =
     "The robot has this auto, but the dashboard's export does not, so there is no preview.";
-const UNCONFIRMED_FILE: &str = "Saved choice: not exported, robot list unknown";
-const UNCONFIRMED_DETAIL: &str = "This saved choice is not in the dashboard's export. It is held back until the robot's auto list confirms it, and dropped if the robot does not have it.";
+const UNCONFIRMED_DESC: &str = "Saved choice: not exported, robot list unknown";
+const UNCONFIRMED_DETAIL: &str = "Saved choice, not in the dashboard's export. Held back until the robot's auto list confirms it, dropped if the robot does not have it.";
 const PATHS_DIFFER: &str =
     "The robot's paths differ from this export: the preview may be out of date";
 const LOCK_TEXT: &str = "Auto selector locked while match is active.";
@@ -64,114 +63,289 @@ const AMBER_LINE: Rgba = Rgba {
 };
 const AMBER_TEXT: Rgba = hex(0xfef3c7);
 const PAD: f32 = 16.0;
-const DESC_MAX_W: f32 = 660.0;
-const CARD_H: f32 = 192.0;
-const STATUS_H: f32 = 180.0;
-const LIST_GAP: f32 = 10.0;
+const GAP: f32 = 12.0;
+const CHOICE_H: f32 = 160.0;
+const DETAIL_H: f32 = 90.0;
+const SELECT_H: f32 = 84.0;
+const ROW_MIN: f32 = 68.0;
+const ROW_MAX: f32 = 104.0;
+const ROW_GAP: f32 = 6.0;
+const EMPTY_H: f32 = 160.0;
 
 fn export_old(age: &str) -> String {
     format!("This export is {age} old: re-export the autos if a path changed")
 }
 
+/// How the list's rows are laid out in the height it has: two columns come
+/// before scrolling, so every auto stays in view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    cols: usize,
+    rows: usize,
+    row_h: f32,
+}
+
+impl Grid {
+    fn fit(height: f32, count: usize) -> Self {
+        let row_h = |rows: usize| (height + ROW_GAP) / rows.max(1) as f32 - ROW_GAP;
+        let cols = if row_h(count) >= ROW_MIN { 1 } else { 2 };
+        let rows = count.div_ceil(cols);
+        Self {
+            cols,
+            rows,
+            row_h: row_h(rows).floor().clamp(ROW_MIN, ROW_MAX),
+        }
+    }
+
+    /// Top and bottom of item `i`; items run down each column in turn.
+    fn span(&self, i: usize) -> (f32, f32) {
+        let top = (i % self.rows.max(1)) as f32 * (self.row_h + ROW_GAP);
+        (top, top + self.row_h)
+    }
+}
+
 struct TabState {
     viewing: String,
-    expanded: bool,
     no_preview_key: Option<String>,
     howard_pick: usize,
     reveal: Option<String>,
-    width: Rc<Cell<f32>>,
+    list_h: Rc<Cell<f32>>,
     preview: Entity<PreviewState>,
     _observe: Subscription,
 }
 
 #[derive(Clone)]
-struct CardInfo {
+struct RowInfo {
     name: String,
     title: String,
-    file: String,
     desc: String,
 }
 
-/// One row of the auto list (PathCard.tsx): 192 px on #3c3c3c, 10 px
-/// padding, a 4 px border that is green for the selected auto and white for
-/// the one being viewed; the title with the file name below, the
-/// description, and "Currently Selected" (kept in place, transparent unless
-/// selected), 8 px apart and clipped to the card.
-fn card(
-    id: SharedString,
-    c: &CardInfo,
+/// The auto the robot will run, as far as this dashboard knows.
+fn choice_panel(c: &Choice, title: String, locked: bool) -> Div {
+    let color = c.tone.color();
+    let (bg, border) = match c.tone {
+        Tone::Good => (SELECTED_FILL, ACCENT),
+        Tone::Idle => (PANEL, ZINC_600),
+        _ => (PANEL, color),
+    };
+    let name_px = if title.chars().count() > 24 { 36. } else { 46. };
+    let top = div()
+        .flex_none()
+        .h(u(40.))
+        .px(u(16.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(u(10.));
+    let top = if locked {
+        top.bg(AMBER_BG)
+            .border_b(px(1.))
+            .border_color(AMBER_LINE)
+            .child(lucide("lock", 20., AMBER_TEXT))
+            .child(text(LOCK_TEXT, 18., 600, AMBER_TEXT, 24.))
+    } else {
+        top.child(text(c.label, 18., 400, ZINC_300, 24.))
+    };
+    div()
+        .flex_none()
+        .w_full()
+        .h(u(CHOICE_H))
+        .flex()
+        .flex_col()
+        .bg(bg)
+        .border(u(4.))
+        .border_color(border)
+        .child(top)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .px(u(16.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(u(2.))
+                .child(
+                    text(
+                        title,
+                        name_px,
+                        600,
+                        if c.name.is_empty() { ZINC_400 } else { WHITE },
+                        58.,
+                    )
+                    .truncate(),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(lucide(c.icon, 24., color))
+                        .child(
+                            text(c.status.clone(), 20., 600, color, 26.)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        ),
+                ),
+        )
+}
+
+#[derive(Clone, Copy)]
+struct RowState {
     active: bool,
     viewing: bool,
+    /// The robot has the active auto.
+    confirmed: bool,
+    locked: bool,
+    narrow: bool,
+    height: f32,
+}
+
+/// One auto of the list (PathCard.tsx): a 4 px border and a mark on the
+/// right for the selected auto, green once the robot has it and amber until
+/// then, or a white border for the one being viewed.
+fn row(
+    id: SharedString,
+    info: &RowInfo,
+    s: RowState,
     on_tap: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let press = press_state(id.clone(), window, cx);
-    let border = if active {
-        ACCENT
-    } else if viewing {
-        WHITE
+    let down = press.read(cx).pressed;
+    let title_px = if s.narrow { 22. } else { 26. };
+    let title = text(info.title.clone(), title_px, 600, WHITE, title_px + 4.);
+    let (icon, color, fill) = if s.confirmed {
+        ("circle-check", ACCENT, SELECTED_FILL)
     } else {
-        TRANSPARENT
+        ("clock-alert", AMBER, PANEL)
+    };
+    let mark = s.active.then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(u(8.))
+            .when(!s.narrow, |d| {
+                d.child(text("Selected", 20., 600, color, 24.))
+            })
+            .child(lucide(icon, 30., color))
+    });
+    let el = div()
+        .id(id)
+        .flex_none()
+        .w_full()
+        .h(u(s.height))
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(u(12.))
+        .px(u(14.))
+        .bg(if down {
+            CARD
+        } else if s.active {
+            fill
+        } else {
+            PANEL
+        })
+        .border(u(4.))
+        .border_color(if s.active {
+            color
+        } else if s.viewing {
+            WHITE
+        } else {
+            TRANSPARENT
+        })
+        .when(s.locked && !s.active, |d| d.opacity(0.5))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(if s.narrow {
+                    title.line_clamp(2)
+                } else {
+                    title.truncate()
+                })
+                .when(!s.narrow && !info.desc.is_empty(), |d| {
+                    d.child(text(info.desc.clone(), 16., 400, ZINC_400, 22.).truncate())
+                }),
+        )
+        .children(mark);
+    tappable(el, press, false, Some(Rc::new(on_tap)))
+}
+
+/// Under the list when the dashboard has no exported autos. With `on_tap`
+/// the export failed to load and a tap retries.
+fn empty_card(
+    id: SharedString,
+    robot_has_some: bool,
+    on_tap: Option<OnTap>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let press = press_state(id.clone(), window, cx);
+    let failed = on_tap.is_some();
+    let title = if failed {
+        "Autos failed to load"
+    } else if robot_has_some {
+        "No exported autos"
+    } else {
+        "No autos available"
+    };
+    let sub = match (failed, robot_has_some) {
+        (true, _) => "Tap to retry",
+        (false, true) => "Only the autos the robot lists can be selected",
+        (false, false) => "The export is empty and the robot lists none",
+    };
+    let (icon, color) = if failed {
+        ("refresh-cw", ROSE_TEXT)
+    } else {
+        ("file-x", ZINC_300)
     };
     let el = div()
         .id(id)
         .flex_none()
         .w_full()
-        .h(u(CARD_H))
-        .overflow_hidden()
-        .bg(CARD)
-        .border(u(4.))
-        .border_color(border)
-        .p(u(10.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(u(8.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(text(c.title.clone(), 28., 600, WHITE, 28.))
-                        .when(!c.file.is_empty(), |d| {
-                            d.child(text(c.file.clone(), 14., 400, ZINC_500, 20.).mt(u(4.)))
-                        }),
-                )
-                .child(text(c.desc.clone(), 18., 400, WHITE, 27.))
-                .child(text(
-                    "Currently Selected",
-                    18.,
-                    700,
-                    if active { ACCENT } else { TRANSPARENT },
-                    18.,
-                )),
-        );
-    tappable(el, press, false, Some(Rc::new(on_tap)))
-}
-
-/// PathListPane.tsx's loading, empty and error rows.
-fn status_row(
-    id: SharedString,
-    message: &'static str,
-    color: Rgba,
-    on_tap: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let press = press_state(id.clone(), window, cx);
-    let el = div()
-        .id(id)
-        .flex_none()
-        .w_full()
-        .h(u(STATUS_H))
+        .h(u(EMPTY_H))
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
-        .p(u(10.))
-        .bg(CARD)
-        .child(text(message, 18., 400, color, 27.).text_center());
-    tappable(el, press, on_tap.is_none(), on_tap)
+        .gap(u(6.))
+        .bg(if press.read(cx).pressed { CARD } else { PANEL })
+        .child(lucide(icon, 36., color))
+        .child(text(title, 26., 600, color, 32.).mt(u(4.)))
+        .child(text(sub, 18., 400, ZINC_400, 24.));
+    tappable(el, press, !failed, on_tap)
+}
+
+/// What fills the preview box for No Auto.
+fn no_auto_box() -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(u(16.))
+        .rounded(u(kit::RADIUS))
+        .bg(kit::ZINC_950)
+        .child(lucide("circle-minus", 72., ZINC_600))
+        .child(text(
+            "The robot stays still during autonomous",
+            22.,
+            400,
+            ZINC_400,
+            28.,
+        ))
 }
 
 fn random_pick() -> usize {
@@ -194,11 +368,10 @@ pub fn render(
             let start = svc.update(cx, |s, _| std::mem::take(&mut s.tab_start));
             TabState {
                 viewing: start.view.clone().unwrap_or_default(),
-                expanded: start.expanded,
                 no_preview_key: None,
                 howard_pick: random_pick(),
                 reveal: start.view,
-                width: Rc::new(Cell::new(TOUCH_DESIGN.width - 2.0 * RAIL_W)),
+                list_h: Rc::new(Cell::new(f32::INFINITY)),
                 preview: cx.new(|_| PreviewState::default()),
                 _observe: cx.observe(&svc, |_, _, cx| cx.notify()),
             }
@@ -206,15 +379,17 @@ pub fn render(
     });
 
     let s = svc.read(cx);
-    let names: Vec<String> = s
-        .model
-        .library
-        .names()
-        .into_iter()
-        .map(String::from)
-        .collect();
-    let (robot_only, unconfirmed, active, locked, conflict, selected, robot_known, robot_auto) = s
+    let lib = &s.model.library;
+    let names: Vec<String> = lib.names().into_iter().map(String::from).collect();
+    let title = |n: &str| {
+        title_of(n, |n| {
+            let n = find_match(n, &names).unwrap_or(n);
+            lib.display_name(n).to_owned()
+        })
+    };
+    let (robot_only, unconfirmed, active, robot_has, locked, conflict, selected, choice) = s
         .read_link(cx, |sync, link| {
+            let active = sync.active_name(link);
             (
                 sync.robot_only_names(),
                 if sync.awaiting_robot_list() {
@@ -222,27 +397,31 @@ pub fn render(
                 } else {
                     Vec::new()
                 },
-                sync.active_name(link),
+                active.clone(),
+                sync.robot_known(link) && same_auto(&sync.robot_auto(link), &active),
                 sync.locked(link),
                 sync.conflict,
                 sync.selected.clone(),
-                sync.robot_known(link),
-                sync.robot_auto(link),
+                current_choice(sync, link, title),
             )
         });
+    let confirmed = robot_has && choice.tone != Tone::Bad;
+    let choice_title = if choice.name.is_empty() {
+        "None chosen".to_owned()
+    } else {
+        title(&choice.name)
+    };
     let extra: Vec<String> = robot_only.iter().chain(&unconfirmed).cloned().collect();
-    let all: Vec<String> = names.iter().chain(&extra).cloned().collect();
 
     let viewing = state.update(cx, |st, _| {
-        if st.viewing != NONE && !st.viewing.is_empty() && !all.contains(&st.viewing) {
-            st.viewing.clear();
-        }
-        if st.viewing.is_empty() {
+        let known = |n: &String| n == NONE || names.contains(n) || extra.contains(n);
+        if !known(&st.viewing) {
             st.viewing = if !active.is_empty() {
                 active.clone()
             } else {
                 names.first().cloned().unwrap_or_else(|| NONE.to_owned())
             };
+            st.reveal = Some(st.viewing.clone());
         }
         st.viewing.clone()
     });
@@ -250,49 +429,35 @@ pub fn render(
     let s = svc.read(cx);
     let lib = &s.model.library;
     let lib_loaded = lib.is_loaded();
-    let mut cards = vec![CardInfo {
+    let mut items = vec![RowInfo {
         name: NONE.into(),
         title: "No Auto".into(),
-        file: String::new(),
         desc: NO_AUTO_DESC.into(),
     }];
-    cards.extend(names.iter().map(|n| CardInfo {
+    items.extend(names.iter().map(|n| RowInfo {
         name: n.clone(),
         title: lib.display_name(n).to_owned(),
-        file: format!("{n}.auto"),
         desc: lib.description(n).to_owned(),
     }));
-    cards.extend(extra.iter().map(|n| {
-        CardInfo {
+    items.extend(extra.iter().map(|n| {
+        RowInfo {
             name: n.clone(),
             title: n.clone(),
-            file: if robot_only.contains(n) {
-                ROBOT_ONLY_FILE
+            desc: if robot_only.contains(n) {
+                ROBOT_ONLY_DESC
             } else {
-                UNCONFIRMED_FILE
+                UNCONFIRMED_DESC
             }
             .into(),
-            desc: String::new(),
         }
     }));
-    let status = names.is_empty().then(|| {
-        if lib_loaded {
-            (EMPTY_TEXT, ZINC_500, false)
-        } else {
-            (RETRY_TEXT, ROSE_TEXT, true)
-        }
-    });
 
-    let is_robot_only = viewing != NONE && !names.contains(&viewing) && extra.contains(&viewing);
-    let failed = if viewing != NONE && !is_robot_only {
-        lib.auto_error(&viewing).to_owned()
-    } else {
-        String::new()
-    };
-    let has_preview = viewing != NONE && !is_robot_only && failed.is_empty();
+    let is_extra = viewing != NONE && !names.contains(&viewing);
+    let failed = viewing != NONE && !is_extra && !lib.auto_error(&viewing).is_empty();
+    let has_preview = viewing != NONE && !is_extra && !failed;
     let no_preview_key = if viewing == NONE || has_preview {
         None
-    } else if is_robot_only {
+    } else if is_extra {
         Some(format!("robot:{viewing}"))
     } else {
         Some(format!("failed:{viewing}"))
@@ -300,12 +465,8 @@ pub fn render(
 
     let validity = s.read_link(cx, |sync, link| sync.validity(link, &viewing));
     let mut warning = validity.text().to_owned();
-    if warning.is_empty() && names.contains(&viewing) {
-        if !lib.auto_error(&viewing).is_empty() {
-            warning = "Preview failed to load".into();
-        } else if !lib.auto_note(&viewing).is_empty() {
-            warning = "Event copy broken: older preview".into();
-        }
+    if warning.is_empty() && has_preview && !lib.auto_note(&viewing).is_empty() {
+        warning = "Event copy broken: older preview".into();
     }
     let fresh = s.freshness(cx);
     if warning.is_empty() {
@@ -315,61 +476,27 @@ pub fn render(
             _ => {}
         }
     }
-    let robot_line = if robot_known {
-        format!(
-            "Robot reports: {}",
-            if robot_auto == NONE {
-                "No Auto"
-            } else {
-                &robot_auto
-            }
-        )
-    } else {
-        "Robot: not connected".to_owned()
-    };
     let start = (s.model.inputs.pre_match && !locked)
         .then(|| s.model.start_check(&viewing))
         .flatten();
     let button = s.read_link(cx, |sync, link| sync.button_for(link, &viewing));
-    let (title, file, desc, desc_color) = if viewing == NONE {
-        (
-            "No Auto".to_owned(),
-            None,
-            NO_AUTO_DETAIL.to_owned(),
-            ZINC_300,
-        )
-    } else if is_robot_only {
-        let listed = robot_only.contains(&viewing);
-        (
-            viewing.clone(),
-            Some(
-                if listed {
-                    ROBOT_ONLY_FILE
-                } else {
-                    UNCONFIRMED_FILE
-                }
-                .to_owned(),
-            ),
-            if listed {
-                ROBOT_ONLY_DETAIL
-            } else {
-                UNCONFIRMED_DETAIL
-            }
-            .to_owned(),
-            WHITE,
-        )
+    let detail_title = if viewing == NONE {
+        "No Auto".to_owned()
     } else {
-        (
-            lib.display_name(&viewing).to_owned(),
-            Some(format!("{viewing}.auto")),
-            lib.description(&viewing).to_owned(),
-            WHITE,
-        )
+        lib.display_name(&viewing).to_owned()
     };
-    let (expanded, howard_pick, preview_state, width_cell, reveal) = state.update(cx, |st, _| {
-        if !has_preview {
-            st.expanded = false;
-        }
+    let file =
+        (names.contains(&viewing) && detail_title != viewing).then(|| format!("{viewing}.auto"));
+    let detail_desc = if viewing == NONE {
+        NO_AUTO_DETAIL.to_owned()
+    } else if robot_only.contains(&viewing) {
+        ROBOT_ONLY_DETAIL.to_owned()
+    } else if is_extra {
+        UNCONFIRMED_DETAIL.to_owned()
+    } else {
+        lib.description(&viewing).to_owned()
+    };
+    let (howard_pick, preview_state, list_h, reveal) = state.update(cx, |st, _| {
         if st.no_preview_key != no_preview_key {
             if no_preview_key.is_some() {
                 st.howard_pick = random_pick();
@@ -377,83 +504,78 @@ pub fn render(
             st.no_preview_key = no_preview_key.clone();
         }
         (
-            st.expanded,
             st.howard_pick,
             st.preview.clone(),
-            st.width.clone(),
+            st.list_h.clone(),
             st.reveal.clone(),
         )
     });
-    let tab_w = width_cell.get();
 
-    let list_id: ElementId = ("auto-list", key).into();
-    let mut list = Scroll::new(list_id.clone(), Axis2::Vertical)
-        .content(div().flex().flex_col().gap(u(LIST_GAP)).p(u(10.)));
-    for (i, c) in cards.iter().enumerate() {
-        let st = state.clone();
-        let name = c.name.clone();
-        list = list.child(card(
-            SharedString::from(format!("auto-card-{key}-{i}")),
-            c,
-            c.name == active,
-            c.name == viewing,
-            move |_, cx| {
-                st.update(cx, |s, cx| {
-                    s.viewing = name.clone();
-                    cx.notify();
-                })
-            },
-            window,
-            cx,
-        ));
-    }
-    if let Some((message, color, retry)) = status {
-        let svc = svc.clone();
-        let on_tap: Option<Rc<dyn Fn(&mut Window, &mut App)>> = retry.then(|| {
-            Rc::new(move |_: &mut Window, cx: &mut App| svc.update(cx, |s, cx| s.reload(cx)))
-                as Rc<dyn Fn(&mut Window, &mut App)>
-        });
-        list = list.child(status_row(
-            SharedString::from(format!("auto-status-{key}")),
-            message,
-            color,
-            on_tap,
-            window,
-            cx,
-        ));
-    }
-    let reveal_range = reveal.and_then(|n| {
-        let i = cards.iter().position(|c| c.name == n)? as f32;
-        let top = 10.0 + i * (CARD_H + LIST_GAP);
-        Some((top, top + CARD_H))
-    });
-    let reveal_state = state.clone();
-    let reveal_probe = canvas(
-        move |_, window, cx| {
-            if let Some((a, b)) = reveal_range {
-                if reveal_in_scroll(list_id.clone(), Axis2::Vertical, a, b, window, cx) {
-                    reveal_state.update(cx, |s, _| s.reveal = None);
-                    window.request_animation_frame();
-                }
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_0();
-    let list_pane = div()
-        .relative()
+    let detail = div()
         .flex_none()
-        .w(relative(1.0 / 3.0))
-        .h_full()
-        .child(list)
-        .child(reveal_probe);
+        .w_full()
+        .h(u(DETAIL_H))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap(u(4.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(u(12.))
+                .child(
+                    text(detail_title, 30., 600, WHITE, 36.)
+                        .min_w_0()
+                        .truncate(),
+                )
+                .when_some(file, |d, f| {
+                    d.child(
+                        text(f, 16., 400, ZINC_400, 28.)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                }),
+        )
+        .child(text(detail_desc, 18., 400, ZINC_300, 24.).line_clamp(2));
+
+    let preview = preview::frame(if has_preview {
+        preview::render(
+            key,
+            svc.clone(),
+            preview_state,
+            &viewing,
+            Notes { warning, start },
+            window,
+            cx,
+        )
+        .into_any_element()
+    } else if viewing == NONE {
+        no_auto_box().into_any_element()
+    } else {
+        super::howard_tab::howard_error(howard_pick as u64).into_any_element()
+    });
 
     let select_svc = svc.clone();
     let select_view = viewing.clone();
-    let select = Btn::new(("auto-select", key), Look::Dark)
+    let (look, icon) = if locked {
+        (Look::Solid(CARD), Some("lock"))
+    } else if !button.enabled {
+        (Look::Solid(CARD), None)
+    } else if button.selected && confirmed {
+        (Look::Accent, Some("check"))
+    } else if button.selected {
+        (Look::Waiting, None)
+    } else {
+        (Look::Primary, None)
+    };
+    let mut select = Btn::new(("auto-select", key), look)
         .text(button.text)
-        .selected(button.selected)
+        .font(30.)
+        .size(0., SELECT_H)
+        .full_width()
         .disabled(!button.enabled)
         .on_tap(move |_, cx| {
             let v = select_view.clone();
@@ -462,126 +584,119 @@ pub fn render(
                 cx.notify();
             })
         });
-    let detail_left = div()
-        .flex_none()
-        .w(relative(0.5))
-        .h_full()
-        .overflow_hidden()
-        .p(u(PAD))
-        .flex()
-        .flex_col()
+    if let Some(icon) = icon {
+        select = select.icon(icon);
+    }
+
+    let empty = names.is_empty().then(|| {
+        let svc = svc.clone();
+        let retry: Option<OnTap> = (!lib_loaded).then(|| {
+            Rc::new(move |_: &mut Window, cx: &mut App| svc.update(cx, |s, cx| s.reload(cx)))
+                as OnTap
+        });
+        empty_card(
+            SharedString::from(format!("auto-empty-{key}")),
+            !extra.is_empty(),
+            retry,
+            window,
+            cx,
+        )
+        .into_any_element()
+    });
+    let rows_h = list_h.get()
+        - if empty.is_some() {
+            EMPTY_H + ROW_GAP
+        } else {
+            0.0
+        };
+    let grid = Grid::fit(rows_h, items.len());
+    let mut columns: Vec<Div> = Vec::new();
+    for (i, info) in items.iter().enumerate() {
+        let st = state.clone();
+        let name = info.name.clone();
+        let el = row(
+            SharedString::from(format!("auto-row-{key}-{i}")),
+            info,
+            RowState {
+                active: info.name == active,
+                viewing: info.name == viewing,
+                confirmed,
+                locked,
+                narrow: grid.cols > 1,
+                height: grid.row_h,
+            },
+            move |_, cx| {
+                st.update(cx, |s, cx| {
+                    s.viewing = name.clone();
+                    cx.notify();
+                })
+            },
+            window,
+            cx,
+        );
+        if i % grid.rows == 0 {
+            columns.push(div().flex_1().min_w_0().flex().flex_col().gap(u(ROW_GAP)));
+        }
+        let column = columns.pop().unwrap_or_else(div);
+        columns.push(column.child(el));
+    }
+    let list_id: ElementId = ("auto-list", key).into();
+    let list = Scroll::new(list_id.clone(), Axis2::Vertical)
+        .auto()
+        .content(div().flex().flex_col().gap(u(ROW_GAP)))
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(u(10.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(text(title, 34., 600, WHITE, 34.))
-                        .when_some(file, |d, f| {
-                            d.child(text(f, 16., 400, ZINC_500, 20.8).mt(u(4.)))
-                        }),
-                )
-                .when(!desc.is_empty(), |d| {
-                    d.child(text(desc, 22., 400, desc_color, 26.4).max_w(u(DESC_MAX_W)))
-                }),
+                .flex_row()
+                .items_start()
+                .gap(u(ROW_GAP))
+                .children(columns),
         )
-        .child(div().flex_1())
-        .child(div().flex().child(select));
-
-    let detail_right = if viewing == NONE {
-        None
-    } else if has_preview {
-        let st = state.clone();
-        let on_expand: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |on, _, cx| {
-            st.update(cx, |s, cx| {
-                s.expanded = on;
-                cx.notify();
-            })
-        });
-        let list_w = if expanded { 0.0 } else { tab_w / 3.0 };
-        let detail_w = tab_w - list_w;
-        let right_w = if expanded { detail_w } else { detail_w * 0.5 } - 2.0 * PAD;
-        Some(
-            preview::render(
-                key,
-                svc.clone(),
-                preview_state,
-                &viewing,
-                Notes {
-                    robot_line,
-                    warning,
-                    start,
-                },
-                expanded,
-                on_expand,
-                right_w,
-                window,
-                cx,
-            )
-            .into_any_element(),
-        )
-    } else {
-        Some(super::howard_tab::howard_error(howard_pick as u64).into_any_element())
-    };
-
-    let banner = locked.then(|| {
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .px(u(20.))
-            .pt(u(8.))
-            .pb(u(8.))
-            .bg(AMBER_BG)
-            .border_b(px(1.))
-            .border_color(AMBER_LINE)
-            .child(text(LOCK_TEXT, 18., 600, AMBER_TEXT, 21.6).whitespace_nowrap())
-    });
-
-    let popup = conflict.then(|| conflict_popup(key, &svc, &selected, locked));
-
-    let width_probe = canvas(
-        move |b, window, _| {
+        .children(empty);
+    let reveal_range =
+        reveal.and_then(|n| Some(grid.span(items.iter().position(|r| r.name == n)?)));
+    let reveal_state = state.clone();
+    let list_probe = canvas(
+        move |b, window, cx| {
             let rem = f32::from(window.rem_size()).max(0.0001);
-            width_cell.set(f32::from(b.size.width) / rem);
+            let h = f32::from(b.size.height) / rem;
+            if (list_h.get() - h).abs() > 0.5 {
+                list_h.set(h);
+                window.request_animation_frame();
+            } else if let Some((a, b)) = reveal_range
+                && reveal_in_scroll(list_id.clone(), Axis2::Vertical, a, b, window, cx)
+            {
+                reveal_state.update(cx, |s, _| s.reveal = None);
+                window.request_animation_frame();
+            }
         },
         |_, _, _, _| {},
     )
     .absolute()
-    .top_0()
-    .left_0()
     .size_full();
+    let list_pane = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(list_probe)
+        .child(list);
+
+    let popup = conflict.then(|| conflict_popup(key, &svc, &selected, locked));
 
     div()
         .relative()
         .size_full()
-        .bg(PANEL)
+        .bg(BLACK)
+        .p(u(PAD))
         .flex()
-        .flex_row()
-        .child(width_probe)
-        .when(!expanded, |d| d.child(list_pane))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_row()
-                .when(!expanded, |d| d.child(detail_left))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .p(u(PAD))
-                        .children(detail_right),
-                ),
-        )
-        .children(banner)
+        .flex_col()
+        .gap(u(GAP))
+        .child(choice_panel(&choice, choice_title, locked))
+        .child(detail)
+        .child(preview)
+        .child(select)
+        .child(list_pane)
         .children(popup)
 }
 
@@ -605,6 +720,28 @@ fn conflict_popup(
     )]);
     let dismiss_svc = svc.clone();
     let resync_svc = svc.clone();
+    let dismiss = Btn::new(("auto-dismiss", key), Look::Dialog)
+        .text("Dismiss")
+        .size(0., SELECT_H)
+        .full_width()
+        .on_tap(move |_, cx| {
+            dismiss_svc.update(cx, |s, cx| {
+                s.sync.dismiss_conflict();
+                s.sync.take_events();
+                cx.notify();
+            })
+        });
+    let resync = Btn::new(("auto-resync", key), Look::DialogPrimary)
+        .text("Resync Now")
+        .size(0., SELECT_H)
+        .full_width()
+        .disabled(locked)
+        .on_tap(move |_, cx| {
+            resync_svc.update(cx, |s, cx| {
+                s.with_link(cx, |sync, link, now| sync.resync(link, now));
+                cx.notify();
+            })
+        });
     let shadow: Hsla = alpha(BLACK, 0.25).into();
     div()
         .id(("auto-conflict", key))
@@ -621,7 +758,6 @@ fn conflict_popup(
         .child(
             div()
                 .w_full()
-                .max_w(u(860.))
                 .bg(hex(0x1f1f1f))
                 .border(u(2.))
                 .border_color(alpha(ROSE, 0.7))
@@ -645,12 +781,12 @@ fn conflict_popup(
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(text("Auto Sync Conflict Detected", 40., 600, WHITE, 40.))
+                                .child(text("Auto Sync Conflict Detected", 34., 600, WHITE, 40.))
                                 .child(
                                     div()
                                         .mt(u(12.))
-                                        .text_size(u(26.))
-                                        .line_height(u(32.5))
+                                        .text_size(u(24.))
+                                        .line_height(u(31.))
                                         .text_color(ZINC_100)
                                         .child(body),
                                 )
@@ -671,30 +807,45 @@ fn conflict_popup(
                         .mt(u(24.))
                         .flex()
                         .flex_row()
-                        .justify_end()
                         .gap(u(12.))
-                        .child(
-                            Btn::new(("auto-dismiss", key), Look::Dialog)
-                                .text("Dismiss")
-                                .on_tap(move |_, cx| {
-                                    dismiss_svc.update(cx, |s, cx| {
-                                        s.sync.dismiss_conflict();
-                                        s.sync.take_events();
-                                        cx.notify();
-                                    })
-                                }),
-                        )
-                        .child(
-                            Btn::new(("auto-resync", key), Look::DialogPrimary)
-                                .text("Resync Now")
-                                .disabled(locked)
-                                .on_tap(move |_, cx| {
-                                    resync_svc.update(cx, |s, cx| {
-                                        s.with_link(cx, |sync, link, now| sync.resync(link, now));
-                                        cx.notify();
-                                    })
-                                }),
-                        ),
+                        .child(div().flex_1().min_w_0().child(dismiss))
+                        .child(div().flex_1().min_w_0().child(resync)),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Grid, ROW_GAP, ROW_MAX, ROW_MIN};
+
+    fn used(g: Grid) -> f32 {
+        g.span(g.rows - 1).1
+    }
+
+    #[test]
+    fn rows_fill_one_column_while_they_stay_tappable() {
+        let g = Grid::fit(810.0, 10);
+        assert_eq!((g.cols, g.rows), (1, 10));
+        assert!(g.row_h >= ROW_MIN && used(g) <= 810.0);
+        assert_eq!(Grid::fit(810.0, 2).row_h, ROW_MAX);
+    }
+
+    #[test]
+    fn two_columns_come_before_scrolling() {
+        let g = Grid::fit(810.0, 21);
+        assert_eq!((g.cols, g.rows), (2, 11));
+        assert!(g.row_h >= ROW_MIN && used(g) <= 810.0);
+        assert_eq!(g.span(11), g.span(0), "the second column starts at the top");
+
+        let g = Grid::fit(810.0, 40);
+        assert_eq!((g.cols, g.row_h), (2, ROW_MIN));
+        assert!(used(g) > 810.0);
+    }
+
+    #[test]
+    fn spans_step_down_the_column() {
+        let g = Grid::fit(810.0, 10);
+        assert_eq!(g.span(0).0, 0.0);
+        assert_eq!(g.span(3).0, 3.0 * (g.row_h + ROW_GAP));
+    }
 }

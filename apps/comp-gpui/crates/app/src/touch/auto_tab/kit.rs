@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use crate::icons::lucide;
 use crate::theme::{
-    ACCENT, BLACK, INTER, SELECTED_FILL, WHITE, ZINC_800, alpha, hex, touch_weight, u,
+    ACCENT, BLACK, INTER, PANEL, SELECTED_FILL, WHITE, ZINC_800, alpha, hex, touch_weight, u,
 };
 use crate::widgets::{OnTap, press_state, tappable};
 
@@ -21,11 +21,12 @@ pub const RADIUS: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
-    /// Text buttons (AutoSelector.tsx); `selected` is the green Selected state.
     Dark,
     Primary,
-    /// Godot-only toggles that are on.
+    /// Toggles that are on, and the auto that is already selected.
     Accent,
+    /// The selected auto while the robot does not have it.
+    Waiting,
     Dialog,
     DialogPrimary,
     /// Over the 3D view, readable on light carpet and dark sky.
@@ -42,7 +43,7 @@ pub struct Btn {
     look: Look,
     font: f32,
     size: Option<(f32, f32)>,
-    selected: bool,
+    full_width: bool,
     disabled: bool,
     on_tap: Option<OnTap>,
 }
@@ -61,7 +62,7 @@ impl Btn {
             look,
             font,
             size: None,
-            selected: false,
+            full_width: false,
             disabled: false,
             on_tap: None,
         }
@@ -87,8 +88,8 @@ impl Btn {
         self
     }
 
-    pub fn selected(mut self, on: bool) -> Self {
-        self.selected = on;
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
         self
     }
 
@@ -121,9 +122,7 @@ impl RenderOnce for Btn {
         let mut border = None;
         let bg = match self.look {
             Look::Dark => {
-                if self.selected {
-                    ACCENT
-                } else if down {
+                if down {
                     ZINC_800
                 } else {
                     BLACK
@@ -144,6 +143,11 @@ impl RenderOnce for Btn {
                 fg = ACCENT;
                 border = Some(ACCENT);
                 SELECTED_FILL
+            }
+            Look::Waiting => {
+                fg = AMBER;
+                border = Some(AMBER);
+                PANEL
             }
             Look::Dialog => BLACK,
             Look::DialogPrimary => ACCENT,
@@ -179,7 +183,7 @@ impl RenderOnce for Btn {
             _ => 500,
         };
         let (pad_x, pad_y) = match self.look {
-            Look::Dark | Look::Solid(_) => (10.0, 4.0),
+            Look::Dark | Look::Accent | Look::Waiting | Look::Solid(_) => (10.0, 4.0),
             Look::Dialog | Look::DialogPrimary => (16.0, 8.0),
             Look::Primary => (32.0, 0.0),
             _ => (24.0, 0.0),
@@ -211,6 +215,7 @@ impl RenderOnce for Btn {
             None => el.px(u(pad_x)).py(u(pad_y)),
         };
         let el = el
+            .when(self.full_width, |d| d.w_full())
             .when_some(self.icon, |d, name| d.child(lucide(name, font, fg)))
             .when_some(self.text, |d, t| d.child(t));
         tappable(el, state, self.disabled, self.on_tap)

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dash_core::autos::{AutosModel, Freshness, LivePose, Pose};
+use dash_core::autos::{AutosModel, ExportSource, Freshness, LivePose, Pose};
 use dash_core::match_model::Phase;
 use dash_core::request_state::{ControlLink, Value};
 use dash_core::selection_sync::{
@@ -128,7 +128,8 @@ pub struct Fixture {
     pub deploy_hash: Option<String>,
     pub preview_t: Option<f64>,
     pub playing: bool,
-    pub expanded: bool,
+    /// Loaded instead of the built-in export.
+    pub export: Option<ExportSource>,
     /// The mock robot echoes Requests, as a live robot does.
     pub echo: bool,
     pub nt_down: bool,
@@ -211,9 +212,31 @@ impl Fixture {
                 f.view_auto = s("Climber Right Right");
                 f.preview_t = Some(6.0);
             }
-            "touch_auto_expanded" => {
-                f.preview_t = Some(6.0);
-                f.expanded = true;
+            "touch_auto_unconfirmed" => {
+                f.stored = s("Climber Right Right");
+            }
+            "touch_auto_unconfirmed_locked" => {
+                f.stored = s("Climber Right Right");
+                f.enabled = true;
+            }
+            "touch_auto_many" => {
+                let mut v = base_valid_autos();
+                v.extend((1..=10).map(|i| format!("Two Piece Outpost Variant {i}")));
+                f.valid_autos = Some(v);
+            }
+            "touch_auto_empty" => {
+                f.state = s(NONE);
+                f.stored = s("");
+                f.valid_autos = Some(Vec::new());
+                f.export = Some(ExportSource::Dir(
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/empty-export").into(),
+                ));
+            }
+            "touch_auto_load_failed" => {
+                f.state = s(NONE);
+                f.stored = s("");
+                f.valid_autos = Some(Vec::new());
+                f.export = Some(ExportSource::Dir("missing".into()));
             }
             "touch_auto_disconnected" => {
                 f.nt_down = true;
@@ -285,7 +308,6 @@ impl Fixture {
 #[derive(Clone, Debug, Default)]
 pub struct TabStart {
     pub view: Option<String>,
-    pub expanded: bool,
 }
 
 pub struct AutoService {
@@ -335,7 +357,10 @@ fn now_unix() -> f64 {
 
 impl AutoService {
     fn new(data: Entity<MockData>, fixture: Option<Fixture>, cx: &mut Context<Self>) -> Self {
-        let mut model = AutosModel::with_event_dir(None);
+        let mut model = match fixture.as_ref().and_then(|f| f.export.clone()) {
+            Some(export) => AutosModel::new(vec![export]),
+            None => AutosModel::with_event_dir(None),
+        };
         if let Some(f) = &fixture {
             data.update(cx, |d, _| {
                 f.apply(d);
@@ -368,7 +393,6 @@ impl AutoService {
         sync.take_events();
         let tab_start = TabStart {
             view: fixture.as_ref().and_then(|f| f.view_auto.clone()),
-            expanded: fixture.as_ref().is_some_and(|f| f.expanded),
         };
         cx.observe(&data, |_, _, cx| cx.notify()).detach();
         let mut this = Self {

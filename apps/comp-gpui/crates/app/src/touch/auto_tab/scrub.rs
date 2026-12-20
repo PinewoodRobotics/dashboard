@@ -24,9 +24,6 @@ pub const KNOB_R: f32 = 11.0;
 pub const TICK_HALF: f32 = 13.0;
 pub const LABEL_PX: f32 = 13.0;
 pub const DIAMOND: f32 = 6.0;
-pub const COMPACT_LANE_H: f32 = 8.0;
-pub const COMPACT_LANE_GAP: f32 = 2.0;
-pub const COMPACT_TICK_HALF: f32 = 9.0;
 
 /// auto_path_overlay.gd's colors per timeline kind; a command that never
 /// runs is drawn in the no-op gray.
@@ -78,6 +75,13 @@ pub struct ScrubLayout {
     pub lanes: usize,
 }
 
+const fn height_for(lanes: usize) -> f32 {
+    lanes as f32 * (LANE_H + LANE_GAP) + 6.0 + DIAMOND * 2.0 + TICK_HALF * 2.0 + 4.0
+}
+
+/// The tallest bar any auto can need.
+pub const MAX_H: f32 = height_for(MAX_LANES);
+
 impl ScrubLayout {
     pub fn new(m: Option<&AutoMechanisms>) -> Self {
         let Some(m) = m else {
@@ -123,25 +127,12 @@ impl ScrubLayout {
         }
     }
 
-    pub fn height(&self, compact: bool) -> f32 {
-        let lanes = self.lanes.max(1) as f32;
-        if compact {
-            lanes * (COMPACT_LANE_H + COMPACT_LANE_GAP) + 4.0 + COMPACT_TICK_HALF * 2.0 + 2.0
-        } else {
-            lanes * (LANE_H + LANE_GAP) + 6.0 + DIAMOND * 2.0 + TICK_HALF * 2.0 + 4.0
-        }
+    pub fn height(&self) -> f32 {
+        height_for(self.lanes.max(1))
     }
 
-    pub fn tick_half(compact: bool) -> f32 {
-        if compact {
-            COMPACT_TICK_HALF
-        } else {
-            TICK_HALF
-        }
-    }
-
-    pub fn track_y(&self, height: f32, compact: bool) -> f32 {
-        height - Self::tick_half(compact) - if compact { 2.0 } else { 4.0 }
+    pub fn track_y(height: f32) -> f32 {
+        height - TICK_HALF - 4.0
     }
 
     pub fn t_to_x(&self, t: f64, width: f32) -> f32 {
@@ -162,15 +153,10 @@ impl ScrubLayout {
     }
 
     /// (x, y, w, h) of a span.
-    pub fn lane_rect(&self, lane: usize, t0: f64, t1: f64, width: f32, compact: bool) -> [f32; 4] {
-        let (h, gap) = if compact {
-            (COMPACT_LANE_H, COMPACT_LANE_GAP)
-        } else {
-            (LANE_H, LANE_GAP)
-        };
+    pub fn lane_rect(&self, lane: usize, t0: f64, t1: f64, width: f32) -> [f32; 4] {
         let x0 = self.t_to_x(t0, width);
         let w = (self.t_to_x(t1, width) - x0).max(3.0);
-        [x0, lane as f32 * (h + gap), w, h]
+        [x0, lane as f32 * (LANE_H + LANE_GAP), w, LANE_H]
     }
 }
 
@@ -253,7 +239,6 @@ pub fn scrub_bar(
     id: impl Into<ElementId>,
     svc: Entity<AutoService>,
     layout: Rc<ScrubLayout>,
-    compact: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -266,7 +251,7 @@ pub fn scrub_bar(
         let c = &svc.read(cx).model.clock;
         (c.t, c.playing)
     };
-    let height = layout.height(compact);
+    let height = layout.height();
     let paint_layout = layout.clone();
     let paint_bounds = bounds.clone();
 
@@ -278,11 +263,10 @@ pub fn scrub_bar(
             let h = f32::from(b.size.height) / rem;
             let o = b.origin;
             let l = &paint_layout;
-            let ty = l.track_y(h, compact);
+            let ty = ScrubLayout::track_y(h);
             for s in &l.spans {
-                let r = l.lane_rect(s.lane, s.item.t0, s.item.t1, w, compact);
+                let r = l.lane_rect(s.lane, s.item.t0, s.item.t1, w);
                 let col = kind_color(s.item.kind, s.item.runs);
-                let radius = if compact { 2.0 } else { 4.0 };
                 let (fill_c, border) = if s.item.runs {
                     (alpha(col, 0.85), 0.0)
                 } else {
@@ -290,15 +274,12 @@ pub fn scrub_bar(
                 };
                 window.paint_quad(quad(
                     rect(o, rem, r),
-                    px(radius * rem),
+                    px(4.0 * rem),
                     fill_c,
                     px(border * rem),
                     col,
                     BorderStyle::default(),
                 ));
-                if compact {
-                    continue;
-                }
                 let max_w = r[2] - 10.0;
                 if max_w <= 24.0 {
                     continue;
@@ -348,33 +329,31 @@ pub fn scrub_bar(
                 rect(o, rem, track(x0, l.t_to_x(t, w))),
                 alpha(ACCENT, 0.9),
             ));
-            let th = ScrubLayout::tick_half(compact);
             for k in &l.ticks {
                 let x = l.t_to_x(k.t0, w);
                 let col = kind_color(k.kind, k.runs);
-                window.paint_quad(fill(rect(o, rem, [x - 1.5, ty - th, 3.0, th * 2.0]), col));
-                if !compact {
-                    let outline = if k.runs { 0.0 } else { 2.0 };
-                    diamond(
-                        window,
-                        o,
-                        rem,
-                        (x, ty - TICK_HALF - DIAMOND),
-                        DIAMOND,
-                        col,
-                        outline,
-                    );
-                }
+                window.paint_quad(fill(
+                    rect(o, rem, [x - 1.5, ty - TICK_HALF, 3.0, TICK_HALF * 2.0]),
+                    col,
+                ));
+                diamond(
+                    window,
+                    o,
+                    rem,
+                    (x, ty - TICK_HALF - DIAMOND),
+                    DIAMOND,
+                    col,
+                    if k.runs { 0.0 } else { 2.0 },
+                );
             }
             let kx = l.t_to_x(t, w);
-            let kr = if compact { KNOB_R - 2.0 } else { KNOB_R };
-            circle(window, o, rem, (kx, ty), kr, WHITE);
+            circle(window, o, rem, (kx, ty), KNOB_R, WHITE);
             circle(
                 window,
                 o,
                 rem,
                 (kx, ty),
-                kr - 3.0,
+                KNOB_R - 3.0,
                 if playing { ACCENT } else { ZINC_400 },
             );
         },
@@ -471,7 +450,7 @@ mod tests {
             );
         }
         for s in &l.spans {
-            let r = l.lane_rect(s.lane, s.item.t0, s.item.t1, width, false);
+            let r = l.lane_rect(s.lane, s.item.t0, s.item.t1, width);
             near(r[0], x0 + (s.item.t0 / m.duration) as f32 * w, &s.item.name);
             near(
                 r[0] + r[2],
@@ -508,12 +487,11 @@ mod tests {
             lanes: 2,
             ..Default::default()
         };
-        assert_eq!(l.height(false), 2.0 * 23.0 + 6.0 + 12.0 + 26.0 + 4.0);
-        assert_eq!(l.height(true), 2.0 * 10.0 + 4.0 + 18.0 + 2.0);
-        assert_eq!(l.track_y(92.0, false), 92.0 - 13.0 - 4.0);
+        assert_eq!(l.height(), 2.0 * 23.0 + 6.0 + 12.0 + 26.0 + 4.0);
+        assert_eq!(ScrubLayout::track_y(92.0), 92.0 - 13.0 - 4.0);
         assert_eq!(l.t_to_x(3.0, 300.0), PAD_X, "no duration pins to the start");
         let empty = ScrubLayout::new(None);
-        assert_eq!(empty.height(false), 23.0 + 6.0 + 12.0 + 26.0 + 4.0);
+        assert_eq!(empty.height(), 23.0 + 6.0 + 12.0 + 26.0 + 4.0);
     }
 
     #[test]

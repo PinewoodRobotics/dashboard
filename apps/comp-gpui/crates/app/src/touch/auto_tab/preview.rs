@@ -1,10 +1,9 @@
 //! The Auto tab's preview box (Godot's auto_preview_panel.gd, in place of
 //! PathDetailPane.tsx's GIF): the stage, where the realtime 3D preview will
-//! go and the web's path-overview picture stands for now, with mechanism
-//! chips, the start pose check, the event feed, the Path/Field toggle,
-//! reset-view and expand buttons and the auto's notes over it; then the scrub
-//! bar and the transport row (play/pause, restart, time, speed, loop,
-//! alliance). Everything reads and drives the shared clock in
+//! go and the web's path-overview picture stands for now, with the start pose
+//! check and the auto's notes over it; then the mechanism chips and event
+//! feed, the scrub bar and the transport row (play/pause, restart, time,
+//! speed, loop, alliance). Everything reads and drives the shared clock in
 //! [`AutoService`], so the HUD can mirror exactly what plays here.
 
 use std::rc::Rc;
@@ -15,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::kit::{AMBER, Btn, Look, RADIUS, ZINC_950, note};
-use super::scrub::{ScrubLayout, kind_color, scrub_bar, short_name};
+use super::scrub::{self, ScrubLayout, kind_color, scrub_bar, short_name};
 use crate::autos::AutoService;
 use crate::icons::lucide;
 use crate::input::{self, Phase};
@@ -27,14 +26,17 @@ use crate::theme::{
 const RED: Rgba = hex(0xdd1111);
 const BLUE: Rgba = hex(0x1111dd);
 const FEED: Duration = Duration::from_millis(1800);
-/// Narrower than this (the drawer is open), the speed buttons step aside.
-const SPEEDS_MIN_W: f32 = 480.0;
+/// The path-overview pictures are 877x454.
+const STAGE_ASPECT: f32 = 877.0 / 454.0;
+const GAP: f32 = 8.0;
+const CHIPS_H: f32 = 32.0;
+const BUTTON_H: f32 = 56.0;
+/// Sized for the busiest timeline, so nothing below moves between autos.
+const CONTROLS_H: f32 = CHIPS_H + scrub::MAX_H + BUTTON_H + 4.0 * GAP;
 const NO_PATH: &str = "No path: the robot stays where it starts. Its commands still run.";
 
-/// Per-tab preview state: the camera mode, how far the view was dragged,
-/// and the event feed.
+/// Per-tab preview state: how far the view was dragged, and the event feed.
 pub struct PreviewState {
-    pub field_camera: bool,
     pub pan: Point<f32>,
     drag_from: Option<(Point<f32>, Point<f32>)>,
     layout_for: String,
@@ -46,7 +48,6 @@ pub struct PreviewState {
 impl Default for PreviewState {
     fn default() -> Self {
         Self {
-            field_camera: false,
             pan: point(0.0, 0.0),
             drag_from: None,
             layout_for: String::new(),
@@ -70,7 +71,6 @@ impl PreviewState {
 
 /// What the tab shows over the scene for the viewed auto.
 pub struct Notes {
-    pub robot_line: String,
     pub warning: String,
     pub start: Option<StartPoseCheck>,
 }
@@ -130,16 +130,24 @@ fn lightened(c: Rgba, by: f32) -> Rgba {
     lerp_rgba(c, Rgba { a: c.a, ..WHITE }, by)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The box [`render`] fills, the same size for every auto so the list below
+/// never moves under a finger.
+pub fn frame(content: impl IntoElement) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .w_full()
+        .child(div().w_full().aspect_ratio(STAGE_ASPECT))
+        .child(div().h(u(CONTROLS_H)))
+        .child(div().absolute().inset_0().child(content))
+}
+
 pub fn render(
     key: u64,
     svc: Entity<AutoService>,
     state: Entity<PreviewState>,
     auto: &str,
     notes: Notes,
-    expanded: bool,
-    on_expand: Rc<dyn Fn(bool, &mut Window, &mut App)>,
-    width: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -207,9 +215,9 @@ pub fn render(
     if clock.playing || feed.is_some() {
         window.request_animation_frame();
     }
-    let (field_camera, pan, moved) = {
+    let (pan, moved) = {
         let st = state.read(cx);
-        (st.field_camera, st.pan, st.user_moved())
+        (st.pan, st.user_moved())
     };
 
     let picture = match image {
@@ -271,8 +279,11 @@ pub fn render(
     };
     let f = frame.as_ref().map(|f| &f.state);
     let chips = div()
+        .flex_none()
+        .h(u(CHIPS_H))
         .flex()
         .flex_row()
+        .items_center()
         .gap(u(6.))
         .child(chip(
             "crosshair",
@@ -301,62 +312,31 @@ pub fn render(
         };
         note(Some(icon), col, c.text())
     });
-    let feed_box = feed.map(|(text, color)| {
+    let feed_text = feed.map(|(text, color)| {
         div()
-            .flex_none()
-            .px(u(10.))
-            .py(u(2.))
-            .bg(alpha(BLACK, 0.75))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_right()
             .font_weight(touch_weight(600))
             .text_size(u(16.))
             .line_height(u(24.))
-            .whitespace_nowrap()
             .text_color(color)
             .child(text)
     });
-    let top_left = div()
-        .absolute()
-        .left(u(8.))
-        .top(u(8.))
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(u(6.))
-        .child(chips)
-        .children(start_chip)
-        .children(feed_box);
+    let chips = chips.children(feed_text);
 
-    let cam_state = state.clone();
-    let camera_button = Btn::new(("auto-camera", key), Look::Overlay)
-        .text(if field_camera { "Field" } else { "Path" })
-        .icon(if field_camera { "map" } else { "route" })
-        .font(16.)
-        .size(96., 40.)
-        .on_tap(move |_, cx| {
-            cam_state.update(cx, |s, cx| {
-                s.field_camera = !s.field_camera;
-                s.reset_view();
-                cx.notify();
-            })
-        });
-    let expand_button = Btn::new(("auto-expand", key), Look::Overlay)
-        .icon(if expanded { "minimize-2" } else { "maximize-2" })
-        .font(20.)
-        .size(40., 40.)
-        .on_tap(move |window, cx| on_expand(!expanded, window, cx));
     let reset_state = state.clone();
     let reset_button = Btn::new(("auto-reset-view", key), Look::Overlay)
         .icon("locate-fixed")
-        .font(20.)
-        .size(40., 40.)
+        .font(24.)
+        .size(BUTTON_H, BUTTON_H)
         .on_tap(move |_, cx| {
             reset_state.update(cx, |s, cx| {
                 s.reset_view();
                 cx.notify();
             })
         });
-    let top_right = |d: Div, right: f32| d.absolute().top(u(8.)).right(u(right)).occlude();
-
     let notes_col = div()
         .absolute()
         .left(u(8.))
@@ -369,10 +349,7 @@ pub fn render(
         .when(!notes.warning.is_empty(), |d| {
             d.child(note(Some("triangle-alert"), AMBER, notes.warning.clone()))
         })
-        .when(!has_path, |d| d.child(note(None, ZINC_300, NO_PATH)))
-        .when(!notes.robot_line.is_empty(), |d| {
-            d.child(note(None, ZINC_400, notes.robot_line.clone()))
-        });
+        .when(!has_path, |d| d.child(note(None, ZINC_300, NO_PATH)));
 
     let stage = div()
         .relative()
@@ -380,28 +357,25 @@ pub fn render(
         .min_h_0()
         .child(stage_view)
         .child(notes_col)
-        .child(top_left)
-        .child(top_right(div(), 56.).child(camera_button))
-        .child(top_right(div(), 8.).child(expand_button))
+        .children(start_chip.map(|c| div().absolute().left(u(8.)).top(u(8.)).child(c)))
         .when(moved, |d| {
-            d.child(top_right(div(), 160.).child(reset_button))
+            d.child(
+                div()
+                    .absolute()
+                    .top(u(8.))
+                    .right(u(8.))
+                    .occlude()
+                    .child(reset_button),
+            )
         });
 
-    let scrub = scrub_bar(
-        ("auto-scrub", key),
-        svc.clone(),
-        layout.clone(),
-        expanded,
-        window,
-        cx,
-    )
-    .into_any_element();
+    let scrub = scrub_bar(("auto-scrub", key), svc.clone(), layout.clone(), window, cx);
 
     let s1 = svc.clone();
     let play = Btn::new(("auto-play", key), Look::Primary)
         .icon(if clock.playing { "pause" } else { "play" })
-        .font(20.)
-        .size(48., 40.)
+        .font(26.)
+        .size(72., BUTTON_H)
         .on_tap(move |_, cx| {
             s1.update(cx, |s, cx| {
                 s.note_tab_drawn();
@@ -413,8 +387,8 @@ pub fn render(
     let s2 = svc.clone();
     let restart = Btn::new(("auto-restart", key), Look::Dark)
         .icon("skip-back")
-        .font(20.)
-        .size(44., 40.)
+        .font(24.)
+        .size(BUTTON_H, BUTTON_H)
         .on_tap(move |_, cx| {
             s2.update(cx, |s, cx| {
                 s.model.clock.seek(0.0);
@@ -423,34 +397,30 @@ pub fn render(
             })
         });
     let time = div()
-        .when(!expanded, |d| d.flex_1())
+        .flex_1()
         .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
+        .truncate()
         .font_family(INTER)
         .font_features(tabular())
         .font_weight(touch_weight(500))
-        .text_size(u(16.))
+        .text_size(u(18.))
         .line_height(u(24.))
         .text_color(ZINC_300)
         .child(time_text(clock.t, clock.duration));
-    let speeds = (width >= SPEEDS_MIN_W).then(|| {
-        AutoClock::SPEEDS.iter().map(|&sp| {
-            let s = svc.clone();
-            let on = (clock.speed - sp).abs() < 1e-9;
-            Btn::new(
-                SharedString::from(format!("auto-speed-{key}-{sp}")),
-                if on { Look::Accent } else { Look::Dark },
-            )
-            .text(speed_text(sp))
-            .font(16.)
-            .size(48., 40.)
-            .on_tap(move |_, cx| {
-                s.update(cx, |s, cx| {
-                    s.model.clock.set_speed(sp);
-                    cx.notify();
-                })
+    let speeds = AutoClock::SPEEDS.map(|sp| {
+        let s = svc.clone();
+        let on = (clock.speed - sp).abs() < 1e-9;
+        Btn::new(
+            SharedString::from(format!("auto-speed-{key}-{sp}")),
+            if on { Look::Accent } else { Look::Dark },
+        )
+        .text(speed_text(sp))
+        .font(18.)
+        .size(BUTTON_H, BUTTON_H)
+        .on_tap(move |_, cx| {
+            s.update(cx, |s, cx| {
+                s.model.clock.set_speed(sp);
+                cx.notify();
             })
         })
     });
@@ -464,8 +434,8 @@ pub fn render(
         },
     )
     .icon("repeat")
-    .font(20.)
-    .size(44., 40.)
+    .font(24.)
+    .size(BUTTON_H, BUTTON_H)
     .on_tap(move |_, cx| {
         s3.update(cx, |s, cx| {
             let on = !s.model.clock.looping;
@@ -479,8 +449,8 @@ pub fn render(
         Look::Solid(if alliance_red { RED } else { BLUE }),
     )
     .text(if alliance_red { "Red" } else { "Blue" })
-    .font(16.)
-    .size(80., 40.)
+    .font(18.)
+    .size(88., BUTTON_H)
     .disabled(alliance_known)
     .on_tap(move |_, cx| {
         s4.update(cx, |s, cx| {
@@ -492,31 +462,35 @@ pub fn render(
         alliance = alliance.icon("lock");
     }
 
-    let mut row = div()
+    let row = div()
         .flex()
+        .flex_none()
         .flex_row()
         .items_center()
-        .gap(u(6.))
+        .gap(u(GAP))
         .child(play)
         .child(restart)
-        .child(time);
-    let mut scrub_slot = Some(scrub);
-    if expanded {
-        row = row.child(div().flex_1().min_w_0().children(scrub_slot.take()));
-    }
-    let row = row
-        .children(speeds.into_iter().flatten())
+        .child(time)
+        .children(speeds)
         .child(looping)
         .child(alliance);
     let controls = div()
+        .flex_none()
+        .h(u(CONTROLS_H))
+        .p(u(GAP))
         .flex()
         .flex_col()
-        .gap(u(6.))
-        .pl(u(8.))
-        .pr(u(8.))
-        .pt(u(6.))
-        .pb(u(8.))
-        .children(scrub_slot)
+        .gap(u(GAP))
+        .child(chips)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(scrub),
+        )
         .child(row);
 
     div()
