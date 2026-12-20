@@ -26,9 +26,9 @@ pub fn render_tab(
 
 #[derive(Default)]
 struct GalleryState {
-    speed: f32,
+    continuous: f32,
     snap: f32,
-    trim: f32,
+    stepped: f32,
     mode: usize,
     blur: bool,
     host: String,
@@ -39,9 +39,9 @@ struct GalleryState {
 /// Every widget of the kit on one strip (the Godot port's widget gallery).
 fn gallery(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl IntoElement {
     let state = window.use_keyed_state(("gallery", key), cx, |_, _| GalleryState {
-        speed: 0.6,
+        continuous: 0.6,
         snap: 0.5,
-        trim: 0.0,
+        stepped: 0.0,
         mode: 1,
         blur: true,
         host: "10.47.65.2".into(),
@@ -84,11 +84,11 @@ fn gallery(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl
         "gallery-sliders",
         "Sliders",
         vec![
-            Slider::new(("g-speed", key), s.speed)
-                .label("Intake Speed")
+            Slider::new(("g-continuous", key), s.continuous)
+                .label("Continuous")
                 .decimals(2)
-                .value_label("{v} of full speed")
-                .on_change(set(|s, v| s.speed = v))
+                .value_label("{v} of the range")
+                .on_change(set(|s, v| s.continuous = v))
                 .into_any_element(),
             Slider::new(("g-snap", key), s.snap)
                 .label("Render Scale")
@@ -113,13 +113,13 @@ fn gallery(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl
                 ])
                 .on_change(set(|s, v| s.snap = v))
                 .into_any_element(),
-            Slider::new(("g-trim", key), s.trim)
+            Slider::new(("g-stepped", key), s.stepped)
                 .range(-5.0, 5.0)
                 .step(0.5)
                 .decimals(1)
-                .label("Aim Trim")
-                .value_label("{v} deg")
-                .on_change(set(|s, v| s.trim = v))
+                .label("Stepped")
+                .value_label("{v} units")
+                .on_change(set(|s, v| s.stepped = v))
                 .into_any_element(),
             Slider::new(("g-disabled", key), 0.3)
                 .label("Disabled")

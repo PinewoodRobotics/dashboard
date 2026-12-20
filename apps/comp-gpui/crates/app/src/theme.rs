@@ -42,7 +42,6 @@ pub const HAIRLINE: Rgba = alpha(WHITE, 0.1);
 pub const OUTLINE: Rgba = alpha(WHITE, 0.2);
 pub const TRANSPARENT: Rgba = alpha(BLACK, 0.0);
 
-pub const RAIL_W: f32 = 84.0;
 pub const ICON: f32 = 64.0;
 pub const BORDER: f32 = 4.0;
 
