@@ -21,6 +21,7 @@ placeholder screen.
 | `crates/host` | Library (`Bridge3d`, `View3d`) plus the spike shell binary `host` |
 | `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
 | `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |
+| `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot (macOS), see [Bevy renderer](#bevy-renderer) |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
 | `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
@@ -124,6 +125,49 @@ With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GP
   `restarts 1 (last exit: signal: 9 (SIGKILL))`), a new Godot started at once and resumed the
   views after its models loaded, about 4 s later. `kill -9` of the host makes Godot exit
   within 0.6 s.
+
+### Bevy renderer
+
+```sh
+cargo build --release -p host -p renderer
+export PWRUP_ROBOT_GLB=$PWD/../comp-godot/assets/models/robot.glb   # merged models, see Running
+export PWRUP_FIELD_GLB=$PWD/../comp-godot/assets/models/field.glb
+target/release/host --renderer bevy                    # Godot stays the default
+cargo test --release -p renderer                       # shared slots, colors, resize; needs a GPU
+cargo run --release -p renderer --example fake_host -- robot 1920x515 120 8 robot.png \
+  --robot $PWRUP_ROBOT_GLB --field $PWRUP_FIELD_GLB    # no window: one frame as PNG, and rates
+```
+
+`comp-renderer` speaks the same protocol and fills the same IOSurface rings, so `Bridge3d` and
+`View3d` do not know which one runs (the overlay and log still say "godot"). `PWRUP_GODOT_ARGS`
+reaches it too: `--max-ahead N`, `--gpu-frames N` (frames queued on the GPU, default 2),
+`--color-bars` (test chart instead of the robot) and `--log-stats`.
+
+It is a prototype. The robot camera is fixed at the Overview preset: pointer stamps are echoed, but
+input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
+files must be uncompressed (no Draco). On Windows it builds but exits at once.
+
+Same machine, models and settings as above, both renderers measured on 2026-12-19. Each value is the
+median of three runs' medians, renderers alternating, with other CPU work on the machine (load
+average 6 to 13).
+
+| Renderer | Views | Robot fps produced / shown | Main thread CPU ms | Tick wall ms | GPU ms | Frame age at present ms | Input to present ms | Host fps |
+|---|---|---|---|---|---|---|---|---|
+| Bevy | robot @120 | 120 / 110 | 1.7 | 1.8 | 7.4 | 12 | 21 | 114 |
+| Godot | robot @120 | 87 / 46 | 0.5 | 11.1 | 10.9 | 2 | 23 | 87 |
+| Bevy | robot @120 + minimap @30 | 110 / 77 | 2.0 | 2.3 | 6.7 | 10 | 29 | 108 |
+| Godot | robot @120 + minimap @30 | 54 / 53 | 0.7 | 18.1 | 17.8 | 46 | 73 | 54 |
+
+- The minimap held 30 / 30 fps with both, at 46 to 48 ms frame age.
+- Bevy's GPU ms leaves out time spent queued behind its own previous frame. Godot's camera orbits
+  during the scripted input and Bevy's does not, so the two draw different angles.
+- Load, robot / field: Bevy 0.6 / 0.2 s (slowest 1.4 / 0.5), Godot 2.8 / 0.7 s (slowest 3.4 / 1.1).
+  Peak memory footprint: Bevy 1.8 to 1.9 GB, Godot 3.8 to 3.9 GB.
+- After `kill -9` the last frame stays up and new ones arrive 1.2 to 1.4 s later (Godot: 3.9 s).
+  The process has no window and no LaunchServices entry, so no Dock icon and no activation.
+- The host sometimes settles at 60 fps with a 43 ms frame age while Bevy produces 120. It held for
+  one whole run before the schedules moved to one thread, and for 2 of 69 samples since.
+  `--gpu-frames 1` did not show it, but produces 89 fps instead of 110 with the minimap on.
 
 ### Phase 1 issues, resolved
 
