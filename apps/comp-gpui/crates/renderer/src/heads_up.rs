@@ -2,9 +2,9 @@
 //! [`DriveState`] and path it was sent, and nothing about where they come from.
 
 use bevy::prelude::*;
-use camera_rig::{CameraRig, CameraView, Mode, RigInput, RobotPose};
+use camera_rig::{CameraRig, CameraView, FingerId, Mode, PeekInput, RigInput, RobotPose};
 use dash_core::field::frame;
-use protocol::{DriveMode, DriveState, FieldPose};
+use protocol::{DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, buttons};
 
 use crate::centerline::Pose;
 use crate::field::Field;
@@ -31,10 +31,11 @@ pub struct HeadsUp {
     field: Field,
     path: PathLine,
     frames: u32,
+    log_camera: bool,
 }
 
 impl HeadsUp {
-    pub fn new(world: &mut World) -> Self {
+    pub fn new(log_camera: bool, world: &mut World) -> Self {
         let layers = StageKind::HeadsUp.layers();
         let robot = world
             .spawn((Transform::default(), Visibility::default()))
@@ -53,6 +54,7 @@ impl HeadsUp {
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
             frames: 0,
+            log_camera,
         }
     }
 
@@ -80,8 +82,21 @@ impl HeadsUp {
         self.path.set_points(points);
     }
 
+    pub fn pointer(&mut self, pointer: &Pointer) {
+        if let Some(input) = peek_input(pointer) {
+            self.rig.peek(input);
+        }
+    }
+
+    pub fn close_view(&mut self, view: u32) {
+        self.rig.release_surface(view);
+    }
+
     pub fn step(&mut self, dt: f64, world: &mut World) -> Shot {
         let view = self.rig.advance(dt, &rig_input(&self.drive));
+        if self.log_camera {
+            log_camera(&view);
+        }
         self.frames = self.frames.saturating_add(1);
         let warm_up = self.frames <= WARM_UP_FRAMES;
 
@@ -148,6 +163,47 @@ impl HeadsUp {
 
 fn on_field(x: f64, y: f64, height: f32) -> Vec3 {
     stage::vec3(frame::to_world(x, y)).with_y(CARPET_Y + height)
+}
+
+/// Like the original, the mouse turns the view with its left button only. Moves of any other
+/// button belong to a finger the rig never saw go down.
+fn peek_input(pointer: &Pointer) -> Option<PeekInput> {
+    let finger = FingerId {
+        surface: pointer.view,
+        id: match pointer.kind {
+            PointerKind::Touch => pointer.id,
+            PointerKind::Mouse => u64::MAX,
+        },
+    };
+    let (x, y) = (f64::from(pointer.x), f64::from(pointer.y));
+    match pointer.phase {
+        PointerPhase::Down
+            if pointer.kind == PointerKind::Touch || pointer.button == buttons::LEFT =>
+        {
+            Some(PeekInput::Down { finger, x, y })
+        }
+        PointerPhase::Down => None,
+        PointerPhase::Move => Some(PeekInput::Move { finger, x, y }),
+        PointerPhase::Up | PointerPhase::Cancel => Some(PeekInput::Up { finger }),
+        PointerPhase::Wheel => Some(PeekInput::Wheel {
+            delta_y: f64::from(pointer.wheel_y),
+        }),
+        PointerPhase::Pinch => Some(PeekInput::TrackpadPinch {
+            scale: f64::from(pointer.magnify),
+        }),
+    }
+}
+
+/// Wall clock microseconds as in the protocol, then degrees, degrees and meters.
+fn log_camera(view: &CameraView) {
+    let back = stage::vec3(view.position) - stage::vec3(view.target);
+    eprintln!(
+        "camera {} azimuth {:.3} polar {:.3} distance {:.4}",
+        protocol::now_us(),
+        back.x.atan2(back.z).to_degrees(),
+        (back.y / back.length()).acos().to_degrees(),
+        back.length()
+    );
 }
 
 fn rig_input(drive: &DriveState) -> RigInput {

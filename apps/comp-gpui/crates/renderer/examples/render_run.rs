@@ -4,6 +4,7 @@
 //! cargo run --release -p renderer --example render_run -- OUT_DIR
 //!     [--size 1920x1080] [--fps 60] [--red] [--from S] [--to S] [--stills S,S,..] [--no-video]
 //!     [--timing] [--renderer PATH]
+//!     [--peek: with scripted fingers on the view, drawn as dots]
 //!     [renderer flags such as --robot PATH --field PATH]
 
 #[cfg(target_os = "macos")]
@@ -25,17 +26,17 @@ mod run {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
-    use drive_sim::{DURATION_S, DriveSim};
-    use protocol::{Scene, ToProducer};
+    use drive_sim::{DURATION_S, DriveSim, touches};
+    use protocol::{Pointer, PointerKind, Scene, ToProducer, buttons};
 
-    use super::common::FakeHost;
+    use super::common::{FakeHost, Image};
 
     pub fn main() {
         let mut args = std::env::args().skip(1);
         let out = PathBuf::from(args.next().expect("usage: render_run OUT_DIR [options]"));
         let (mut size, mut fps) = ("1920x1080".to_string(), 60u32);
         let (mut from, mut to) = (0.0, DURATION_S);
-        let (mut red, mut video) = (false, true);
+        let (mut red, mut video, mut peek) = (false, true, false);
         let mut stills: Vec<f64> = Vec::new();
         let mut flags = Vec::new();
         let mut timing = false;
@@ -51,6 +52,7 @@ mod run {
                 "--to" => to = value().parse().unwrap(),
                 "--stills" => stills = value().split(',').map(|s| s.parse().unwrap()).collect(),
                 "--red" => red = true,
+                "--peek" => peek = true,
                 "--no-video" => video = false,
                 "--timing" => (timing, video) = (true, false),
                 "--renderer" => renderer = value().into(),
@@ -81,7 +83,12 @@ mod run {
             let frame = host.unacked_frame(1, ring.generation, Duration::from_secs(60));
             gpu_ms.push(frame.gpu_ms);
             cpu_ms.push(frame.cpu_ms);
-            let image = (!timing).then(|| ring.read(frame.slot));
+            let mut image = (!timing).then(|| ring.read(frame.slot));
+            if let Some(image) = image.as_mut().filter(|_| peek) {
+                for finger in touches::fingers(t) {
+                    draw_finger(image, finger);
+                }
+            }
             if let (Some(encoder), Some(image)) = (&mut encoder, &image) {
                 let pipe = encoder.stdin.as_mut().unwrap();
                 pipe.write_all(&image.rgba).unwrap();
@@ -96,6 +103,22 @@ mod run {
             let next = t + 1.0 / f64::from(fps);
             for message in sim.messages(Some(t), next) {
                 host.send(&message);
+            }
+            for touch in touches::touches(t, next).into_iter().filter(|_| peek) {
+                host.send(&ToProducer::Pointer(Pointer {
+                    view: 1,
+                    kind: PointerKind::Touch,
+                    id: touch.id,
+                    phase: touch.phase,
+                    x: touch.x,
+                    y: touch.y,
+                    button: buttons::NONE,
+                    mods: 0,
+                    wheel_x: 0.0,
+                    wheel_y: 0.0,
+                    magnify: 1.0,
+                    stamp: protocol::now_us(),
+                }));
             }
             host.send(&ToProducer::Ack {
                 view: 1,
@@ -119,6 +142,20 @@ mod run {
                 at(0.95),
                 at(1.0)
             );
+        }
+    }
+
+    fn draw_finger(image: &mut Image, [x, y]: [f32; 2]) {
+        let scale = image.width as f32 / touches::VIEW[0];
+        let (x, y, radius) = (x * scale, y * scale, 18.0 * scale);
+        for (index, pixel) in image.rgba.chunks_exact_mut(4).enumerate() {
+            let index = index as u32;
+            let (px, py) = (index % image.width, index / image.width);
+            let distance = (px as f32 - x).hypot(py as f32 - y);
+            let share = 0.55 * (radius - distance).clamp(0.0, 1.0);
+            for value in &mut pixel[..3] {
+                *value += ((255.0 - f32::from(*value)) * share) as u8;
+            }
         }
     }
 

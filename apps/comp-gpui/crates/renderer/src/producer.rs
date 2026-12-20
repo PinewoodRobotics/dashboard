@@ -50,7 +50,7 @@ impl Producer {
         load(ModelKey::Field, options.field.clone(), sender.clone());
         let mut app = engine::start();
         let stages = Stages::new(app.world_mut());
-        let heads_up = HeadsUp::new(app.world_mut());
+        let heads_up = HeadsUp::new(options.log_camera, app.world_mut());
         if options.log_stats {
             eprintln!(
                 "renderer: engine up in {} ms",
@@ -133,6 +133,7 @@ impl Producer {
                 let world = self.app.world_mut();
                 if let Some(old) = self.views.remove(&id) {
                     old.close(world);
+                    self.heads_up.close_view(id);
                 }
                 let mut view = View::new(id, kind, self.options.max_ahead, world);
                 view.fps = fps;
@@ -151,14 +152,18 @@ impl Producer {
                     view.active = active;
                 }
             }
-            ToProducer::CloseView { view } => {
-                if let Some(view) = self.views.remove(&view) {
+            ToProducer::CloseView { view: id } => {
+                if let Some(view) = self.views.remove(&id) {
                     view.close(self.app.world_mut());
+                    self.heads_up.close_view(id);
                 }
             }
             ToProducer::Pointer(pointer) => {
                 if let Some(view) = self.views.get_mut(&pointer.view) {
                     view.pointer_stamp(pointer.stamp);
+                    if view.kind == StageKind::HeadsUp {
+                        self.heads_up.pointer(&pointer);
+                    }
                 }
             }
             ToProducer::Drive(state) => self.heads_up.set_drive(state),

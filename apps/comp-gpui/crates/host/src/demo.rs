@@ -4,9 +4,10 @@
 
 use std::time::{Duration, Instant};
 
-use drive_sim::{DURATION_S, DriveSim, PARTS, SAMPLE_HZ};
+use drive_sim::{DURATION_S, DriveSim, PARTS, SAMPLE_HZ, touches};
 use gpui_kit::*;
 use host::bridge3d::Bridge3d;
+use protocol::PointerPhase;
 
 const STEP: Duration = Duration::from_millis(16);
 
@@ -246,10 +247,9 @@ pub fn resize(window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// `--demo-drive`: plays the simulated run in place of robot data.
-pub fn drive(bridge: WeakEntity<Bridge3d>, cx: &mut App) {
+pub fn drive(bridge: WeakEntity<Bridge3d>, started: Instant, cx: &mut App) {
     cx.spawn(async move |cx| {
         let sim = DriveSim::new(false);
-        let started = Instant::now();
         let mut part = "";
         loop {
             let t = started.elapsed().as_secs_f64() % DURATION_S;
@@ -266,6 +266,30 @@ pub fn drive(bridge: WeakEntity<Bridge3d>, cx: &mut App) {
                 break;
             }
             wait(cx, Duration::from_secs_f64(1.0 / SAMPLE_HZ)).await;
+        }
+    })
+    .detach();
+}
+
+/// `--demo-peek`: touches on the heads-up view, in step with the run that started at `started`.
+pub fn peek(window: AnyWindowHandle, started: Instant, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut since = started.elapsed().as_secs_f64() % DURATION_S;
+        loop {
+            wait(cx, STEP).await;
+            let t = started.elapsed().as_secs_f64() % DURATION_S;
+            for at in touches::touches(since, t) {
+                let phase = match at.phase {
+                    PointerPhase::Down => TouchPhase::Started,
+                    PointerPhase::Up => TouchPhase::Ended,
+                    _ => TouchPhase::Moved,
+                };
+                if phase != TouchPhase::Moved {
+                    log(&format!("finger {} {:?}", at.id, at.phase));
+                }
+                touch(cx, window, at.id, phase, point(px(at.x), px(at.y)));
+            }
+            since = t;
         }
     })
     .detach();

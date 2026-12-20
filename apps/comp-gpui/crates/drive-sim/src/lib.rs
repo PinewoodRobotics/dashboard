@@ -3,6 +3,7 @@
 //! and is the same run every time.
 
 mod motion;
+pub mod touches;
 
 use std::f64::consts::PI;
 

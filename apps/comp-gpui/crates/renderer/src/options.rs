@@ -15,6 +15,8 @@ pub struct Options {
     pub gpu_frames: usize,
     pub color_bars: bool,
     pub log_stats: bool,
+    /// Prints where the heads-up camera is, every frame.
+    pub log_camera: bool,
     /// Direct3D 12 only: checks every GPU call, and prints the errors and a running count.
     pub debug_layer: bool,
     /// Every frame moves the heads-up scene on by 1 / this many seconds, however long it took,
@@ -32,6 +34,7 @@ impl Options {
             gpu_frames: DEFAULT_GPU_FRAMES,
             color_bars: false,
             log_stats: false,
+            log_camera: false,
             debug_layer: false,
             step_hz: None,
         };
@@ -46,9 +49,10 @@ impl Options {
                 "--gpu-frames" => options.gpu_frames = value()?.parse::<usize>()?.max(1),
                 "--color-bars" => options.color_bars = true,
                 "--log-stats" => options.log_stats = true,
+                "--log-camera" => options.log_camera = true,
                 "--debug-layer" => options.debug_layer = true,
                 "--step-hz" => options.step_hz = Some(value()?.parse()?),
-                // Orbit camera behavior; no camera here takes input.
+                // For Godot's robot camera. The one here takes no input.
                 "--no-idle-return" => {}
                 other => bail!("unknown argument {other}"),
             }

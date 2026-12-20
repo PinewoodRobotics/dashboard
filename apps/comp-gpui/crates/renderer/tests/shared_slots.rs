@@ -346,3 +346,75 @@ fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
         });
     }
 }
+
+#[test]
+fn a_finger_turns_the_heads_up_view_until_it_lifts_or_the_driver_changes() {
+    const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
+    const GRAY: [u8; 3] = [0xa3, 0xa7, 0xad];
+    let flags = ["--max-ahead", "1", "--step-hz", "30"].map(String::from);
+    let mut host = FakeHost::launch(RENDERER, &flags);
+    let drive = |mode| {
+        ToProducer::Drive(DriveState {
+            mode,
+            is_red: Some(false),
+            pose: Some(FieldPose {
+                x: 8.0,
+                y: 4.0,
+                heading: 0.0,
+            }),
+            pose_trusted: true,
+        })
+    };
+    let touch = |view, phase, x| {
+        ToProducer::Pointer(Pointer {
+            view,
+            kind: PointerKind::Touch,
+            id: 5,
+            phase,
+            x,
+            y: 100.0,
+            button: 0,
+            mods: 0,
+            wheel_x: 0.0,
+            wheel_y: 0.0,
+            magnify: 1.0,
+            stamp: 1,
+        })
+    };
+    host.send(&ToProducer::PlannedPath {
+        points: vec![[8.0, 4.0], [12.0, 4.0]],
+    });
+    host.send(&drive(DriveMode::Human));
+    host.open(1, Scene::HeadsUp, (640, 360), 1000);
+    let ring = host.ring(1, TIMEOUT);
+    let path_is = |host: &mut FakeHost, seconds: u32, color: [u8; 3]| {
+        let mut slot = 0;
+        for _ in 0..seconds * 30 {
+            slot = host.frame(1, 1, TIMEOUT).slot;
+        }
+        let pixel = ring.read(slot).pixel(320, 144);
+        pixel
+            .into_iter()
+            .zip(color)
+            .all(|(a, b)| a.abs_diff(b) <= 1)
+    };
+    assert!(path_is(&mut host, 1, GRAY));
+
+    host.send(&touch(2, PointerPhase::Down, 250.0));
+    host.send(&touch(2, PointerPhase::Move, 50.0));
+    assert!(path_is(&mut host, 1, GRAY), "a view that is not open");
+
+    host.send(&touch(1, PointerPhase::Down, 250.0));
+    host.send(&touch(1, PointerPhase::Move, 50.0));
+    assert!(!path_is(&mut host, 5, GRAY), "held");
+    host.send(&touch(1, PointerPhase::Cancel, 50.0));
+    assert!(path_is(&mut host, 2, GRAY), "returned");
+
+    host.send(&touch(1, PointerPhase::Down, 250.0));
+    host.send(&touch(1, PointerPhase::Move, 50.0));
+    assert!(!path_is(&mut host, 1, GRAY), "turned again");
+    host.send(&drive(DriveMode::Ai));
+    assert!(path_is(&mut host, 2, BLUE), "the driver changed");
+    host.send(&touch(1, PointerPhase::Move, 300.0));
+    assert!(path_is(&mut host, 1, BLUE), "the same finger");
+}

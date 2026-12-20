@@ -1,7 +1,7 @@
 mod demo;
 mod shell;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use host::bridge3d::Bridge3d;
@@ -20,6 +20,7 @@ host [options]
   --heads-up            the field and robot scene at 1920x1080 device pixels, like the main
                         display (needs --renderer bevy)
   --demo-drive          feed the heads-up scene the simulated run of crates/drive-sim, looped
+  --demo-peek           with --demo-drive: scripted fingers drag and pinch the heads-up view
   --fps N               robot view frame rate (default 120)
   --minimap-fps N       HUD minimap view frame rate (default 30)
   --no-minimap          start with the minimap view inactive
@@ -74,6 +75,7 @@ fn main() -> anyhow::Result<()> {
     let demo_input = flag("--demo-input");
     let demo_touch = flag("--demo-touch");
     let demo_drive = flag("--demo-drive");
+    let demo_peek = flag("--demo-peek");
     let demo_resize = flag("--demo-resize");
     let mut config = GodotConfig::from_env();
     if let Some(name) = arg_value(&args, "--renderer") {
@@ -119,8 +121,9 @@ fn main() -> anyhow::Result<()> {
             }
         };
 
+        let run_started = Instant::now();
         if let Some(bridge) = bridge.as_ref().filter(|_| demo_drive) {
-            demo::drive(bridge.downgrade(), cx);
+            demo::drive(bridge.downgrade(), run_started, cx);
         }
 
         let content = match layout.view_px() {
@@ -179,6 +182,9 @@ fn main() -> anyhow::Result<()> {
             } else {
                 demo::run_touch(window, view_point, cx);
             }
+        }
+        if demo_peek {
+            demo::peek(window, run_started, cx);
         }
         if demo_resize {
             demo::resize(window, cx);
