@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use crate::cover_screen::{self, Order};
 use crate::hud::HudScreen;
+use crate::input;
 use crate::mock::MockData;
 use crate::settings;
 use crate::theme::{HUD_DESIGN, TOUCH_DESIGN};
@@ -240,9 +241,10 @@ pub fn resize_to_design_pixels(kind: ScreenKind, window: &mut Window) {
 
 // Windows names a window only from TitlebarOptions, so a borderless window would show up
 // unnamed in the taskbar and Alt+Tab.
-fn prepare_window(kind: ScreenKind, design_px: bool, window: &mut Window) {
+fn prepare_window(kind: ScreenKind, design_px: bool, window: &mut Window, cx: &App) {
     window.set_window_title(kind.title());
     crate::edge_swipes::disable(window);
+    input::cancel_on_close(window, cx);
     if design_px {
         resize_to_design_pixels(kind, window);
     }
@@ -549,7 +551,7 @@ impl Tiler {
         let opened = match kind {
             ScreenKind::Hud => {
                 gpui_kit::open_window(options, cx, move |window, cx| {
-                    prepare_window(kind, design_px, window);
+                    prepare_window(kind, design_px, window, cx);
                     let view = cx.new(|cx| HudScreen::new(data, cx));
                     keep_placed(&placement, &view, window, cx);
                     view
@@ -558,7 +560,7 @@ impl Tiler {
             }
             ScreenKind::Touch => {
                 gpui_kit::open_window(options, cx, move |window, cx| {
-                    prepare_window(kind, design_px, window);
+                    prepare_window(kind, design_px, window, cx);
                     let view = cx.new(|cx| TouchScreen::new(data, touch, cx));
                     keep_placed(&placement, &view, window, cx);
                     view
@@ -661,7 +663,7 @@ pub fn retile(touch: TouchStart, cx: &mut App) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(RETIRE_DELAY).await;
             for handle in retired {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let _ = handle.update(cx, |_, window, cx| input::close_window(window, cx));
             }
         })
         .detach();

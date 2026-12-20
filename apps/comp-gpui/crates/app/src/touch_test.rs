@@ -1,11 +1,11 @@
 //! Driver-station touch check (comp-godot ui/debug/touch_test.gd), opened
 //! with `--touch-test` or [`open_all`] (Visual > Diagnostics > Touch Test).
-//! One layer per window. On the touchscreen it takes every touch: a ring sits
-//! where the app thinks each finger is, with its index and position, and
+//! One layer per window, and each takes every touch on its display: a ring
+//! sits where the app thinks each finger is, with its index and position, and
 //! drags leave a trail, so a finger that is not under its ring shows an
-//! offset or scaling problem at a glance. On the HUD it only counts: a touch
-//! that reaches the HUD window is routed to the wrong window. Every press is
-//! logged. Close (bottom right) or Escape ends the test.
+//! offset or scaling problem at a glance, and a ring on the other display
+//! means the touch went to the wrong window. Every press is logged. Close
+//! (bottom right of either window) or Escape ends the test on both.
 //!
 //! Real touches arrive as GPUI `TouchEvent`s and each finger gets the lowest
 //! free index, as Godot numbers them; `--mouse-as-touch` presses are index 0.
@@ -26,7 +26,6 @@ const CLOSE_SIZE: Size<f32> = Size {
     height: 62.0,
 };
 const GREEN: Rgba = hex(0x70cd35);
-const ROSE: Rgba = hex(0xf43f5e);
 const INTER_ASCENT: f32 = 1984.0 / 2048.0;
 const INTER_DESCENT: f32 = 494.0 / 2048.0;
 
@@ -65,7 +64,7 @@ impl WindowTest {
 
     /// Applies one pointer event; true when it ends the test.
     pub fn on_pointer(&mut self, kind: ScreenKind, size: Size<f32>, id: u64, p: &Pointer) -> bool {
-        let on_close = kind == ScreenKind::Touch && close_rect(size).contains(&p.pos);
+        let on_close = close_rect(size).contains(&p.pos);
         if p.source == Source::Mouse {
             return p.phase == Phase::Up && on_close;
         }
@@ -109,6 +108,13 @@ fn key(kind: ScreenKind) -> &'static str {
     }
 }
 
+fn name(kind: ScreenKind) -> &'static str {
+    match kind {
+        ScreenKind::Hud => "HUD window",
+        ScreenKind::Touch => "Touchscreen window",
+    }
+}
+
 #[derive(Default)]
 pub struct TouchTest {
     pub open: bool,
@@ -129,7 +135,7 @@ struct Shared(Entity<TouchTest>);
 
 impl Global for Shared {}
 
-fn state(cx: &mut App) -> Entity<TouchTest> {
+pub fn state(cx: &mut App) -> Entity<TouchTest> {
     if let Some(s) = cx.try_global::<Shared>() {
         return s.0.clone();
     }
@@ -161,8 +167,8 @@ pub fn close_all(cx: &mut App) {
     });
 }
 
-fn handle(kind: ScreenKind, size: Size<f32>, p: Pointer, cx: &mut App) {
-    if input::replaying_touch() {
+fn handle(kind: ScreenKind, size: Size<f32>, p: Pointer, window: &Window, cx: &mut App) {
+    if input::replaying_touch(window) {
         return;
     }
     let close = state(cx).update(cx, |t, cx| {
@@ -240,17 +246,20 @@ fn listeners(kind: ScreenKind, size: Size<f32>) -> impl IntoElement {
             });
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    handle(kind, size, input::pointer(Phase::Down, e.position, window), cx);
+                    let p = input::pointer(Phase::Down, e.position, window);
+                    handle(kind, size, p, window, cx);
                 }
             });
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.pressed_button == Some(MouseButton::Left) {
-                    handle(kind, size, input::pointer(Phase::Move, e.position, window), cx);
+                    let p = input::pointer(Phase::Move, e.position, window);
+                    handle(kind, size, p, window, cx);
                 }
             });
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    handle(kind, size, input::pointer(Phase::Up, e.position, window), cx);
+                    let p = input::pointer(Phase::Up, e.position, window);
+                    handle(kind, size, p, window, cx);
                 }
             });
             window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
@@ -302,47 +311,10 @@ pub fn layer(kind: ScreenKind, size: Size<f32>, window: &mut Window, cx: &mut Ap
             }
         })
         .child(listeners(kind, size));
-
-    match kind {
-        ScreenKind::Hud => hud_layer(root, &w, size).into_any_element(),
-        ScreenKind::Touch => touch_layer(root, &w, size).into_any_element(),
-    }
+    picture(root, kind, &w, size).into_any_element()
 }
 
-fn hud_layer(root: Stateful<Div>, w: &WindowTest, size: Size<f32>) -> Stateful<Div> {
-    if w.presses + w.drags == 0 {
-        return root;
-    }
-    root.child(
-        div()
-            .absolute()
-            .left(u(40.))
-            .top(u(40.))
-            .w(u(size.width - 80.0))
-            .h(u(120.))
-            .rounded(u(16.))
-            .border(u(3.))
-            .border_color(ROSE)
-            .bg(Rgba {
-                r: 0.3,
-                g: 0.02,
-                b: 0.06,
-                a: 1.0,
-            }),
-    )
-    .child(text_at(
-        72.0,
-        112.0,
-        34.0,
-        WHITE,
-        format!(
-            "Touch reached the HUD window: {} presses, {} drags. Use the two-process launcher.",
-            w.presses, w.drags
-        ),
-    ))
-}
-
-fn touch_layer(root: Stateful<Div>, w: &WindowTest, size: Size<f32>) -> Stateful<Div> {
+fn picture(root: Stateful<Div>, kind: ScreenKind, w: &WindowTest, size: Size<f32>) -> Stateful<Div> {
     let close = close_rect(size);
     let trail = w.trail.iter().skip(1).map(|p| dot(*p, 3.0, alpha(GREEN, 0.5)));
     let rings = w.touches.iter().map(|(i, p)| {
@@ -359,7 +331,7 @@ fn touch_layer(root: Stateful<Div>, w: &WindowTest, size: Size<f32>) -> Stateful
     });
     root.occlude()
         .bg(alpha(BLACK, 0.82))
-        .on_mouse_down(MouseButton::Left, |_, _, _| input::veto_swipe())
+        .on_mouse_down(MouseButton::Left, |_, window, _| input::veto_swipe(window))
         .children(trail)
         .children(rings)
         .child(text_at(
@@ -381,7 +353,7 @@ fn touch_layer(root: Stateful<Div>, w: &WindowTest, size: Size<f32>) -> Stateful
             132.0,
             24.0,
             ZINC_300,
-            format!("Window {} x {} px", size.width.round(), size.height.round()),
+            format!("{} {} x {} px", name(kind), size.width.round(), size.height.round()),
         ))
         .child(text_at(
             32.0,
@@ -487,15 +459,16 @@ mod tests {
     }
 
     #[std::prelude::v1::test]
-    fn close_ends_the_test_on_the_touchscreen_only() {
-        let mut w = WindowTest::default();
-        let (x, y) = on_close();
-        touch(&mut w, ScreenKind::Touch, Phase::Down, x, y);
-        assert!(touch(&mut w, ScreenKind::Touch, Phase::Up, x, y));
-        let mut hud = WindowTest::default();
-        touch(&mut hud, ScreenKind::Hud, Phase::Down, x, y);
-        assert!(!touch(&mut hud, ScreenKind::Hud, Phase::Up, x, y));
-        assert_eq!(hud.presses, 1, "the HUD counts misrouted touches");
+    fn either_window_shows_touches_and_closes() {
+        for kind in [ScreenKind::Touch, ScreenKind::Hud] {
+            let size = kind.design();
+            let at = close_rect(size).center();
+            let mut w = WindowTest::default();
+            let mut send = |phase| w.on_pointer(kind, size, 0, &ev(phase, at.x, at.y, Source::Touch));
+            assert!(!send(Phase::Down));
+            assert!(send(Phase::Up), "{kind:?}");
+            assert_eq!(w.presses, 1);
+        }
     }
 
     #[std::prelude::v1::test]

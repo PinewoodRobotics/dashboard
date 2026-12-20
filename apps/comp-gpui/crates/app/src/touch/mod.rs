@@ -251,7 +251,7 @@ impl TouchScreen {
                 let Some(rec) = self.swipe.as_mut() else {
                     return;
                 };
-                let started = rec.update(p.pos, p.at);
+                let started = rec.update(p.pos, p.at, input::press_context(window));
                 if !rec.is_tracking() {
                     return;
                 }

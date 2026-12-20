@@ -220,11 +220,13 @@ impl RenderOnce for Scroll {
                     (get_offset(axis, h) / rem, max_offset(axis, h))
                 };
                 if axis == Axis2::Vertical && offset > 0.0 {
-                    input::note_scroll_not_at_top();
+                    input::note_scroll_not_at_top(window);
                 }
                 // The web's touch-action: none on slider tracks and selector
                 // cells: a stroke that starts there never scrolls the panel.
-                if !p.is_touch() || max <= 0.0 || input::press_context().widget != PressWidget::None
+                if !p.is_touch()
+                    || max <= 0.0
+                    || input::press_context(window).widget != PressWidget::None
                 {
                     return;
                 }

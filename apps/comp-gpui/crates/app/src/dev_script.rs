@@ -4,7 +4,8 @@
 //! the screen. `key` takes a GPUI keystroke (f3, backspace, shift-left,
 //! cmd-a); `type` presses one key per character of the rest of the step,
 //! and a key nothing handles inserts its character into the focused text
-//! field, as the OS text input would.
+//! field, as the OS text input would. With both windows open, steps go to the
+//! touchscreen until `on hud`, and back after `on touch`.
 //!
 //! Touch steps dispatch GPUI `TouchEvent`s, the same input a touchscreen
 //! produces: `touch-down ID x,y`, `touch-move ID x,y`, `touch-up ID x,y` and
@@ -17,12 +18,15 @@ use std::time::Duration;
 
 use gpui_kit::*;
 
+use crate::windows::ScreenKind;
+
 #[derive(Clone, Debug)]
 pub enum Step {
     Down(Point<f32>),
     Move(Point<f32>),
     Up(Point<f32>),
     Wait(u64),
+    On(ScreenKind),
     Key(Keystroke),
     Touch(u64, TouchPhase, Point<f32>),
 }
@@ -121,6 +125,8 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
         let parts: Vec<&str> = cmd.split_whitespace().collect();
         match parts.as_slice() {
             ["wait", ms] => out.push(Step::Wait(ms.parse()?)),
+            ["on", "hud"] => out.push(Step::On(ScreenKind::Hud)),
+            ["on", "touch"] => out.push(Step::On(ScreenKind::Touch)),
             ["down", p] => out.push(Step::Down(parse_point(p)?)),
             ["move", p] => out.push(Step::Move(parse_point(p)?)),
             ["up", p] => out.push(Step::Up(parse_point(p)?)),
@@ -180,7 +186,11 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
     Ok(out)
 }
 
-pub fn run(handle: AnyWindowHandle, steps: Vec<Step>, cx: &mut App) {
+pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &mut App) {
+    let find = move |kind| windows.iter().find(|(k, _)| *k == kind).map(|(_, h)| *h);
+    let Some(mut handle) = find(ScreenKind::Touch).or_else(|| find(ScreenKind::Hud)) else {
+        return;
+    };
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(Duration::from_millis(800))
@@ -190,6 +200,16 @@ pub fn run(handle: AnyWindowHandle, steps: Vec<Step>, cx: &mut App) {
                 cx.background_executor()
                     .timer(Duration::from_millis(ms))
                     .await;
+                continue;
+            }
+            if let Step::On(kind) = step {
+                match find(kind) {
+                    Some(h) => handle = h,
+                    None => {
+                        eprintln!("comp-gpui: script: the {kind:?} window is not open");
+                        return;
+                    }
+                }
                 continue;
             }
             if let Step::Key(keystroke) = step {
@@ -241,7 +261,7 @@ pub fn run(handle: AnyWindowHandle, steps: Vec<Step>, cx: &mut App) {
                         predicted_position: None,
                         force: None,
                     }),
-                    Step::Wait(_) | Step::Key(_) => unreachable!(),
+                    Step::Wait(_) | Step::On(_) | Step::Key(_) => unreachable!(),
                 };
                 window.dispatch_event(event, cx);
             });

@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Instant;
 
 use dash_core::autos::AutosModel;
@@ -12,6 +13,7 @@ mod minimap;
 
 use crate::autos::AutoService;
 use crate::icons::{SF_ASCENT, SF_DESCENT, SF_SPACE, lucide, sf, sf_symbol};
+use crate::input;
 use crate::mock::MockData;
 use crate::theme::{
     ACCENT, BLACK, BLUE, CARD, ERROR, HUD_DESIGN, INTER, MONO, ORANGE, PURPLE, TOAST_BG,
@@ -287,7 +289,11 @@ impl Render for HudScreen {
             .child(crate::touch_test::layer(ScreenKind::Hud, HUD_DESIGN, window, cx))
             .child(crate::debug_overlay::layer(&data, window, cx));
 
-        div().size_full().bg(BLACK).child(root)
+        let observer: input::Observer = Rc::new(|_, _, _| {});
+        div()
+            .size_full()
+            .bg(BLACK)
+            .child(input::install_root(root, observer))
     }
 }
 

@@ -245,7 +245,7 @@ impl RenderOnce for Slider {
                 );
                 let value = self.value;
                 move |e, window, cx| {
-                    input::note_press_widget(PressWidget::Slider);
+                    input::note_press_widget(PressWidget::Slider, window);
                     if disabled {
                         return;
                     }

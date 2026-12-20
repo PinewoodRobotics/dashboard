@@ -227,7 +227,7 @@ impl RenderOnce for Selector {
             .children(base)
             .child(mask)
             .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-                input::note_press_widget(PressWidget::Selector);
+                input::note_press_widget(PressWidget::Selector, window);
                 let x = input::pointer(Phase::Down, e.position, window).pos.x;
                 state.update(cx, |s, cx| {
                     s.dragging = true;

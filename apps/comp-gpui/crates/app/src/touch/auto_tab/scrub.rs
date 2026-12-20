@@ -369,8 +369,8 @@ pub fn scrub_bar(
         .h(u(height))
         .child(bar)
         .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            input::note_press_widget(PressWidget::Slider);
-            input::veto_swipe();
+            input::note_press_widget(PressWidget::Slider, window);
+            input::veto_swipe(window);
             if seek_layout.duration <= 0.0 {
                 return;
             }

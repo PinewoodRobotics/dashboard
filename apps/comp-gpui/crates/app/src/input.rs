@@ -8,9 +8,14 @@
 //! see one kind of press. `--mouse-as-touch` tags mouse input as touch to
 //! exercise the touch-only paths (swipe dismissal, drag scrolling) on
 //! machines without a touchscreen.
+//!
+//! Each window has its own press, capture and fingers, so both displays can
+//! be touched at once. Fingers that start on a [`finger_area`] never become
+//! mouse events: the area gets every one of them, with its id.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::*;
@@ -50,12 +55,53 @@ impl Pointer {
 
 pub type Handler = Box<dyn FnMut(&Pointer, &mut Window, &mut App)>;
 
+#[derive(Default)]
+struct WindowInput {
+    capture: Option<Handler>,
+    press: PressContext,
+    replaying_touch: bool,
+    router: TouchRouter,
+    held: Vec<HeldFinger>,
+}
+
 thread_local! {
     static MOUSE_AS_TOUCH: Cell<bool> = const { Cell::new(false) };
-    static REPLAYING_TOUCH: Cell<bool> = const { Cell::new(false) };
-    static CAPTURE: RefCell<Option<(WindowId, Handler)>> = const { RefCell::new(None) };
-    static PRESS: Cell<PressContext> = const { Cell::new(PressContext::NONE) };
-    static TOUCHES: RefCell<HashMap<WindowId, TouchRouter>> = RefCell::new(HashMap::new());
+    static WINDOWS: RefCell<HashMap<WindowId, WindowInput>> = RefCell::new(HashMap::new());
+}
+
+/// `f` must not run or drop a handler: either can come back here.
+fn with_window<R>(window: &Window, f: impl FnOnce(&mut WindowInput) -> R) -> R {
+    let id = window.window_handle().window_id();
+    WINDOWS.with_borrow_mut(|all| f(all.entry(id).or_default()))
+}
+
+pub fn init(cx: &mut App) {
+    cx.on_window_closed(|_, id| {
+        drop(WINDOWS.with_borrow_mut(|all| all.remove(&id)));
+    })
+    .detach();
+}
+
+/// Cancels what is pressed in a window the user closes, while its handlers
+/// can still run: a press may hold state shared with the other window.
+pub fn cancel_on_close(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, |window, cx| {
+        cancel_all(window, cx);
+        true
+    });
+}
+
+pub fn close_window(window: &mut Window, cx: &mut App) {
+    cancel_all(window, cx);
+    window.remove_window();
+}
+
+fn cancel_all(window: &mut Window, cx: &mut App) {
+    let at = to_design(window.mouse_position(), window);
+    cancel_capture(at, window, cx);
+    for held in with_window(window, |w| std::mem::take(&mut w.held)) {
+        held.send(Phase::Cancel, window, cx);
+    }
 }
 
 pub fn set_mouse_as_touch(on: bool) {
@@ -64,12 +110,12 @@ pub fn set_mouse_as_touch(on: bool) {
 
 /// True while a touch's stand-in mouse event is being dispatched, for
 /// listeners that take the touch itself and must not count it twice.
-pub fn replaying_touch() -> bool {
-    REPLAYING_TOUCH.with(|c| c.get())
+pub fn replaying_touch(window: &Window) -> bool {
+    with_window(window, |w| w.replaying_touch)
 }
 
-fn source() -> Source {
-    if MOUSE_AS_TOUCH.with(|c| c.get()) || REPLAYING_TOUCH.with(|c| c.get()) {
+fn source(window: &Window) -> Source {
+    if MOUSE_AS_TOUCH.get() || replaying_touch(window) {
         Source::Touch
     } else {
         Source::Mouse
@@ -85,40 +131,27 @@ pub fn pointer(phase: Phase, pos: Point<Pixels>, window: &Window) -> Pointer {
     Pointer {
         phase,
         pos: to_design(pos, window),
-        source: source(),
+        source: source(window),
         at: Instant::now(),
     }
 }
 
 pub fn capture(window: &Window, handler: impl FnMut(&Pointer, &mut Window, &mut App) + 'static) {
-    let id = window.window_handle().window_id();
-    CAPTURE.with(|c| *c.borrow_mut() = Some((id, Box::new(handler))));
+    drop(with_window(window, |w| w.capture.replace(Box::new(handler))));
 }
 
 /// Takes this window's capture, so an outer widget can take over a press an
 /// inner one started and still hand it the events (or a Cancel).
 pub fn take_capture(window: &Window) -> Option<Handler> {
-    let id = window.window_handle().window_id();
-    CAPTURE.with(|c| {
-        let mut slot = c.borrow_mut();
-        match slot.as_ref() {
-            Some((owner, _)) if *owner == id => slot.take().map(|(_, h)| h),
-            _ => None,
-        }
-    })
-}
-
-pub fn release_capture() {
-    CAPTURE.with(|c| *c.borrow_mut() = None);
+    with_window(window, |w| w.capture.take())
 }
 
 pub fn cancel_capture(at: Point<f32>, window: &mut Window, cx: &mut App) {
-    let taken = CAPTURE.with(|c| c.borrow_mut().take());
-    if let Some((_, mut handler)) = taken {
+    if let Some(mut handler) = take_capture(window) {
         let p = Pointer {
             phase: Phase::Cancel,
             pos: at,
-            source: source(),
+            source: source(window),
             at: Instant::now(),
         };
         handler(&p, window, cx);
@@ -128,59 +161,147 @@ pub fn cancel_capture(at: Point<f32>, window: &mut Window, cx: &mut App) {
 /// What lies under the current press, reported by the widgets it landed on:
 /// the web's touchmove stopPropagation on sliders and selectors, and
 /// scrollers away from their top, which the swipe recognizer must respect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PressContext {
     pub widget: PressWidget,
     pub scroll_not_at_top: bool,
     pub vetoed: bool,
 }
 
-impl PressContext {
-    pub const NONE: Self = Self {
-        widget: PressWidget::None,
-        scroll_not_at_top: false,
-        vetoed: false,
-    };
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PressWidget {
+    #[default]
     None,
     Slider,
     Selector,
 }
 
-pub fn press_context() -> PressContext {
-    PRESS.with(|p| p.get())
+pub fn press_context(window: &Window) -> PressContext {
+    with_window(window, |w| w.press)
 }
 
-pub fn note_press_widget(widget: PressWidget) {
-    PRESS.with(|p| {
-        let mut c = p.get();
-        if c.widget == PressWidget::None {
-            c.widget = widget;
+pub fn note_press_widget(widget: PressWidget, window: &Window) {
+    with_window(window, |w| {
+        if w.press.widget == PressWidget::None {
+            w.press.widget = widget;
         }
-        p.set(c);
     });
 }
 
-pub fn note_scroll_not_at_top() {
-    PRESS.with(|p| {
-        let mut c = p.get();
-        c.scroll_not_at_top = true;
-        p.set(c);
-    });
+pub fn note_scroll_not_at_top(window: &Window) {
+    with_window(window, |w| w.press.scroll_not_at_top = true);
 }
 
-pub fn veto_swipe() {
-    PRESS.with(|p| {
-        let mut c = p.get();
-        c.vetoed = true;
-        p.set(c);
-    });
+pub fn veto_swipe(window: &Window) {
+    with_window(window, |w| w.press.vetoed = true);
 }
 
-pub type Observer = std::rc::Rc<dyn Fn(&Pointer, &mut Window, &mut App)>;
+/// One finger on a [`finger_area`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finger {
+    /// Unique among the fingers on this window.
+    pub id: u64,
+    pub phase: Phase,
+    /// In GPUI pixels from the area's top left corner, not design pixels;
+    /// outside the area once the finger has left it.
+    pub pos: Point<Pixels>,
+}
+
+type FingerHandler = Rc<dyn Fn(&Finger, &mut Window, &mut App)>;
+
+#[derive(Clone)]
+struct HeldFinger {
+    id: TouchId,
+    area: ElementId,
+    origin: Point<Pixels>,
+    at: Point<Pixels>,
+    started: bool,
+    handler: FingerHandler,
+}
+
+impl HeldFinger {
+    fn send(&self, phase: Phase, window: &mut Window, cx: &mut App) {
+        let finger = Finger {
+            id: self.id.0,
+            phase,
+            pos: self.at - self.origin,
+        };
+        (self.handler)(&finger, window, cx);
+    }
+}
+
+/// Fills its parent and takes every finger that starts on it and not on
+/// something occluding it. Each goes to `on_finger` from Down until Up or
+/// Cancel, wherever it moves and even if the area is gone by then, and has no
+/// effect on the rest of the window, which can still be tapped meanwhile. The
+/// mouse is left to ordinary mouse listeners, also under `--mouse-as-touch`.
+/// `id` must be unique in the window, whose root must come from
+/// [`install_root`].
+pub fn finger_area(
+    id: impl Into<ElementId>,
+    on_finger: impl Fn(&Finger, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let area = id.into();
+    let handler: FingerHandler = Rc::new(on_finger);
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
+            with_window(window, |w| {
+                for held in w.held.iter_mut().filter(|h| h.area == area) {
+                    held.origin = bounds.origin;
+                }
+            });
+            // Capture, so the finger is held before the root routes it in Bubble.
+            window.on_mouse_event(move |e: &TouchEvent, phase, window, _| {
+                if phase != DispatchPhase::Capture
+                    || e.phase != TouchPhase::Started
+                    || !hitbox.is_hovered_at(e.position, window)
+                {
+                    return;
+                }
+                let finger = HeldFinger {
+                    id: e.id,
+                    area: area.clone(),
+                    origin: hitbox.bounds.origin,
+                    at: e.position,
+                    started: false,
+                    handler: handler.clone(),
+                };
+                with_window(window, |w| {
+                    if !w.router.is_down(e.id) && !w.held.iter().any(|h| h.id == e.id) {
+                        w.held.push(finger);
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Hands a touch to the area holding it; false if none does.
+fn send_to_area(e: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
+    let found = with_window(window, |w| {
+        let i = w.held.iter().position(|h| h.id == e.id)?;
+        w.held[i].at = e.position;
+        let first = !std::mem::replace(&mut w.held[i].started, true);
+        Some(match e.phase {
+            TouchPhase::Started => (first.then_some(Phase::Down), w.held[i].clone()),
+            TouchPhase::Moved => (Some(Phase::Move), w.held[i].clone()),
+            TouchPhase::Ended => (Some(Phase::Up), w.held.remove(i)),
+            TouchPhase::Cancelled => (Some(Phase::Cancel), w.held.remove(i)),
+        })
+    });
+    let Some((phase, finger)) = found else {
+        return false;
+    };
+    if let Some(phase) = phase {
+        finger.send(phase, window, cx);
+    }
+    true
+}
+
+pub type Observer = Rc<dyn Fn(&Pointer, &mut Window, &mut App)>;
 
 /// `observer` sees every event: a press before any widget, a move or release
 /// after the captured widget.
@@ -189,21 +310,13 @@ pub fn install_root(root: Div, observer: Observer) -> Div {
 }
 
 fn dispatch(p: &Pointer, window: &mut Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
-    let taken = CAPTURE.with(|c| {
-        let mut slot = c.borrow_mut();
-        match slot.as_ref() {
-            Some((owner, _)) if *owner == id => slot.take(),
-            _ => None,
-        }
-    });
-    if let Some((owner, mut handler)) = taken {
+    if let Some(mut handler) = take_capture(window) {
         handler(p, window, cx);
         if p.phase == Phase::Move {
-            CAPTURE.with(|c| {
-                let mut slot = c.borrow_mut();
-                if slot.is_none() {
-                    *slot = Some((owner, handler));
+            let mut handler = Some(handler);
+            with_window(window, |w| {
+                if w.capture.is_none() {
+                    w.capture = handler.take();
                 }
             });
         }
@@ -231,11 +344,15 @@ pub struct TouchRouter {
 }
 
 impl TouchRouter {
+    fn is_down(&self, id: TouchId) -> bool {
+        self.down.contains(&id)
+    }
+
     pub fn route(&mut self, e: &TouchEvent) -> Routed {
         let is_primary = self.primary == Some(e.id);
         match e.phase {
             TouchPhase::Started => {
-                if self.down.contains(&e.id) {
+                if self.is_down(e.id) {
                     return Routed::Ignore;
                 }
                 let first = self.down.is_empty();
@@ -269,7 +386,7 @@ impl TouchRouter {
 /// other event can be dispatched, so the stand-in mouse event goes out right
 /// after, still ahead of the next platform event.
 fn replay_touch(routed: Routed, observer: Observer, window: &mut Window, cx: &mut App) {
-    REPLAYING_TOUCH.with(|c| c.set(true));
+    with_window(window, |w| w.replaying_touch = true);
     let left = MouseButton::Left;
     match routed {
         Routed::Down(position) => {
@@ -312,7 +429,7 @@ fn replay_touch(routed: Routed, observer: Observer, window: &mut Window, cx: &mu
         }
         Routed::Ignore => {}
     }
-    REPLAYING_TOUCH.with(|c| c.set(false));
+    with_window(window, |w| w.replaying_touch = false);
 }
 
 /// Window-wide listeners, so overlays that occlude the root cannot hide a
@@ -323,12 +440,14 @@ fn hub_listener(observer: Observer) -> impl IntoElement {
         move |_, _, window, _| {
             let touch = observer.clone();
             window.on_mouse_event(move |e: &TouchEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture {
+                if phase != DispatchPhase::Bubble {
                     return;
                 }
                 window.prevent_default();
-                let id = window.window_handle().window_id();
-                let routed = TOUCHES.with(|t| t.borrow_mut().entry(id).or_default().route(e));
+                if send_to_area(e, window, cx) {
+                    return;
+                }
+                let routed = with_window(window, |w| w.router.route(e));
                 if routed != Routed::Ignore {
                     let observer = touch.clone();
                     window.defer(cx, move |window, cx| replay_touch(routed, observer, window, cx));
@@ -339,8 +458,8 @@ fn hub_listener(observer: Observer) -> impl IntoElement {
                 if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
                     return;
                 }
-                release_capture();
-                PRESS.with(|p| p.set(PressContext::NONE));
+                drop(take_capture(window));
+                with_window(window, |w| w.press = PressContext::default());
                 let p = pointer(Phase::Down, e.position, window);
                 down(&p, window, cx);
             });
@@ -418,7 +537,7 @@ impl SwipeRecognizer {
             start: point(0.0, 0.0),
             began: Instant::now(),
             samples: Vec::new(),
-            ctx: PressContext::NONE,
+            ctx: PressContext::default(),
             widget_decided: false,
             widget_horizontal: false,
         }
@@ -431,7 +550,7 @@ impl SwipeRecognizer {
         self.samples.clear();
         self.widget_decided = false;
         self.widget_horizontal = false;
-        self.ctx = PressContext::NONE;
+        self.ctx = PressContext::default();
         self.state = SwipeState::Pending;
     }
 
@@ -457,9 +576,9 @@ impl SwipeRecognizer {
         }
     }
 
-    pub fn update(&mut self, pos: Point<f32>, at: Instant) -> bool {
+    pub fn update(&mut self, pos: Point<f32>, at: Instant, press: PressContext) -> bool {
         if self.state == SwipeState::Pending {
-            self.ctx = press_context();
+            self.ctx = press;
             if self.ctx.vetoed || self.ctx.scroll_not_at_top {
                 self.state = SwipeState::Rejected;
             }
@@ -529,8 +648,11 @@ impl SwipeRecognizer {
 }
 
 #[cfg(test)]
+mod window_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{Routed, SwipeOutcome, SwipeRecognizer, TouchRouter};
+    use super::{PressContext, Routed, SwipeOutcome, SwipeRecognizer, TouchRouter};
     use std::time::{Duration, Instant};
 
     use gpui_kit::{Pixels, Point, TouchEvent, TouchId, TouchPhase, point, px};
@@ -596,7 +718,8 @@ mod tests {
         let t0 = Instant::now();
         for i in 1..=10u64 {
             let k = i as f32 / 10.0;
-            r.update(point(300.0 + dx * k, 200.0 + dy * k), t0 + Duration::from_millis(ms * i / 10));
+            let at = t0 + Duration::from_millis(ms * i / 10);
+            r.update(point(300.0 + dx * k, 200.0 + dy * k), at, PressContext::default());
         }
         r.end(t0 + Duration::from_millis(ms + hold))
     }

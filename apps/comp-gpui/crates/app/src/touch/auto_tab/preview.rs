@@ -252,7 +252,7 @@ pub fn render(
         .overflow_hidden()
         .child(picture)
         .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            input::veto_swipe();
+            input::veto_swipe(window);
             let p = input::pointer(Phase::Down, e.position, window).pos;
             drag_state.update(cx, |s, _| s.drag_from = Some((p, s.pan)));
             let st = drag_state.clone();

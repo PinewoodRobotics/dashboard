@@ -144,6 +144,7 @@ fn main() -> anyhow::Result<()> {
                 }
             })
             .detach();
+            input::init(cx);
             debug_overlay::init(cx);
             touch_mapping::register_hotkey();
             if args.touch_test {
@@ -202,14 +203,8 @@ fn main() -> anyhow::Result<()> {
             {
                 debug_overlay::open(first.window_id(), cx);
             }
-            let script_target = opened
-                .iter()
-                .find(|(kind, _)| *kind == ScreenKind::Touch)
-                .or_else(|| opened.first().filter(|_| args.screens == [ScreenKind::Hud]));
-            if let Some((_, handle)) = script_target
-                && !args.script.is_empty()
-            {
-                dev_script::run(*handle, args.script.clone(), cx);
+            if !args.script.is_empty() {
+                dev_script::run(opened, args.script.clone(), cx);
             }
             cx.activate(true);
         });

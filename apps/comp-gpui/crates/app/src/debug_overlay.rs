@@ -321,7 +321,7 @@ pub fn layer(data: &Entity<MockData>, window: &mut Window, cx: &mut App) -> AnyE
         .left_0()
         .size_full()
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, _| crate::input::veto_swipe())
+        .on_mouse_down(MouseButton::Left, |_, window, _| crate::input::veto_swipe(window))
         .p(u(24.))
         .child(
             div()
