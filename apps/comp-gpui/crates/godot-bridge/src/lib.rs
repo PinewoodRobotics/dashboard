@@ -1,6 +1,5 @@
 #[cfg(target_os = "macos")]
 mod mac;
-mod ring;
 #[cfg(windows)]
 mod win;
 
@@ -15,9 +14,8 @@ use godot::classes::rendering_device::{
 };
 use godot::classes::{RefCounted, RenderingServer};
 use godot::prelude::*;
+use protocol::ring::RingState;
 use protocol::{ToHost, ToProducer};
-
-use crate::ring::RingState;
 
 struct Bridge;
 

@@ -1,3 +1,4 @@
+pub mod ring;
 pub mod shared_texture;
 
 use std::io::{self, BufRead, Write};
