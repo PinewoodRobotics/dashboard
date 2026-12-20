@@ -16,7 +16,6 @@ const SHIFT_PX: f32 = 44.0;
 const SHIFT_CS_PX: f32 = 28.0;
 const SHIFT_ICON_PX: f32 = 46.0;
 const BUFFER_PX: f32 = 26.0;
-/// The timers while there is no robot data.
 const DIM: Rgba = alpha(WHITE, 0.45);
 
 fn phase_text(phase: Phase) -> &'static str {
@@ -33,7 +32,6 @@ fn phase_text(phase: Phase) -> &'static str {
     }
 }
 
-/// Fill and text.
 pub(super) fn header_colors(header: Header) -> Option<(Rgba, Rgba)> {
     match header {
         Header::Hidden => None,

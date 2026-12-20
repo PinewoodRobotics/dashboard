@@ -20,7 +20,6 @@ const LINK_LOST: std::ops::Range<f64> = 19.0..21.5;
 const GAP: std::ops::Range<f64> = 31.0..31.5;
 const AUTO_ALIGN: std::ops::Range<f64> = 4.0..7.0;
 const LANE_ALIGN: std::ops::Range<f64> = 9.0..13.0;
-/// The inactive shift ends with this much warning.
 const BUFFER_S: f64 = 3.0;
 
 const PHASES: [(f64, Phase); 9] = [
@@ -40,7 +39,6 @@ fn sim() -> &'static DriveSim {
     SIM.get_or_init(|| DriveSim::new(false))
 }
 
-/// A moment of the demo, in seconds of its lap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moment(f64);
 

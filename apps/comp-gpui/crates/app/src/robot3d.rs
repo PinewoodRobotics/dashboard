@@ -60,7 +60,6 @@ pub struct Robot3d {
     data: Entity<MockData>,
     autos: Entity<AutoService>,
     path: PathSource,
-    /// The view of the last drive state, once there was one.
     mode: Option<DriveMode>,
     started: Instant,
 }
@@ -125,7 +124,6 @@ impl Robot3d {
         &self.bridge
     }
 
-    /// What to say about a view, if anything is wrong with it.
     pub fn trouble(&self, view: &View3d, cx: &App) -> Option<&'static str> {
         if view.is_live() {
             (!self.has_models).then_some("3D models missing")

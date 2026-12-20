@@ -92,7 +92,6 @@ impl Warning {
     }
 }
 
-/// Before there ever was a robot.
 pub fn waiting(banner: Banner) -> &'static str {
     match banner {
         Banner::NoData => "Connected, waiting for robot data",

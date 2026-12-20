@@ -43,7 +43,6 @@ pub struct MatchState {
     pub show_buffer: bool,
     /// The robot publishes the table at all (false: the No Robot Data fixture).
     pub published: bool,
-    /// `/FMSInfo/FMSControlData`.
     pub control_word: Option<i64>,
 }
 
@@ -325,9 +324,7 @@ pub enum Scenario {
     Stale,
     AutoAlign,
     AutoAlignReady,
-    /// Between autonomous and teleop.
     AutoGap,
-    /// Disabled in teleop.
     Disabled,
     Estop,
 }
@@ -574,7 +571,6 @@ impl MockData {
         events
     }
 
-    /// Returns whether it changed.
     pub fn refresh_drive(&mut self) -> bool {
         let p = &self.pose;
         let pose = p.valid.then(|| Pose::new(p.x_m, p.y_m, p.heading_rad));

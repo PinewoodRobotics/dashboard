@@ -32,7 +32,6 @@ static STILL: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
     Some(Arc::new(RenderImage::new(vec![frame])))
 });
 
-/// Decodes the still while the app starts.
 pub fn prepare() {
     std::thread::spawn(|| STILL.is_some());
 }
@@ -83,7 +82,6 @@ impl Scene {
         }
     }
 
-    /// What is wrong with the view itself, if anything.
     pub fn trouble(&self, cx: &App) -> Option<&'static str> {
         let (Some(robot), Some(view)) = (&self.robot, &self.view) else {
             return Some("3D view unavailable");

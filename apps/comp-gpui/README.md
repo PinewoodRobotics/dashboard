@@ -1,10 +1,51 @@
 # comp-gpui
 
-GPUI port of the competition dashboard. `crates/app` and `crates/dash-core` hold the dashboard
-UI port; the crates below are the 3D bridge, which shows views rendered by a hidden Godot
-process inside GPUI through shared GPU textures: IOSurfaces on macOS, named D3D12 textures on
-Windows (checked in a VM, see [Windows](#windows)). Integrating the 3D element into
-`crates/app` is a later step.
+GPUI port of the competition dashboard. `crates/app` and `crates/dash-core` hold the dashboard;
+the crates below are the 3D bridge, which shows views rendered by a separate process inside GPUI
+through shared GPU textures: IOSurfaces on macOS, named D3D12 textures on Windows (checked in a
+VM, see [Windows](#windows)).
+
+## Running the dashboard
+
+```sh
+cargo build --release -p app -p renderer      # comp-gpui looks for comp-renderer next to itself
+target/release/comp-gpui --live               # the robot of the saved connection settings
+target/release/comp-gpui --nt-host=HOST       # another robot or simulator
+target/release/comp-gpui --demo               # no robot: a simulated lap, marked DEMO (the default)
+target/release/comp-gpui --fixture=disabled   # one frozen state, names in crates/app/src/mock.rs
+```
+
+The heads-up window is the 3D view, with the match clock and warnings over it. `comp-renderer`
+starts before GPUI does, on its own threads. Until its first frame the window shows a still of the
+parked robot by the same camera, or black while the robot drives. If the renderer crashes it is
+started again; if it or the models are missing, a small note says so and the rest works.
+
+- **Who drives** comes from `crates/dash-core/src/drive_state.rs`, which derives it from today's
+  topics: enabled, autonomous, match phase and the `/FMSInfo/FMSControlData` word (e-stop, test).
+  Once the robot publishes its own drive state, only that file has to change. Self-driving during
+  teleop cannot be told from a human today.
+- **Models** are not in git. The default is the lighter set, `models/light/robot-close.glb` (parked
+  or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`.
+  `PWRUP_MODELS=original`, or a missing light set, uses comp-godot's merged originals;
+  `PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` name any other file.
+- `--log-3d=SECONDS` prints frame rates, GPU time and frame age of the view.
+- The still has to be drawn again when the parked camera, the look or the robot changes:
+
+```sh
+cargo run --release -p renderer --example parked_still -- crates/app/assets/field/parked.png \
+  --robot models/light/robot-close.glb --robot-far models/light/robot-drive.glb \
+  --field models/light/field.glb
+```
+
+On an M1 Pro with both windows open (HUD 1920x1080 at 120 fps, quiet Mac, `--demo`):
+
+| | light models | originals |
+|---|---|---|
+| both windows drawn, ms after launch (330 without 3D) | 338 | 345 |
+| first live 3D frame, ms after launch | 435 | 941 |
+| frames shown per second | 119 | 118 |
+| GPU ms per frame, `render_run --timing`, median / p95 | 2.6 / 3.6 | 7.7 / 8.7 |
+| memory footprint of `comp-renderer`, MB | 570 to 660 | 1,580 |
 
 SF Symbols are drawn from SVG outlines (`crates/app/assets/sf`), not as SF Pro text, so they
 rasterize the same on macOS and Windows. `uv run tools/sf-symbols/export.py` regenerates them and
@@ -201,7 +242,8 @@ another build of `comp-renderer`.
 
 Field and robot in one view, with `camera-rig` choosing the camera, the field fade and the path
 color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `PlannedPath`, which the
-host sends with `Bridge3d::set_drive` and `set_planned_path`. Only `drive-sim` feeds them so far.
+host sends with `Bridge3d::set_drive` and `set_planned_path`. `drive-sim` feeds them in the spike
+shell, `crates/app/src/robot3d.rs` in the dashboard.
 
 - The dark driving look is computed in `look.wesl` and drawn without tone mapping, so a color in the
   code is that color on the screen. `look.rs` holds the palette, `camera-rig`'s settings the cameras

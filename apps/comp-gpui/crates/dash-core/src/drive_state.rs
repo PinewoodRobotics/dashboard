@@ -31,7 +31,6 @@ mod control_word {
 
 /// A teleop disable with this little time left is the end of the match.
 const END_WINDOW_S: f64 = 2.0;
-/// The longest wait for teleop after autonomous.
 const HOLD_US: i64 = 30_000_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -40,7 +39,6 @@ pub struct Drive {
     pub state: Option<DriveState>,
     /// Blue-origin meters and radians; the last one that was valid.
     pub pose: Option<Pose>,
-    /// The pose is where the robot is now.
     pub pose_is_live: bool,
     pub is_red: Option<bool>,
 }
@@ -137,7 +135,6 @@ mod tests {
             robot
         }
 
-        /// One robot loop, `after` seconds later.
         fn says(&mut self, enabled: bool, auto: bool, phase: Phase, left: f64) -> Option<DriveState> {
             self.says_after(0.02, enabled, auto, phase, left)
         }

@@ -23,7 +23,6 @@ use crate::windows::ScreenKind;
 
 const TOAST_LIFT: f32 = 50.0;
 const TOAST_ANIM_S: f64 = 0.4;
-/// From the edges of the window.
 const MARGIN: f32 = 28.0;
 const START_AMBER: Rgba = hex(0xfbbf24);
 
