@@ -4,14 +4,14 @@ use camera_rig::{CameraRig, CameraView, Mode, RigInput, RigSettings, RobotPose};
 use dash_core::field::{Vec3, frame, wrap};
 
 const AI_BLUE: [f64; 3] = [
-    0x3b as f64 / 255.0,
-    0x82 as f64 / 255.0,
-    0xf6 as f64 / 255.0,
+    0x1a as f64 / 255.0,
+    0x73 as f64 / 255.0,
+    0xff as f64 / 255.0,
 ];
 const HUMAN_GRAY: [f64; 3] = [
-    0x9f as f64 / 255.0,
-    0x9f as f64 / 255.0,
-    0xa9 as f64 / 255.0,
+    0xa3 as f64 / 255.0,
+    0xa7 as f64 / 255.0,
+    0xad as f64 / 255.0,
 ];
 const DRIVING_MODES: [Mode; 2] = [Mode::Human, Mode::Ai];
 const MODES: [Mode; 3] = [Mode::Human, Mode::Ai, Mode::Parked];
@@ -110,6 +110,17 @@ fn turn(a: &CameraView, b: &CameraView) -> f64 {
     wrap(camera_heading(b) - camera_heading(a), -PI, PI)
 }
 
+/// How far the camera aims past the robot, and to its right, as the camera sees it.
+fn robot_to_target(v: &CameraView) -> (f64, f64) {
+    let pose = v.robot.unwrap();
+    let robot = frame::to_world(pose.x, pose.y);
+    let (x, z) = (v.target.x - robot.x, v.target.z - robot.z);
+    let f = looking(v);
+    let length = f.x.hypot(f.z);
+    let (fx, fz) = (f.x / length, f.z / length);
+    (x * fx + z * fz, z * fx - x * fz)
+}
+
 #[track_caller]
 fn assert_same_view(a: &CameraView, b: &CameraView, meters: f64, radians: f64, what: &str) {
     let distance = a.position.distance_to(b.position);
@@ -195,7 +206,7 @@ fn red_and_blue_drivers_get_mirrored_views_of_the_same_robot() {
     });
     let robot = frame::to_world(p.x, p.y);
     assert!((blue.position.x - robot.x + (red.position.x - robot.x)).abs() < 1e-9);
-    assert!(blue.position.x > robot.x + 5.0, "blue wall is at +X");
+    assert!(blue.position.x > robot.x + 3.0, "blue wall is at +X");
     assert!((blue.position.y - red.position.y).abs() < 1e-9);
     assert!((blue.position.z - robot.z).abs() < 1e-9);
     assert!((red.position.z - robot.z).abs() < 1e-9);
@@ -210,9 +221,9 @@ fn human_view_travels_with_the_robot_and_ignores_its_heading() {
     });
     for v in &views {
         assert!(angle_between(&start, v) < 1e-6);
-        let robot = v.robot.unwrap();
-        let drawn = frame::to_world(robot.x, robot.y);
-        assert!((v.target.x - drawn.x).hypot(v.target.z - drawn.z) < 1e-9);
+        let (ahead, aside) = robot_to_target(v);
+        assert!((ahead - RigSettings::default().human.look_ahead).abs() < 1e-9);
+        assert!(aside.abs() < 1e-9);
     }
     sim.hold(1.0, input(Mode::Human, pose(11.0, 4.0, 16.0)));
     assert!((start.position.x - sim.view.position.x - 8.0).abs() < 1e-3);
@@ -227,6 +238,27 @@ fn ai_view_settles_behind_the_robot() {
         assert!(wrap(camera_heading(&sim.view) - heading, -PI, PI).abs() < 1e-3);
         assert_eq!(sim.view.field_opacity, 1.0);
     }
+}
+
+#[test]
+fn driving_views_stay_aimed_ahead_of_the_robot_while_they_turn() {
+    let p = |t: f64| pose(8.0 + t, 4.0, 1.2 * t);
+    let mut sim = Sim::new(120.0, input(Mode::Ai, p(0.0)));
+    let mut views = sim.run(1.0, |t| input(Mode::Ai, p(t)));
+    views.extend(sim.run(1.0, |t| input(Mode::Human, p(1.0 + t))));
+    let (human, ai) = (
+        RigSettings::default().human.look_ahead,
+        RigSettings::default().ai.look_ahead,
+    );
+    for v in &views {
+        let (ahead, aside) = robot_to_target(v);
+        assert!(
+            aside.abs() < 1e-9,
+            "the robot leaves the middle by {aside} m"
+        );
+        assert!((human - 1e-9..=ai + 1e-9).contains(&ahead), "{ahead}");
+    }
+    assert!((robot_to_target(views.last().unwrap()).0 - human).abs() < 0.01);
 }
 
 #[test]
@@ -462,8 +494,12 @@ fn an_odometry_reset_keeps_the_robot_framed_and_the_view_level() {
         let after = sim.frame(input(mode, new));
         assert!(turn(&before, &after).abs() < 0.05, "{mode:?}: no snap turn");
         assert_eq!(after.robot, Some(new));
-        let robot = frame::to_world(new.x, new.y);
-        assert!((after.target.x - robot.x).hypot(after.target.z - robot.z) < 1e-6);
+        let (ahead, aside) = robot_to_target(&after);
+        let wanted = match mode {
+            Mode::Ai => RigSettings::default().ai.look_ahead,
+            _ => RigSettings::default().human.look_ahead,
+        };
+        assert!((ahead - wanted).abs() < 1e-6 && aside.abs() < 1e-6);
         sim.hold(4.0, input(mode, new));
         assert_same_view(&sim.view, &settled(input(mode, new)), 1e-3, 1e-3, "settled");
     }

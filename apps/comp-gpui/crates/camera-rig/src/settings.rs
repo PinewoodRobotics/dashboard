@@ -1,20 +1,23 @@
 use std::f64::consts::FRAC_PI_2;
 
-use dash_core::field::{MapView, MinimapCamera, Vec3};
+use dash_core::field::Vec3;
 
-/// A camera on a sphere around the robot. `polar` is measured down from straight up.
+/// A camera on a sphere around a point `look_ahead` meters past the robot, the way the camera
+/// faces. `polar` is measured down from straight up, `target_height` from the robot's origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Framing {
     pub distance: f64,
     pub polar: f64,
     pub target_height: f64,
+    pub look_ahead: f64,
     pub fov_y_deg: f64,
 }
 
 /// Times are seconds until 98% of a change is done.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RigSettings {
-    pub driving: Framing,
+    pub human: Framing,
+    pub ai: Framing,
     pub parked: Framing,
     /// Where the parked camera stands around the robot: 0 is its front, +90 deg its left.
     pub parked_azimuth: f64,
@@ -49,21 +52,29 @@ pub struct RigSettings {
 
 impl Default for RigSettings {
     fn default() -> Self {
-        let map = MapView::default();
         let eye = Vec3::new(1.38, 0.45, 1.38);
         let look = Vec3::new(0.0, 0.25, 0.0);
         let parked_distance = eye.distance_to(look);
         Self {
-            driving: Framing {
-                distance: MinimapCamera::target_dist(map.zoom),
-                polar: MinimapCamera::target_phi(map.angle),
-                target_height: MinimapCamera::TARGET_HEIGHT,
-                fov_y_deg: MinimapCamera::FOV_DEG,
+            human: Framing {
+                distance: 5.8,
+                polar: 54f64.to_radians(),
+                target_height: 0.15,
+                look_ahead: 0.9,
+                fov_y_deg: 50.0,
+            },
+            ai: Framing {
+                distance: 5.2,
+                polar: 57f64.to_radians(),
+                target_height: 0.15,
+                look_ahead: 1.35,
+                fov_y_deg: 50.0,
             },
             parked: Framing {
                 distance: parked_distance,
                 polar: ((eye.y - look.y) / parked_distance).acos(),
                 target_height: look.y,
+                look_ahead: 0.0,
                 fov_y_deg: 50.0,
             },
             parked_azimuth: FRAC_PI_2 / 2.0,
@@ -84,8 +95,8 @@ impl Default for RigSettings {
             spin_hold_above: 4.0,
             spin_smoothing_s: 0.1,
 
-            path_ai_color: rgb(0x3b82f6),
-            path_human_color: rgb(0x9f9fa9),
+            path_ai_color: rgb(0x1a73ff),
+            path_human_color: rgb(0xa3a7ad),
             path_opacity: 1.0,
         }
     }

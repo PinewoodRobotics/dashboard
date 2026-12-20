@@ -85,38 +85,44 @@ struct Tracked {
     chase: ChaseHeading,
 }
 
-const CHANNELS: usize = 7;
+const CHANNELS: usize = 8;
 const AZIMUTH: usize = 3;
 
 #[derive(Clone, Copy, Debug)]
 struct Orbit {
-    target: Vec3,
+    /// The robot's place on the field, at the height the camera aims at.
+    center: Vec3,
     azimuth: f64,
     polar: f64,
     distance: f64,
     fov_y_deg: f64,
+    look_ahead: f64,
 }
 
 impl Orbit {
     fn channels(self) -> [f64; CHANNELS] {
         [
-            self.target.x,
-            self.target.y,
-            self.target.z,
+            self.center.x,
+            self.center.y,
+            self.center.z,
             self.azimuth,
             self.polar,
             self.distance,
             self.fov_y_deg,
+            self.look_ahead,
         ]
     }
 
-    fn from_channels([x, y, z, azimuth, polar, distance, fov_y_deg]: [f64; CHANNELS]) -> Self {
+    fn from_channels(
+        [x, y, z, azimuth, polar, distance, fov_y_deg, look_ahead]: [f64; CHANNELS],
+    ) -> Self {
         Self {
-            target: Vec3::new(x, y, z),
+            center: Vec3::new(x, y, z),
             azimuth,
             polar,
             distance,
             fov_y_deg,
+            look_ahead,
         }
     }
 
@@ -125,13 +131,23 @@ impl Orbit {
         std::array::from_fn(|i| a[i] - b[i])
     }
 
+    fn target(self) -> Vec3 {
+        let (sa, ca) = self.azimuth.sin_cos();
+        Vec3::new(
+            self.center.x - self.look_ahead * sa,
+            self.center.y,
+            self.center.z - self.look_ahead * ca,
+        )
+    }
+
     fn position(self) -> Vec3 {
+        let target = self.target();
         let (sp, cp) = self.polar.sin_cos();
         let (sa, ca) = self.azimuth.sin_cos();
         Vec3::new(
-            self.target.x + self.distance * sp * sa,
-            self.target.y + self.distance * cp,
-            self.target.z + self.distance * sp * ca,
+            target.x + self.distance * sp * sa,
+            target.y + self.distance * cp,
+            target.z + self.distance * sp * ca,
         )
     }
 
@@ -357,11 +373,11 @@ impl CameraRig {
     fn goal(&self, view: View, t: &Tracked) -> Orbit {
         let (framing, azimuth) = match view {
             View::Human { is_red } => (
-                &self.settings.driving,
+                &self.settings.human,
                 MinimapCamera::desired_theta(CameraMode::Driver, 0.0, Some(is_red)),
             ),
             View::Ai => (
-                &self.settings.driving,
+                &self.settings.ai,
                 MinimapCamera::desired_theta(CameraMode::Follow, t.chase.angle, None),
             ),
             View::Parked => (
@@ -369,14 +385,15 @@ impl CameraRig {
                 frame::yaw(t.robot.heading) + self.settings.parked_azimuth,
             ),
         };
-        let mut target = frame::to_world(t.robot.x, t.robot.y);
-        target.y = framing.target_height;
+        let mut center = frame::to_world(t.robot.x, t.robot.y);
+        center.y = framing.target_height;
         Orbit {
-            target,
+            center,
             azimuth,
             polar: framing.polar,
             distance: framing.distance,
             fov_y_deg: framing.fov_y_deg,
+            look_ahead: framing.look_ahead,
         }
     }
 
@@ -435,7 +452,7 @@ impl CameraRig {
         let ai = (weight(self.path_is_ai) + self.path_tint.value).clamp(0.0, 1.0);
         CameraView {
             position: orbit.position(),
-            target: orbit.target,
+            target: orbit.target(),
             rotation: orbit.rotation(),
             fov_y_deg: orbit.fov_y_deg,
             field_opacity,
