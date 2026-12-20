@@ -21,7 +21,7 @@ placeholder screen.
 | `crates/host` | Library (`Bridge3d`, `View3d`) plus the spike shell binary `host` |
 | `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
 | `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |
-| `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot (macOS), see [Bevy renderer](#bevy-renderer) |
+| `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot, see [Bevy renderer](#bevy-renderer) |
 | `crates/drive-sim` | Simulated mode, pose and path for the heads-up view, as protocol messages; the renderer library does not depend on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
@@ -146,7 +146,20 @@ reaches it too: `--max-ahead N`, `--gpu-frames N` (frames queued on the GPU, def
 
 It is a prototype. The robot camera is fixed at the Overview preset: pointer stamps are echoed, but
 input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
-files must be uncompressed (no Draco). On Windows it builds but exits at once.
+files must be uncompressed (no Draco).
+
+On Windows it draws with Direct3D 12 into named shared textures, as the Godot bridge does. Extra
+pieces there:
+
+- `--debug-layer` (through `PWRUP_GODOT_ARGS` with the host) turns on Direct3D 12's own checks and
+  prints what they find. It needs the Graphics Tools optional feature and says so if that is missing.
+- `dxcompiler.dll` and `dxil.dll` of the same architecture beside the exe make shaders compile with
+  DXC, otherwise Windows' slower FXC is used. The choice is printed; `WGPU_DX12_COMPILER=fxc` forces it.
+- `fake_host robot 1920x1080 60 600 out.png --compare` reads every frame back and saves each one
+  that differs from the first, which catches flicker without anyone watching.
+
+It has run on x64 Windows 11 with the software GPU (WARP) only: `cargo test --release -p renderer`
+gives the right pixels there, but two of the tests also ask for frame rates WARP cannot reach.
 
 Same machine, models and settings as above, both renderers measured on 2026-12-19. Each value is the
 median of three runs' medians, renderers alternating, with other CPU work on the machine (load
