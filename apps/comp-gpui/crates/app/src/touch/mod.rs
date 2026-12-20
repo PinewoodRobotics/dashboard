@@ -3,6 +3,7 @@ mod chrome;
 mod dnd;
 mod fade;
 mod howard_tab;
+mod layers;
 mod settings_tab;
 mod state;
 mod tabs;
@@ -16,6 +17,7 @@ use gpui_kit::*;
 pub use howard_tab::asset as howard_asset;
 pub use state::{LayoutState, TabId};
 
+use self::layers::{CLOSED, Layer};
 use crate::anim::Tween;
 use crate::input::{self, Phase, Pointer, SwipeOutcome, SwipeRecognizer};
 use crate::mock::MockData;
@@ -28,15 +30,6 @@ const H: f32 = TOUCH_DESIGN.height;
 /// room the pill would cover.
 fn shows_pill(active: Option<TabId>, connected: bool) -> bool {
     !connected && active != Some(TabId::Auto)
-}
-
-/// An open app, or one on its way out: an app being replaced stays put until
-/// the new one has slid over it.
-struct Overlay {
-    id: TabId,
-    key: u64,
-    y: Tween,
-    exit: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,7 +52,7 @@ pub struct TouchStart {
 pub struct TouchScreen {
     pub data: Entity<MockData>,
     pub state: LayoutState,
-    overlays: Vec<Overlay>,
+    overlays: Vec<Layer>,
     /// Where this frame draws each overlay's top, bottom layer first.
     app_tops: Vec<(TabId, f32)>,
     next_key: u64,
@@ -129,27 +122,12 @@ impl TouchScreen {
             if self.state.take_skip_exit_anim() {
                 self.overlays.clear();
             }
-            let replaced = self.state.active_tab.is_some();
-            for o in &mut self.overlays {
-                let y = o.y.value();
-                if !replaced {
-                    o.y.play(y, H, MOTION_APP_S);
-                } else if !o.exit {
-                    o.y.play(y, y, MOTION_APP_S);
-                }
-                o.exit = true;
-            }
-            if let Some(id) = self.state.active_tab {
-                let mut y = Tween::new(H);
-                y.play(H, 0.0, MOTION_APP_S);
-                self.next_key += 1;
-                self.overlays.push(Overlay {
-                    id,
-                    key: self.next_key,
-                    y,
-                    exit: false,
-                });
-            }
+            layers::show(
+                &mut self.overlays,
+                self.state.active_tab,
+                &mut self.next_key,
+            );
+            self.swipe = None;
             self.entry_done = false;
             self.overlay_commit = false;
             self.shown_active = self.state.active_tab;
@@ -199,7 +177,7 @@ impl TouchScreen {
         if changed {
             self.sync();
         }
-        self.tray_t.running() || self.overlays.iter().any(|o| o.y.running())
+        self.tray_t.running() || self.overlays.iter().any(|o| o.exit || o.y.running())
     }
 
     fn tray_visible(&self) -> bool {
@@ -243,7 +221,7 @@ impl TouchScreen {
                     input::cancel_capture(p.pos, window, cx);
                     self.swipe_from = self.active_overlay_mut().map_or(0.0, |o| o.y.value());
                 }
-                let top = (self.swipe_from + delta).min(H);
+                let top = (self.swipe_from + delta).min(CLOSED);
                 if let Some(o) = self.active_overlay_mut() {
                     o.y.jump(top);
                 }
@@ -270,11 +248,11 @@ impl TouchScreen {
         self.entry_done = !close;
         if let Some(o) = self.active_overlay_mut() {
             let from = o.y.value();
-            o.y.play(from, if close { H } else { 0.0 }, MOTION_APP_S);
+            o.y.play(from, if close { CLOSED } else { 0.0 }, MOTION_APP_S);
         }
     }
 
-    fn active_overlay_mut(&mut self) -> Option<&mut Overlay> {
+    fn active_overlay_mut(&mut self) -> Option<&mut Layer> {
         self.overlays.iter_mut().find(|o| !o.exit)
     }
 }
@@ -287,7 +265,7 @@ impl Render for TouchScreen {
             window.request_animation_frame();
         }
 
-        self.app_tops = self.overlays.iter().map(|o| (o.id, o.y.value())).collect();
+        self.app_tops = layers::tops(&self.overlays);
 
         let mut layers = div().absolute().top_0().left_0().size_full();
         for (o, (_, top)) in self.overlays.iter().zip(&self.app_tops) {
@@ -320,7 +298,10 @@ impl Render for TouchScreen {
                                 .top(y)
                                 .size_full()
                                 .overflow_hidden()
-                                .child(content),
+                                .child(content)
+                                .when(o.exit || self.overlay_commit, |d| {
+                                    d.child(div().absolute().top_0().left_0().size_full().occlude())
+                                }),
                         ),
                 );
         }
