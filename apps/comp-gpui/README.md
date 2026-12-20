@@ -22,6 +22,7 @@ placeholder screen.
 | `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
 | `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |
 | `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot (macOS), see [Bevy renderer](#bevy-renderer) |
+| `crates/drive-sim` | Simulated mode, pose and path for the heads-up view, as protocol messages; the renderer library does not depend on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
 | `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
@@ -168,6 +169,30 @@ average 6 to 13).
 - The host sometimes settles at 60 fps with a 43 ms frame age while Bevy produces 120. It held for
   one whole run before the schedules moved to one thread, and for 2 of 69 samples since.
   `--gpu-frames 1` did not show it, but produces 89 fps instead of 110 with the minimap on.
+
+#### Heads-up scene
+
+```sh
+# with the two model variables above
+target/release/host --renderer bevy --heads-up --demo-drive    # 1920x1080, simulated run, looped
+cargo run --release -p renderer --example render_run -- OUT_DIR --stills 5,11 \
+  --robot $PWRUP_ROBOT_GLB --field $PWRUP_FIELD_GLB            # offscreen MP4 and PNGs; --red for red
+```
+
+Field and robot in one view, with `camera-rig` choosing the camera, the field fade and the path
+color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `PlannedPath`, which the
+host sends with `Bridge3d::set_drive` and `set_planned_path`. Only `drive-sim` feeds them so far.
+Parts of the field near the camera, or between it and the robot, dissolve.
+
+M1 Pro, 120 Hz display, MSAA 2x, merged models, window in front, 2026-12-20:
+
+| Setting | Produced / shown fps (median) | GPU ms | Frame age ms |
+|---|---|---|---|
+| `--fps 60` (default with `--heads-up`) | 60 / 60, dips to 42 | 12 | 45 |
+| `--fps 120` | 91 / 66, between 28 and 120 | 11 | 4 |
+
+The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, nearly the same at
+480x270. Other GPU work on the machine took the scene down to 10 to 30 fps.
 
 ### Phase 1 issues, resolved
 

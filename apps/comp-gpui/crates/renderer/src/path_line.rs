@@ -18,9 +18,11 @@ use crate::heads_up::CARPET_Y;
 
 const SHADER: Handle<Shader> = uuid_handle!("6f3c1f0e-2f5b-4b55-9a44-0d2c6f1f7a31");
 /// A robot farther than this from the path is not driving it.
-const ON_PATH_M: f64 = 1.0;
+const ON_PATH_M: f64 = 0.5;
 /// How long a path takes to appear or go when nothing else is changing.
 const PRESENCE_FADE_S: f64 = 0.25;
+/// Faster than any robot, yet slow enough to see when the robot cuts a corner.
+const RETRACT_M_PER_S: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct PathUniform {
@@ -78,6 +80,8 @@ pub struct PathLine {
     entity: Entity,
     material: Handle<PathMaterial>,
     route: Route,
+    /// Meters along the route where the line starts, which catches up with the robot.
+    drawn_from: f64,
     /// The newest path is empty. The old one stays on the carpet until it has faded out.
     cleared: bool,
     presence: f64,
@@ -101,6 +105,7 @@ impl PathLine {
             entity,
             material,
             route: Route::default(),
+            drawn_from: 0.0,
             cleared: true,
             presence: 0.0,
         }
@@ -112,6 +117,7 @@ impl PathLine {
         self.cleared = mesh.is_none();
         if let Some(mesh) = mesh {
             self.route = route;
+            self.drawn_from = 0.0;
             let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
             world.entity_mut(self.entity).insert(Mesh3d(mesh));
         }
@@ -128,6 +134,8 @@ impl PathLine {
         if let Some((x, y)) = robot {
             self.route.follow(x, y);
         }
+        let behind = self.route.travelled - self.drawn_from;
+        self.drawn_from += behind.min(RETRACT_M_PER_S * dt);
         let change = if self.cleared { -dt } else { dt } / PRESENCE_FADE_S;
         self.presence = (self.presence + change).clamp(0.0, 1.0);
         let opacity = look.opacity * self.presence;
@@ -147,7 +155,7 @@ impl PathLine {
         {
             material.line = PathUniform {
                 color: Color::srgba(r, g, b, opacity as f32).into(),
-                start: self.route.travelled as f32,
+                start: self.drawn_from as f32,
             };
         }
     }

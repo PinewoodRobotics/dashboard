@@ -32,6 +32,11 @@ fn main() {
         .with_file_name("../comp-renderer");
     let launched = Instant::now();
     let mut host = common::FakeHost::launch(renderer.to_str().unwrap(), flags);
+    if scene == Scene::HeadsUp {
+        for message in drive_sim::DriveSim::new(false).messages(None, 5.0) {
+            host.send(&message);
+        }
+    }
     host.open(
         1,
         scene,
