@@ -30,9 +30,8 @@ const ROBOT_SATURATION: f32 = 0.25;
 const ROBOT_DARKEST: f32 = 0.1;
 const ROBOT_LIGHTEST: f32 = 0.93;
 const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
-const BUMPER_UNKNOWN: [u8; 3] = [0x68, 0x68, 0x68];
-const BUMPER_RED: [u8; 3] = [0xc9, 0x36, 0x3c];
-const BUMPER_BLUE: [u8; 3] = [0x27, 0x46, 0xb0];
+/// The green of the PWRUP logo on the dock, `theme::ACCENT` of the app.
+pub const BUMPER: [u8; 3] = [0x70, 0xcd, 0x35];
 
 enum Paint {
     Red,
@@ -102,12 +101,4 @@ pub fn robot_color(cad: Color) -> [u8; 3] {
         let lifted = ROBOT_DARKEST + (ROBOT_LIGHTEST - ROBOT_DARKEST) * muted;
         (lifted.clamp(0.0, 1.0) * 255.0) as u8
     })
-}
-
-pub fn bumper_color(is_red: Option<bool>) -> [u8; 3] {
-    match is_red {
-        None => BUMPER_UNKNOWN,
-        Some(true) => BUMPER_RED,
-        Some(false) => BUMPER_BLUE,
-    }
 }

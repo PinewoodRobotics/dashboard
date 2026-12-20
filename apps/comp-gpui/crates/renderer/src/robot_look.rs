@@ -68,16 +68,15 @@ pub fn plugin(app: &mut App) {
 
 struct Part {
     entity: Entity,
-    /// `None` for the bumper, which has the color of the alliance.
-    color: Option<[u8; 3]>,
+    color: [u8; 3],
+    is_bumper: bool,
 }
 
 #[derive(Default)]
 pub struct RobotLooks {
     root: Option<Entity>,
     parts: Vec<Part>,
-    bumper: Option<Handle<RobotMaterial>>,
-    shown: Option<(u32, [u8; 3])>,
+    shown: Option<u32>,
     hidden: bool,
 }
 
@@ -89,29 +88,31 @@ impl RobotLooks {
         layers: &bevy::camera::visibility::RenderLayers,
         world: &mut World,
     ) {
-        let materials: Vec<(Handle<RobotMaterial>, Option<[u8; 3]>)> = model
+        let materials: Vec<(Handle<RobotMaterial>, [u8; 3], bool)> = model
             .materials()
             .iter()
             .zip(model.material_names())
             .map(|(handle, name)| {
-                let base = world
+                let mut base = world
                     .resource::<Assets<StandardMaterial>>()
                     .get(handle)
                     .cloned()
                     .unwrap_or_default();
-                let cad = base.base_color;
+                let is_bumper = name.as_deref() == Some(BUMPER_MATERIAL);
+                let color = if is_bumper {
+                    let [r, g, b] = look::BUMPER;
+                    base.base_color = Color::srgb_u8(r, g, b);
+                    look::BUMPER
+                } else {
+                    look::robot_color(base.base_color)
+                };
                 let handle = world
                     .resource_mut::<Assets<RobotMaterial>>()
                     .add(RobotMaterial {
                         base,
                         extension: RobotLook {},
                     });
-                if name.as_deref() == Some(BUMPER_MATERIAL) {
-                    self.bumper = Some(handle.clone());
-                    (handle, None)
-                } else {
-                    (handle, Some(look::robot_color(cad)))
-                }
+                (handle, color, is_bumper)
             })
             .collect();
         let parts = model.spawn_with(world, parent, layers, |material| {
@@ -122,6 +123,7 @@ impl RobotLooks {
             .map(|(entity, material)| Part {
                 entity,
                 color: materials[material].1,
+                is_bumper: materials[material].2,
             })
             .collect();
         self.root = Some(parent);
@@ -133,7 +135,7 @@ impl RobotLooks {
     }
 
     /// How far the look is from parked to driving, or `None` to hide the robot.
-    pub fn show(&mut self, driving: Option<f32>, bumper: [u8; 3], world: &mut World) {
+    pub fn show(&mut self, driving: Option<f32>, world: &mut World) {
         let Some(root) = self.root else {
             return;
         };
@@ -149,25 +151,15 @@ impl RobotLooks {
             return;
         };
         let steps = (driving * DRIVING_STEPS).round() as u32;
-        if self.shown == Some((steps, bumper)) {
+        if self.shown == Some(steps) {
             return;
         }
-        let bumper_changed = self.shown.is_none_or(|(_, before)| before != bumper);
-        self.shown = Some((steps, bumper));
+        self.shown = Some(steps);
         for part in &self.parts {
-            let [r, g, b] = part.color.unwrap_or(bumper);
-            let bumper_bit = if part.color.is_none() { IS_BUMPER } else { 0 };
+            let [r, g, b] = part.color;
+            let bumper_bit = if part.is_bumper { IS_BUMPER } else { 0 };
             let tag = u32::from_le_bytes([r, g, b, 0]) | steps << DRIVING_SHIFT | bumper_bit;
             world.entity_mut(part.entity).insert(MeshTag::new(tag));
-        }
-        if bumper_changed
-            && let Some(handle) = &self.bumper
-            && let Some(mut material) = world
-                .resource_mut::<Assets<RobotMaterial>>()
-                .get_mut(handle)
-        {
-            let [r, g, b] = bumper;
-            material.base.base_color = Color::srgb_u8(r, g, b);
         }
     }
 }

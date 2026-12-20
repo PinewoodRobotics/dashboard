@@ -9,7 +9,7 @@ use protocol::{DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPh
 use crate::centerline::Pose;
 use crate::field::Field;
 use crate::ground::Stance;
-use crate::look::{self, CARPET_Y};
+use crate::look::CARPET_Y;
 use crate::model::{Model, ModelKey};
 use crate::path_line::PathLine;
 use crate::robot_look::RobotLooks;
@@ -25,14 +25,10 @@ const ROBOT_MIDDLE_M: f32 = 0.3;
 /// back. The parked close-up is at 1.96 m.
 const FAR_FROM_M: f32 = 2.5;
 const NEAR_FROM_M: f32 = 2.2;
-const REPAINT_S: f64 = 0.35;
 
 pub struct HeadsUp {
     rig: CameraRig,
     drive: DriveState,
-    /// The last alliance that was known, like the rig's.
-    is_red: Option<bool>,
-    bumper: Option<BumperPaint>,
     robot: Entity,
     /// The robot itself, which leans with the ground under `robot`.
     body: Entity,
@@ -62,8 +58,6 @@ impl HeadsUp {
         Self {
             rig: CameraRig::default(),
             drive: DriveState::UNKNOWN,
-            is_red: None,
-            bumper: None,
             robot,
             body,
             near: RobotLooks::default(),
@@ -97,7 +91,6 @@ impl HeadsUp {
 
     pub fn set_drive(&mut self, drive: DriveState) {
         self.drive = drive;
-        self.is_red = drive.is_red.or(self.is_red);
     }
 
     pub fn set_path(&mut self, points: &[[f32; 2]]) {
@@ -148,14 +141,9 @@ impl HeadsUp {
             self.near.is_loaded(),
             self.far.is_loaded(),
         );
-        let color = look::bumper_color(self.is_red);
-        let bumper = self
-            .bumper
-            .get_or_insert(BumperPaint::new(color))
-            .step(color, dt);
         // Warming up, both are drawn, so that the first switch does not have to prepare anything.
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
-            looks.show((seen || warm_up).then_some(driving), bumper, world);
+            looks.show((seen || warm_up).then_some(driving), world);
         }
 
         // Until there is a pose the parked view still shows the robot, but the field must not
@@ -203,42 +191,6 @@ impl HeadsUp {
         robot
             .chain(path.map(|[x, y]| on_field(x, y, 0.0)))
             .collect()
-    }
-}
-
-/// The color of the bumper, which changes gradually.
-struct BumperPaint {
-    from: [u8; 3],
-    to: [u8; 3],
-    progress: f64,
-}
-
-impl BumperPaint {
-    fn new(color: [u8; 3]) -> Self {
-        Self {
-            from: color,
-            to: color,
-            progress: 1.0,
-        }
-    }
-
-    fn step(&mut self, target: [u8; 3], dt: f64) -> [u8; 3] {
-        if target != self.to {
-            *self = Self {
-                from: self.color(),
-                to: target,
-                progress: 0.0,
-            };
-        }
-        self.progress = (self.progress + dt / REPAINT_S).min(1.0);
-        self.color()
-    }
-
-    fn color(&self) -> [u8; 3] {
-        std::array::from_fn(|i| {
-            let [from, to] = [self.from[i], self.to[i]].map(f64::from);
-            (from + (to - from) * self.progress).round() as u8
-        })
     }
 }
 
@@ -338,24 +290,6 @@ mod tests {
         assert_eq!(trip(&[5.8, 2.21, 2.19, 2.21, 1.96]), (false, 2));
         assert!(!see_far(false, 5.8, true, false));
         assert!(see_far(false, 1.0, false, true));
-    }
-
-    #[test]
-    fn the_bumper_changes_color_gradually() {
-        let [unknown, red, blue] = [None, Some(true), Some(false)].map(look::bumper_color);
-        let mut paint = BumperPaint::new(unknown);
-        assert_eq!(paint.step(unknown, 1.0), unknown);
-        let mut before = unknown;
-        for target in [blue, red] {
-            for _ in 0..50 {
-                let color = paint.step(target, 1.0 / 120.0);
-                for (a, b) in before.iter().zip(color) {
-                    assert!(a.abs_diff(b) <= 5, "{before:?} {color:?}");
-                }
-                before = color;
-            }
-            assert_eq!(before, target);
-        }
     }
 
     #[test]
