@@ -435,7 +435,7 @@ fn a_missing_or_untrusted_pose_holds_the_view() {
 #[test]
 fn a_returning_pose_glides_back_into_view() {
     for mode in DRIVING_MODES {
-        for (x, y, heading) in [(5.6, 3.0, 1.0), (9.0, 5.0, -2.5)] {
+        for (x, y, heading) in [(5.6, 3.0, 1.0), (6.0, 2.5, -2.5)] {
             let p = pose(5.0, 3.0, 0.8);
             let back = pose(x, y, heading);
             let lost = RigInput {

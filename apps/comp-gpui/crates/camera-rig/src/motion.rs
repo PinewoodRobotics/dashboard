@@ -57,6 +57,15 @@ impl ChaseHeading {
         self.rate += (wanted * follow - self.rate) * (1.0 - (-2.0 * s.chase_response * dt).exp());
         self.angle += self.rate * dt;
     }
+
+    /// How far the camera will turn to get behind `heading`, unless a spin holds it.
+    pub fn still_to_turn(&self, heading: f64, s: &RigSettings) -> f64 {
+        if self.spin.abs() < s.spin_follow_below {
+            wrap(heading - self.angle, -PI, PI)
+        } else {
+            0.0
+        }
+    }
 }
 
 fn smoothstep(low: f64, high: f64, v: f64) -> f64 {

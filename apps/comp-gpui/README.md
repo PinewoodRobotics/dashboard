@@ -267,6 +267,11 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   where the robot covers both corners of its square end, and narrower if the robot is beside it.
 - On a bump the robot is raised and tilted until its bumper clears the ground. That comes from its
   pose alone (`ground.rs`), and the camera does not follow it. The bumps are the 2026 field's.
+- A pose the robot cannot have driven to is a jump: 1.5 m or 30 degrees from the last sample, or
+  0.3 m while only the robot shows or the view changes, when 10 degrees is enough too. The robot
+  cuts there, the camera keeps the speed it had and makes what turn is left once, the short way. A
+  robot back in contact within 1.5 m glides there with the camera in 0.5 s, so it keeps its place
+  in the picture; farther away it cuts.
 - One finger or the left mouse button turns the view around the robot, two fingers, the wheel or a
   trackpad pinch zoom it. It holds while a finger is down, and goes home 1 s after the last one
   lifts. The glide and return are the Electron dashboard's (`camera-rig/src/peek.rs`). A person

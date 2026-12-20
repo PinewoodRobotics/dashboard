@@ -22,6 +22,22 @@ pub use settings::{Framing, RigSettings};
 
 const MAX_FRAME_S: f64 = 0.25;
 const MAX_STEP_S: f64 = 1.0 / 240.0;
+/// Farther or more turned than this from one sample to the next, the robot
+/// cannot have driven there. Turned that far it always jumps; moved that far it
+/// jumps where a slide would be seen against a moving camera or no field.
+const LEAP_M: f64 = 0.3;
+const LEAP_RAD: f64 = 30.0 * PI / 180.0;
+/// A turn swept while the view changes would hand its speed to the camera.
+const LEAP_RAD_CHANGING_VIEW: f64 = 10.0 * PI / 180.0;
+
+/// A pose the robot cannot have driven to: the sample, and where to draw the
+/// robot now.
+#[derive(Clone, Copy, Debug)]
+struct Leap {
+    sample: RobotPose,
+    robot: RobotPose,
+    glide: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -90,6 +106,8 @@ struct Tracked {
 }
 
 const CHANNELS: usize = 8;
+const CENTER_X: usize = 0;
+const CENTER_Z: usize = 2;
 const AZIMUTH: usize = 3;
 const POLAR: usize = 4;
 const DISTANCE: usize = 5;
@@ -193,6 +211,8 @@ pub struct CameraRig {
     missing_s: f64,
     offset: [Decay; CHANNELS],
     offset_response: f64,
+    /// The drawn robot's heading on top of its pose, while it glides back.
+    robot_turn: Decay,
     fade: Decay,
     path_is_ai: bool,
     path_tint: Decay,
@@ -232,6 +252,7 @@ impl CameraRig {
             missing_s: 0.0,
             offset: [Decay::default(); CHANNELS],
             offset_response: response_for(settings.to_parked_s),
+            robot_turn: Decay::default(),
             fade: Decay::default(),
             path_is_ai: false,
             path_tint: Decay::default(),
@@ -277,7 +298,7 @@ impl CameraRig {
         }
         let elapsed = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let dt = elapsed.min(MAX_FRAME_S);
-        let teleport = self.take_sample(pose, dt);
+        let teleport = self.take_sample(pose, dt, view != self.view);
         let steps = (dt / MAX_STEP_S - 1e-6).ceil().max(0.0) as u32;
         for i in 1..=steps {
             let progress = f64::from(i) / f64::from(steps);
@@ -286,8 +307,8 @@ impl CameraRig {
         self.peek.step(elapsed, self.peek_limits(), &self.settings);
         // New state counts from this frame's time, not from the start of the
         // frame, so that the motion does not depend on the frame length.
-        if let Some((p, glide)) = teleport {
-            self.teleport(p, glide);
+        if let Some(leap) = teleport {
+            self.teleport(leap);
         }
         if view != self.view {
             self.change_view(view);
@@ -320,19 +341,54 @@ impl CameraRig {
         }
     }
 
-    /// Returns a pose the robot cannot have driven to, and whether to glide to it.
-    fn take_sample(&mut self, pose: Option<RobotPose>, dt: f64) -> Option<(RobotPose, bool)> {
+    /// A robot that jumps takes the sample's step, so that whatever it still
+    /// had to catch up with stays as it was. One that comes back starts over.
+    fn take_sample(
+        &mut self,
+        pose: Option<RobotPose>,
+        dt: f64,
+        changing_view: bool,
+    ) -> Option<Leap> {
         self.sample_from = self.sample_to;
         let Some(p) = pose else {
             self.missing_s += dt;
             return None;
         };
-        let returned = !self.robot_seen || self.missing_s > self.settings.pose_gap_s;
+        let seen = self.robot_seen;
+        let returned = !seen || self.missing_s > self.settings.pose_gap_s;
         self.robot_seen = true;
         self.missing_s = 0.0;
-        let jump = (p.x - self.now.robot.x).hypot(p.y - self.now.robot.y);
-        if returned || jump > PoseSmoother::SNAP_DISTANCE_M {
-            return Some((p, returned));
+        let reach = (p.x - self.now.robot.x).hypot(p.y - self.now.robot.y);
+        if returned {
+            return Some(Leap {
+                sample: p,
+                robot: p,
+                glide: seen && reach <= PoseSmoother::SNAP_DISTANCE_M,
+            });
+        }
+        let last = self.sample_to;
+        let moved = (p.x - last.x).hypot(p.y - last.y);
+        let turned = wrap(p.heading - last.heading, -PI, PI);
+        let unwatched = changing_view || self.field_opacity() < 0.5;
+        let most_turn = if changing_view {
+            LEAP_RAD_CHANGING_VIEW
+        } else {
+            LEAP_RAD
+        };
+        if reach > PoseSmoother::SNAP_DISTANCE_M
+            || turned.abs() > most_turn
+            || (unwatched && moved > LEAP_M)
+        {
+            let at = self.now.robot;
+            return Some(Leap {
+                sample: p,
+                robot: RobotPose {
+                    x: at.x + p.x - last.x,
+                    y: at.y + p.y - last.y,
+                    heading: at.heading + turned,
+                },
+                glide: false,
+            });
         }
         self.sample_to = p;
         None
@@ -340,34 +396,36 @@ impl CameraRig {
 
     /// With the field hidden only the robot is visible, so the camera moves
     /// rigidly with it. Over a visible field the camera never turns abruptly:
-    /// it glides to a robot that was out of contact, and cuts sideways with
-    /// one whose odometry was reset so that it stays in frame.
-    fn teleport(&mut self, p: RobotPose, glide: bool) {
+    /// a robot back in contact nearby glides there with the camera, so that it
+    /// keeps its place in the picture, and any other cuts sideways with the
+    /// camera so that it stays in frame. Either way the camera keeps the
+    /// velocity it had, not one from the jump.
+    fn teleport(&mut self, leap: Leap) {
         let old_goal = self.goal(self.view, &self.now);
         let old_velocity = self.goal_velocity(self.view);
-        let old = self.now.robot;
-        self.now.robot.snap(p.x, p.y, p.heading);
-        self.sample_to = p;
+        let (old, to) = (self.now.robot, leap.robot);
+        let turn = to.heading - old.heading;
+        self.now.robot.snap(to.x, to.y, to.heading);
+        self.sample_to = leap.sample;
+        self.before.robot.x += to.x - old.x;
+        self.before.robot.y += to.y - old.y;
+        self.before.robot.heading += turn;
 
-        let field_visible = self.field_opacity() >= 0.5;
-        if !field_visible {
-            self.now.chase.angle += p.heading - old.heading;
-            self.before.chase.angle += p.heading - old.heading;
-        }
-        self.before.robot.x += p.x - old.x;
-        self.before.robot.y += p.y - old.y;
-        self.before.robot.heading += p.heading - old.heading;
-
-        if !field_visible {
-            return;
-        }
-        if glide {
+        if self.field_opacity() < 0.5 {
+            self.now.chase.angle += turn;
+            self.before.chase.angle += turn;
+            let left_behind = old_goal.minus(self.goal(self.view, &self.now))[AZIMUTH];
+            self.offset[AZIMUTH].value += left_behind + turn;
+            self.turn_the_short_way();
+        } else if leap.glide {
             self.before.robot = self.now.robot;
             self.offset_response = response_for(self.settings.pose_return_s);
+            self.robot_turn.value = wrap(self.robot_turn.value - turn, -PI, PI);
             self.rebase_offset(old_goal, old_velocity);
         } else {
             let turned = old_goal.minus(self.goal(self.view, &self.now))[AZIMUTH];
-            self.offset[AZIMUTH].value = wrap(self.offset[AZIMUTH].value + turned, -PI, PI);
+            self.offset[AZIMUTH].value += turned;
+            self.turn_the_short_way();
         }
     }
 
@@ -441,6 +499,21 @@ impl CameraRig {
             o.value += moved[i];
             o.rate += old_velocity[i] - velocity[i];
         }
+        self.turn_the_short_way();
+    }
+
+    /// Hands the turn the AI camera still has to make to get behind the robot
+    /// to the offset as well, so that both go as one move, the short way.
+    fn turn_the_short_way(&mut self) {
+        if self.view == View::Ai {
+            let ahead = self
+                .now
+                .chase
+                .still_to_turn(self.now.robot.heading, &self.settings);
+            self.now.chase.angle += ahead;
+            self.before.chase.angle += ahead;
+            self.offset[AZIMUTH].value -= ahead;
+        }
         self.offset[AZIMUTH].value = wrap(self.offset[AZIMUTH].value, -PI, PI);
     }
 
@@ -495,6 +568,7 @@ impl CameraRig {
             o.step(self.offset_response, dt);
         }
         self.path_tint.step(self.offset_response, dt);
+        self.robot_turn.step(self.offset_response, dt);
         let fade_s = if self.view == View::Parked {
             self.settings.field_fade_out_s
         } else {
@@ -539,10 +613,12 @@ impl CameraRig {
                 }),
                 opacity: s.path_opacity * field_opacity,
             },
+            // Only a glide moves the center away from the goal's, so the robot
+            // rides along with it.
             robot: self.robot_seen.then_some(RobotPose {
-                x: self.now.robot.x,
-                y: self.now.robot.y,
-                heading: self.now.robot.heading,
+                x: self.now.robot.x - self.offset[CENTER_X].value,
+                y: self.now.robot.y + self.offset[CENTER_Z].value,
+                heading: self.now.robot.heading + self.robot_turn.value,
             }),
         }
     }

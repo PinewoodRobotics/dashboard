@@ -164,3 +164,16 @@ pub fn assert_smooth(views: &[CameraView], what: &str) {
         }
     }
 }
+
+/// How far the camera turns between two frames as it looks: against the field
+/// while that shows, against the robot while only the robot does.
+pub fn seen_turn(a: &CameraView, b: &CameraView) -> f64 {
+    let field = (a.field_opacity + b.field_opacity) / 2.0;
+    let heading = |v: &CameraView| v.robot.map_or(0.0, |r| r.heading);
+    let against_robot = wrap(turn(a, b) - (heading(b) - heading(a)), -PI, PI);
+    field * turn(a, b).abs() + (1.0 - field) * against_robot.abs()
+}
+
+pub fn seen_travel(views: &[CameraView]) -> f64 {
+    views.windows(2).map(|w| seen_turn(&w[0], &w[1])).sum()
+}
