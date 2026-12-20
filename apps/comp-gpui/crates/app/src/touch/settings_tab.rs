@@ -10,11 +10,11 @@ use crate::settings;
 use crate::theme::{
     ACCENT, BLACK, ERROR, HAIRLINE, MONO, WHITE, ZINC_100, ZINC_500, touch_weight, u,
 };
-use crate::widgets::{Axis2, Button, ButtonStyle, Scroll, Slider, TextInput, label, tracked};
+use crate::widgets::{
+    Axis2, Button, ButtonStyle, PILL_SPACE, Scroll, Slider, TextInput, label, tracked,
+};
 
 const VALUE_LABEL: &str = "{v}s \u{2014} close stuck connections after this many seconds";
-/// Lets the end of a page scroll clear of the Disconnected pill.
-const PILL_CLEARANCE: f32 = 48.0;
 const WRITE_FAILED: &str = "Could not write the settings file";
 
 /// The drafts and the saved settings they were loaded from: when the saved
@@ -86,9 +86,15 @@ pub(super) fn info_box(caption: &str, rows: Vec<(&'static str, String)>) -> Div 
         )
 }
 
+/// What a page leaves free at the bottom, for the Disconnected pill.
+fn page_inset(connected: bool) -> f32 {
+    if connected { 0.0 } else { PILL_SPACE }
+}
+
 /// A settings app: its header over full-width sections in one scroller.
 pub(super) fn page(
     id: impl Into<ElementId>,
+    connected: bool,
     header: Div,
     sections: Vec<(&'static str, Vec<AnyElement>)>,
 ) -> Div {
@@ -109,12 +115,13 @@ pub(super) fn page(
         .size_full()
         .flex()
         .flex_col()
+        .pb(u(page_inset(connected)))
         .bg(BLACK)
         .child(header)
         .child(
             div().flex_1().min_h_0().child(
                 Scroll::new(id, Axis2::Vertical)
-                    .content(div().flex().flex_col().pb(u(PILL_CLEARANCE)))
+                    .content(div().flex().flex_col())
                     .children(sections),
             ),
         )
@@ -378,6 +385,7 @@ pub fn render(
     };
     page(
         ("settings-page", key),
+        connected,
         header(
             "Connection Settings",
             Some((ok, SharedString::from(status_text))),
@@ -385,4 +393,15 @@ pub fn render(
         ),
         sections,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PILL_SPACE, page_inset};
+
+    #[test]
+    fn pages_end_above_the_disconnected_pill() {
+        assert_eq!(page_inset(false), PILL_SPACE);
+        assert_eq!(page_inset(true), 0.0);
+    }
 }

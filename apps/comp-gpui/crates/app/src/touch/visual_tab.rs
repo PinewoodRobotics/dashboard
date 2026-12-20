@@ -302,6 +302,7 @@ pub fn render(
 
     page(
         ("visual-page", key),
+        data.nt_connected,
         header("Visual Settings", None, vec![reset, save]),
         vec![
             ("Rendering", rendering),

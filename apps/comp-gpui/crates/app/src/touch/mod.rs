@@ -24,6 +24,12 @@ use crate::theme::{self, BLACK, DOCK_TOP, MOTION_APP_S, MOTION_TRAY_S, TOUCH_DES
 const W: f32 = TOUCH_DESIGN.width;
 const H: f32 = TOUCH_DESIGN.height;
 
+/// Auto Select says so itself when the robot is gone, and its list needs the
+/// room the pill would cover.
+fn shows_pill(active: Option<TabId>, connected: bool) -> bool {
+    !connected && active != Some(TabId::Auto)
+}
+
 /// An open app, or one on its way out: an app being replaced stays put until
 /// the new one has slid over it.
 struct Overlay {
@@ -326,6 +332,7 @@ impl Render for TouchScreen {
             }
         });
 
+        let connected = self.data.read(cx).nt_connected;
         let root = div()
             .relative()
             .w(u(W))
@@ -354,7 +361,7 @@ impl Render for TouchScreen {
             .when(self.tray_visible(), |d| d.child(chrome::tray(self, cx)))
             .child(chrome::dock(self, window, cx))
             .children(dnd::ghost(self))
-            .when(!self.data.read(cx).nt_connected, |d| {
+            .when(shows_pill(self.state.active_tab, connected), |d| {
                 d.child(crate::widgets::status_pill(
                     size(W, self.tray_top()),
                     "NT Disconnected",
@@ -372,5 +379,18 @@ impl Render for TouchScreen {
             .size_full()
             .bg(BLACK)
             .child(input::install_root(root, observer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabId, shows_pill};
+
+    #[test]
+    fn auto_select_hides_the_disconnected_pill() {
+        assert!(shows_pill(None, false));
+        assert!(shows_pill(Some(TabId::Settings), false));
+        assert!(!shows_pill(Some(TabId::Auto), false));
+        assert!(!shows_pill(None, true));
     }
 }
