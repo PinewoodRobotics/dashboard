@@ -227,6 +227,484 @@ index 4cce3e0..2ed80fa 100644
  #[derive(Clone, Copy, Debug, Default)]
  #[repr(C, align(16))]
  struct BatchParams {
+diff --git a/gpui-pre-windows/src/events.rs b/gpui-pre-windows/src/events.rs
+index 4dd0c38..23bbc86 100644
+--- a/gpui-pre-windows/src/events.rs
++++ b/gpui-pre-windows/src/events.rs
+@@ -10,7 +10,7 @@ use windows::{
+         UI::{
+             Controls::*,
+             HiDpi::*,
+-            Input::{Ime::*, KeyboardAndMouse::*},
++            Input::{Ime::*, KeyboardAndMouse::*, Pointer::*},
+             WindowsAndMessaging::*,
+         },
+     },
+@@ -85,6 +85,9 @@ impl WindowsWindowInner {
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> LRESULT {
++        if is_mouse_message(msg) && self.state.touches.borrow().is_active() {
++            return self.drop_mouse_message(msg);
++        }
+         let handled = match msg {
+             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
+             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
+@@ -146,6 +149,12 @@ impl WindowsWindowInner {
+             }
+             WM_MOUSEWHEEL => self.handle_mouse_wheel_msg(handle, wparam, lparam),
+             WM_MOUSEHWHEEL => self.handle_mouse_horizontal_wheel_msg(handle, wparam, lparam),
++            WM_POINTERDOWN => self.handle_pointer_msg(handle, PointerMessage::Down, wparam, lparam),
++            WM_POINTERUPDATE => {
++                self.handle_pointer_msg(handle, PointerMessage::Update, wparam, lparam)
++            }
++            WM_POINTERUP => self.handle_pointer_msg(handle, PointerMessage::Up, wparam, lparam),
++            WM_POINTERCAPTURECHANGED => self.handle_pointer_capture_changed_msg(wparam),
+             WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
+             WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
+             WM_CHAR => self.handle_char_msg(wparam),
+@@ -226,6 +235,7 @@ impl WindowsWindowInner {
+         // Don't resize the renderer when the window is minimized, but record that it was minimized so
+         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
+         if wparam.0 == SIZE_MINIMIZED as usize {
++            self.cancel_touches(|_| true);
+             self.state
+                 .restore_from_minimized
+                 .set(self.state.callbacks.request_frame.take());
+@@ -408,6 +418,104 @@ impl WindowsWindowInner {
+         Some(0)
+     }
+ 
++    /// While a finger is down the touch stream carries the interaction, so the
++    /// mouse is ignored until it lifts.
++    fn drop_mouse_message(&self, msg: u32) -> LRESULT {
++        if matches!(
++            msg,
++            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
++        ) {
++            unsafe { ReleaseCapture().log_err() };
++        }
++        LRESULT(0)
++    }
++
++    /// Returning `Some` for a touch keeps it from `DefWindowProc`, which would
++    /// turn it into mouse messages, pans and press-and-hold right clicks.
++    fn handle_pointer_msg(
++        &self,
++        handle: HWND,
++        message: PointerMessage,
++        wparam: WPARAM,
++        lparam: LPARAM,
++    ) -> Option<isize> {
++        let pointer_id = wparam.loword() as u32;
++        let mut pointer_type = POINTER_INPUT_TYPE::default();
++        let is_touch = match unsafe { GetPointerType(pointer_id, &mut pointer_type) } {
++            Ok(()) => pointer_type == PT_TOUCH,
++            Err(_) => self.state.touches.borrow().contains(pointer_id),
++        };
++        if !is_touch {
++            return None;
++        }
++
++        let flags = wparam.hiword() as u32;
++        let phase = touch_phase(
++            message,
++            flags & POINTER_MESSAGE_FLAG_INCONTACT != 0,
++            flags & POINTER_MESSAGE_FLAG_CANCELED != 0,
++        );
++        let mut origin = POINT::default();
++        unsafe { ClientToScreen(handle, &mut origin).ok().log_err() };
++        let scale_factor = self.state.scale_factor.get();
++        let samples: Vec<_> = pointer_history(pointer_id)
++            .filter(|history| !history.is_empty())
++            .unwrap_or_else(|| {
++                vec![POINT {
++                    x: lparam.signed_loword().into(),
++                    y: lparam.signed_hiword().into(),
++                }]
++            })
++            .into_iter()
++            .rev()
++            .map(|p| position_in_client((p.x, p.y), (origin.x, origin.y), scale_factor))
++            .collect();
++        let events = self
++            .state
++            .touches
++            .borrow_mut()
++            .translate(pointer_id, phase, &samples);
++        self.state.pending_touches.borrow_mut().extend(events);
++        self.dispatch_pending_touches();
++        Some(0)
++    }
++
++    fn handle_pointer_capture_changed_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
++        let pointer_id = wparam.loword() as u32;
++        if !self.state.touches.borrow().contains(pointer_id) {
++            return None;
++        }
++        self.cancel_touches(|id| id == pointer_id);
++        Some(0)
++    }
++
++    // Like `report_visibility`, deferred because the messages that take touches
++    // away are sent, so they can arrive while GPUI is updating this window.
++    fn cancel_touches(self: &Rc<Self>, matches: impl Fn(u32) -> bool) {
++        let events = self.state.touches.borrow_mut().cancel_where(matches);
++        if events.is_empty() {
++            return;
++        }
++        self.state.pending_touches.borrow_mut().extend(events);
++        let this = self.clone();
++        self.executor
++            .spawn(async move { this.dispatch_pending_touches() })
++            .detach();
++    }
++
++    fn dispatch_pending_touches(&self) {
++        let Some(mut func) = self.state.callbacks.input.take() else {
++            return;
++        };
++        loop {
++            let Some(event) = self.state.pending_touches.borrow_mut().pop_front() else {
++                break;
++            };
++            func(PlatformInput::Touch(event));
++        }
++        self.state.callbacks.input.set(Some(func));
++    }
++
+     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+         let input = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
+             PlatformInput::KeyUp(KeyUpEvent { keystroke })
+@@ -871,12 +979,13 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_dpi_changed_msg(
+-        &self,
++        self: &Rc<Self>,
+         handle: HWND,
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> Option<isize> {
+         let new_dpi = wparam.loword() as f32;
++        self.cancel_touches(|_| true);
+ 
+         let is_maximized = self.state.is_maximized();
+         let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
+@@ -944,7 +1053,8 @@ impl WindowsWindowInner {
+         Some(0)
+     }
+ 
+-    fn handle_display_change_msg(&self, handle: HWND) -> Option<isize> {
++    fn handle_display_change_msg(self: &Rc<Self>, handle: HWND) -> Option<isize> {
++        self.cancel_touches(|_| true);
+         let new_monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
+         if new_monitor.is_invalid() {
+             log::error!("No monitor detected!");
+@@ -1370,7 +1480,7 @@ impl WindowsWindowInner {
+         self.state.direct_manipulation.update();
+ 
+         let events = self.state.direct_manipulation.drain_events();
+-        if !events.is_empty() {
++        if !events.is_empty() && !self.state.touches.borrow().is_active() {
+             if let Some(mut func) = self.state.callbacks.input.take() {
+                 for event in events {
+                     func(event);
+@@ -1774,6 +1884,23 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
+     at_cursor_is_input || before_cursor_is_input
+ }
+ 
++fn is_mouse_message(msg: u32) -> bool {
++    matches!(
++        msg,
++        WM_MOUSEFIRST..=WM_MOUSELAST | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK
++    )
++}
++
++/// The physical screen positions coalesced into the current message of a
++/// pointer, newest first.
++fn pointer_history(pointer_id: u32) -> Option<Vec<POINT>> {
++    let mut count = 0;
++    unsafe { GetPointerInfoHistory(pointer_id, &mut count, None) }.ok()?;
++    let mut history = vec![POINTER_INFO::default(); count as usize];
++    unsafe { GetPointerInfoHistory(pointer_id, &mut count, Some(history.as_mut_ptr())) }.ok()?;
++    Some(history.iter().map(|info| info.ptPixelLocationRaw).collect())
++}
++
+ #[inline]
+ fn is_virtual_key_pressed(vkey: VIRTUAL_KEY) -> bool {
+     unsafe { GetKeyState(vkey.0 as i32) < 0 }
+diff --git a/gpui-pre-windows/src/gpui_windows.rs b/gpui-pre-windows/src/gpui_windows.rs
+index e7a45a0..e024f1c 100644
+--- a/gpui-pre-windows/src/gpui_windows.rs
++++ b/gpui-pre-windows/src/gpui_windows.rs
+@@ -13,6 +13,7 @@ mod display;
+ mod events;
+ mod keyboard;
+ mod platform;
++mod pointer_touch;
+ mod system_notifications;
+ mod system_settings;
+ mod util;
+@@ -31,6 +32,7 @@ pub(crate) use display::*;
+ pub(crate) use events::*;
+ pub(crate) use keyboard::*;
+ pub(crate) use platform::*;
++pub(crate) use pointer_touch::*;
+ pub(crate) use system_notifications::*;
+ pub(crate) use system_settings::*;
+ pub(crate) use util::*;
+diff --git a/gpui-pre-windows/src/pointer_touch.rs b/gpui-pre-windows/src/pointer_touch.rs
+new file mode 100644
+index 0000000..c9103a6
+--- /dev/null
++++ b/gpui-pre-windows/src/pointer_touch.rs
+@@ -0,0 +1,245 @@
++//! Tracks touchscreen contacts and turns them into [`TouchEvent`]s. Uses no
++//! Win32 types, so `tools/touch-inject` can run its tests on any platform.
++
++use gpui::{Pixels, Point, TouchEvent, TouchId, TouchPhase, point, px};
++
++#[derive(Clone, Copy, Debug)]
++pub(crate) enum PointerMessage {
++    Down,
++    Update,
++    Up,
++}
++
++pub(crate) fn touch_phase(message: PointerMessage, in_contact: bool, canceled: bool) -> TouchPhase {
++    match message {
++        _ if canceled => TouchPhase::Cancelled,
++        PointerMessage::Down => TouchPhase::Started,
++        PointerMessage::Update if in_contact => TouchPhase::Moved,
++        // The finger lifted without its WM_POINTERUP reaching this window.
++        PointerMessage::Update => TouchPhase::Cancelled,
++        PointerMessage::Up => TouchPhase::Ended,
++    }
++}
++
++/// Converts physical screen pixels, which are negative on displays left of or
++/// above the primary one, to a position in the window.
++pub(crate) fn position_in_client(
++    screen: (i32, i32),
++    client_origin: (i32, i32),
++    scale_factor: f32,
++) -> Point<Pixels> {
++    point(
++        px((screen.0 - client_origin.0) as f32 / scale_factor),
++        px((screen.1 - client_origin.1) as f32 / scale_factor),
++    )
++}
++
++struct ActiveTouch {
++    pointer_id: u32,
++    id: TouchId,
++    position: Point<Pixels>,
++}
++
++impl ActiveTouch {
++    fn event(&self, phase: TouchPhase) -> TouchEvent {
++        TouchEvent {
++            id: self.id,
++            phase,
++            position: self.position,
++            predicted_position: None,
++            force: None,
++        }
++    }
++}
++
++/// Maps Windows pointer ids, which are reused, to [`TouchId`]s, which are not.
++#[derive(Default)]
++pub(crate) struct PointerTouches {
++    active: Vec<ActiveTouch>,
++    next_id: u64,
++}
++
++impl PointerTouches {
++    pub fn is_active(&self) -> bool {
++        !self.active.is_empty()
++    }
++
++    pub fn contains(&self, pointer_id: u32) -> bool {
++        self.active
++            .iter()
++            .any(|touch| touch.pointer_id == pointer_id)
++    }
++
++    /// Translates one pointer message. `samples` holds the positions coalesced
++    /// into it, oldest first and ending with the current one.
++    pub fn translate(
++        &mut self,
++        pointer_id: u32,
++        phase: TouchPhase,
++        samples: &[Point<Pixels>],
++    ) -> Vec<TouchEvent> {
++        let Some(&position) = samples.last() else {
++            return Vec::new();
++        };
++        if phase == TouchPhase::Started {
++            let mut events = self.cancel_where(|id| id == pointer_id);
++            self.next_id += 1;
++            let touch = ActiveTouch {
++                pointer_id,
++                id: TouchId(self.next_id),
++                position,
++            };
++            events.push(touch.event(phase));
++            self.active.push(touch);
++            return events;
++        }
++        if phase == TouchPhase::Cancelled {
++            return self.cancel_where(|id| id == pointer_id);
++        }
++
++        let Some(index) = self
++            .active
++            .iter()
++            .position(|touch| touch.pointer_id == pointer_id)
++        else {
++            return Vec::new();
++        };
++        if phase == TouchPhase::Ended {
++            let mut touch = self.active.remove(index);
++            touch.position = position;
++            return vec![touch.event(phase)];
++        }
++        let touch = &mut self.active[index];
++        let mut events = Vec::new();
++        for &sample in samples {
++            // Windows repeats a resting finger's position while another moves.
++            if sample != touch.position {
++                touch.position = sample;
++                events.push(touch.event(phase));
++            }
++        }
++        events
++    }
++
++    /// Ends the touches whose pointer id matches as cancelled, where they were
++    /// last seen.
++    pub fn cancel_where(&mut self, matches: impl Fn(u32) -> bool) -> Vec<TouchEvent> {
++        self.active
++            .extract_if(.., |touch| matches(touch.pointer_id))
++            .map(|touch| touch.event(TouchPhase::Cancelled))
++            .collect()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use TouchPhase::{Cancelled, Ended, Moved, Started};
++
++    fn at(x: f32, y: f32) -> Point<Pixels> {
++        point(px(x), px(y))
++    }
++
++    fn summary(events: Vec<TouchEvent>) -> Vec<(u64, TouchPhase, Point<Pixels>)> {
++        events
++            .into_iter()
++            .map(|event| (event.id.0, event.phase, event.position))
++            .collect()
++    }
++
++    #[test]
++    fn a_tap_starts_and_ends_one_touch() {
++        let mut touches = PointerTouches::default();
++        let down = touches.translate(7, Started, &[at(10., 20.)]);
++        assert_eq!(summary(down), [(1, Started, at(10., 20.))]);
++        assert!(touches.is_active());
++        let up = touches.translate(7, Ended, &[at(11., 20.)]);
++        assert_eq!(summary(up), [(1, Ended, at(11., 20.))]);
++        assert!(!touches.is_active());
++    }
++
++    #[test]
++    fn fingers_are_independent_and_reused_pointer_ids_get_new_touch_ids() {
++        let mut touches = PointerTouches::default();
++        touches.translate(1, Started, &[at(0., 0.)]);
++        touches.translate(2, Started, &[at(50., 0.)]);
++        let moved = touches.translate(2, Moved, &[at(60., 0.)]);
++        assert_eq!(summary(moved), [(2, Moved, at(60., 0.))]);
++        touches.translate(1, Ended, &[at(0., 0.)]);
++        assert!(touches.contains(2));
++        let again = touches.translate(1, Started, &[at(5., 5.)]);
++        assert_eq!(summary(again), [(3, Started, at(5., 5.))]);
++    }
++
++    #[test]
++    fn coalesced_samples_become_moves_and_repeats_are_dropped() {
++        let mut touches = PointerTouches::default();
++        touches.translate(1, Started, &[at(0., 0.)]);
++        let moved = touches.translate(1, Moved, &[at(0., 0.), at(1., 0.), at(1., 0.), at(3., 0.)]);
++        assert_eq!(
++            summary(moved),
++            [(1, Moved, at(1., 0.)), (1, Moved, at(3., 0.))]
++        );
++        assert!(touches.translate(1, Moved, &[at(3., 0.)]).is_empty());
++    }
++
++    #[test]
++    fn a_cancelled_touch_ends_where_it_was_and_stays_silent() {
++        let mut touches = PointerTouches::default();
++        touches.translate(1, Started, &[at(0., 0.)]);
++        touches.translate(1, Moved, &[at(4., 4.)]);
++        let cancelled = touches.translate(1, Cancelled, &[at(-999., 0.)]);
++        assert_eq!(summary(cancelled), [(1, Cancelled, at(4., 4.))]);
++        assert!(touches.translate(1, Moved, &[at(9., 9.)]).is_empty());
++        assert!(touches.translate(1, Ended, &[at(9., 9.)]).is_empty());
++        assert!(touches.cancel_where(|_| true).is_empty());
++    }
++
++    #[test]
++    fn a_second_down_cancels_the_touch_whose_up_was_lost() {
++        let mut touches = PointerTouches::default();
++        touches.translate(1, Started, &[at(1., 1.)]);
++        let down = touches.translate(1, Started, &[at(2., 2.)]);
++        assert_eq!(
++            summary(down),
++            [(1, Cancelled, at(1., 1.)), (2, Started, at(2., 2.))]
++        );
++    }
++
++    #[test]
++    fn cancel_where_only_takes_matching_pointers() {
++        let mut touches = PointerTouches::default();
++        touches.translate(1, Started, &[at(1., 0.)]);
++        touches.translate(2, Started, &[at(2., 0.)]);
++        touches.translate(3, Started, &[at(3., 0.)]);
++        let cancelled = touches.cancel_where(|id| id != 2);
++        assert_eq!(
++            summary(cancelled),
++            [(1, Cancelled, at(1., 0.)), (3, Cancelled, at(3., 0.))]
++        );
++        assert!(touches.contains(2));
++    }
++
++    #[test]
++    fn phases_follow_the_message_unless_the_contact_is_gone() {
++        use PointerMessage::{Down, Up, Update};
++        assert_eq!(touch_phase(Down, true, false), Started);
++        assert_eq!(touch_phase(Update, true, false), Moved);
++        assert_eq!(touch_phase(Update, false, false), Cancelled);
++        assert_eq!(touch_phase(Up, false, false), Ended);
++        for message in [Down, Update, Up] {
++            assert_eq!(touch_phase(message, true, true), Cancelled);
++        }
++    }
++
++    #[test]
++    fn positions_are_relative_to_the_window_and_unscaled() {
++        assert_eq!(position_in_client((300, 150), (0, 0), 1.5), at(200., 100.));
++        assert_eq!(position_in_client((2980, 40), (2880, 0), 1.), at(100., 40.));
++        assert_eq!(
++            position_in_client((-1900, -1000), (-1920, -1080), 1.25),
++            at(16., 64.)
++        );
++        assert_eq!(position_in_client((-1, 5), (0, 0), 2.), at(-0.5, 2.5));
++    }
++}
 diff --git a/gpui-pre-windows/src/shaders.hlsl b/gpui-pre-windows/src/shaders.hlsl
 index 2f9a00c..fea7bfa 100644
 --- a/gpui-pre-windows/src/shaders.hlsl
@@ -242,3 +720,33 @@ index 2f9a00c..fea7bfa 100644
      color.a *= sprite.opacity * saturate(0.5 - distance);
      return color;
  }
+diff --git a/gpui-pre-windows/src/window.rs b/gpui-pre-windows/src/window.rs
+index 5d8415a..60e90be 100644
+--- a/gpui-pre-windows/src/window.rs
++++ b/gpui-pre-windows/src/window.rs
+@@ -2,6 +2,7 @@
+ 
+ use std::{
+     cell::{Cell, RefCell},
++    collections::VecDeque,
+     num::NonZeroIsize,
+     path::PathBuf,
+     rc::{Rc, Weak},
+@@ -63,6 +64,8 @@ pub struct WindowsWindowState {
+     pub hovered: Cell<bool>,
+     pub last_visibility: Cell<Option<WindowVisibility>>,
+     pub direct_manipulation: DirectManipulationHandler,
++    pub(crate) touches: RefCell<PointerTouches>,
++    pub(crate) pending_touches: RefCell<VecDeque<TouchEvent>>,
+ 
+     pub renderer: RefCell<DirectXRenderer>,
+     /// Set when the next `draw_window` call must be treated as a forced
+@@ -191,6 +194,8 @@ impl WindowsWindowState {
+             invalidate_devices,
+             draw_coordinator,
+             direct_manipulation,
++            touches: RefCell::default(),
++            pending_touches: RefCell::default(),
+             a11y: RefCell::new(None),
+             mouse_position: Cell::new(Point::default()),
+         })

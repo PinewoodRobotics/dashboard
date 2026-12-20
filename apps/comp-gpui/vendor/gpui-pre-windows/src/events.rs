@@ -10,7 +10,7 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::{Ime::*, KeyboardAndMouse::*},
+            Input::{Ime::*, KeyboardAndMouse::*, Pointer::*},
             WindowsAndMessaging::*,
         },
     },
@@ -85,6 +85,9 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if is_mouse_message(msg) && self.state.touches.borrow().is_active() {
+            return self.drop_mouse_message(msg);
+        }
         let handled = match msg {
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
@@ -146,6 +149,12 @@ impl WindowsWindowInner {
             }
             WM_MOUSEWHEEL => self.handle_mouse_wheel_msg(handle, wparam, lparam),
             WM_MOUSEHWHEEL => self.handle_mouse_horizontal_wheel_msg(handle, wparam, lparam),
+            WM_POINTERDOWN => self.handle_pointer_msg(handle, PointerMessage::Down, wparam, lparam),
+            WM_POINTERUPDATE => {
+                self.handle_pointer_msg(handle, PointerMessage::Update, wparam, lparam)
+            }
+            WM_POINTERUP => self.handle_pointer_msg(handle, PointerMessage::Up, wparam, lparam),
+            WM_POINTERCAPTURECHANGED => self.handle_pointer_capture_changed_msg(wparam),
             WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
             WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
             WM_CHAR => self.handle_char_msg(wparam),
@@ -226,6 +235,7 @@ impl WindowsWindowInner {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {
+            self.cancel_touches(|_| true);
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
@@ -406,6 +416,104 @@ impl WindowsWindowInner {
         }
 
         Some(0)
+    }
+
+    /// While a finger is down the touch stream carries the interaction, so the
+    /// mouse is ignored until it lifts.
+    fn drop_mouse_message(&self, msg: u32) -> LRESULT {
+        if matches!(
+            msg,
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
+        ) {
+            unsafe { ReleaseCapture().log_err() };
+        }
+        LRESULT(0)
+    }
+
+    /// Returning `Some` for a touch keeps it from `DefWindowProc`, which would
+    /// turn it into mouse messages, pans and press-and-hold right clicks.
+    fn handle_pointer_msg(
+        &self,
+        handle: HWND,
+        message: PointerMessage,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
+        let pointer_id = wparam.loword() as u32;
+        let mut pointer_type = POINTER_INPUT_TYPE::default();
+        let is_touch = match unsafe { GetPointerType(pointer_id, &mut pointer_type) } {
+            Ok(()) => pointer_type == PT_TOUCH,
+            Err(_) => self.state.touches.borrow().contains(pointer_id),
+        };
+        if !is_touch {
+            return None;
+        }
+
+        let flags = wparam.hiword() as u32;
+        let phase = touch_phase(
+            message,
+            flags & POINTER_MESSAGE_FLAG_INCONTACT != 0,
+            flags & POINTER_MESSAGE_FLAG_CANCELED != 0,
+        );
+        let mut origin = POINT::default();
+        unsafe { ClientToScreen(handle, &mut origin).ok().log_err() };
+        let scale_factor = self.state.scale_factor.get();
+        let samples: Vec<_> = pointer_history(pointer_id)
+            .filter(|history| !history.is_empty())
+            .unwrap_or_else(|| {
+                vec![POINT {
+                    x: lparam.signed_loword().into(),
+                    y: lparam.signed_hiword().into(),
+                }]
+            })
+            .into_iter()
+            .rev()
+            .map(|p| position_in_client((p.x, p.y), (origin.x, origin.y), scale_factor))
+            .collect();
+        let events = self
+            .state
+            .touches
+            .borrow_mut()
+            .translate(pointer_id, phase, &samples);
+        self.state.pending_touches.borrow_mut().extend(events);
+        self.dispatch_pending_touches();
+        Some(0)
+    }
+
+    fn handle_pointer_capture_changed_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
+        let pointer_id = wparam.loword() as u32;
+        if !self.state.touches.borrow().contains(pointer_id) {
+            return None;
+        }
+        self.cancel_touches(|id| id == pointer_id);
+        Some(0)
+    }
+
+    // Like `report_visibility`, deferred because the messages that take touches
+    // away are sent, so they can arrive while GPUI is updating this window.
+    fn cancel_touches(self: &Rc<Self>, matches: impl Fn(u32) -> bool) {
+        let events = self.state.touches.borrow_mut().cancel_where(matches);
+        if events.is_empty() {
+            return;
+        }
+        self.state.pending_touches.borrow_mut().extend(events);
+        let this = self.clone();
+        self.executor
+            .spawn(async move { this.dispatch_pending_touches() })
+            .detach();
+    }
+
+    fn dispatch_pending_touches(&self) {
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return;
+        };
+        loop {
+            let Some(event) = self.state.pending_touches.borrow_mut().pop_front() else {
+                break;
+            };
+            func(PlatformInput::Touch(event));
+        }
+        self.state.callbacks.input.set(Some(func));
     }
 
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
@@ -871,12 +979,13 @@ impl WindowsWindowInner {
     }
 
     fn handle_dpi_changed_msg(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
         let new_dpi = wparam.loword() as f32;
+        self.cancel_touches(|_| true);
 
         let is_maximized = self.state.is_maximized();
         let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
@@ -944,7 +1053,8 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn handle_display_change_msg(&self, handle: HWND) -> Option<isize> {
+    fn handle_display_change_msg(self: &Rc<Self>, handle: HWND) -> Option<isize> {
+        self.cancel_touches(|_| true);
         let new_monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
         if new_monitor.is_invalid() {
             log::error!("No monitor detected!");
@@ -1370,7 +1480,7 @@ impl WindowsWindowInner {
         self.state.direct_manipulation.update();
 
         let events = self.state.direct_manipulation.drain_events();
-        if !events.is_empty() {
+        if !events.is_empty() && !self.state.touches.borrow().is_active() {
             if let Some(mut func) = self.state.callbacks.input.take() {
                 for event in events {
                     func(event);
@@ -1772,6 +1882,23 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
         && attrs[cursor_pos - 1] == (ATTR_INPUT as u8);
 
     at_cursor_is_input || before_cursor_is_input
+}
+
+fn is_mouse_message(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_MOUSEFIRST..=WM_MOUSELAST | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK
+    )
+}
+
+/// The physical screen positions coalesced into the current message of a
+/// pointer, newest first.
+fn pointer_history(pointer_id: u32) -> Option<Vec<POINT>> {
+    let mut count = 0;
+    unsafe { GetPointerInfoHistory(pointer_id, &mut count, None) }.ok()?;
+    let mut history = vec![POINTER_INFO::default(); count as usize];
+    unsafe { GetPointerInfoHistory(pointer_id, &mut count, Some(history.as_mut_ptr())) }.ok()?;
+    Some(history.iter().map(|info| info.ptPixelLocationRaw).collect())
 }
 
 #[inline]

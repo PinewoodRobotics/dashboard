@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     num::NonZeroIsize,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -63,6 +64,8 @@ pub struct WindowsWindowState {
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub direct_manipulation: DirectManipulationHandler,
+    pub(crate) touches: RefCell<PointerTouches>,
+    pub(crate) pending_touches: RefCell<VecDeque<TouchEvent>>,
 
     pub renderer: RefCell<DirectXRenderer>,
     /// Set when the next `draw_window` call must be treated as a forced
@@ -191,6 +194,8 @@ impl WindowsWindowState {
             invalidate_devices,
             draw_coordinator,
             direct_manipulation,
+            touches: RefCell::default(),
+            pending_touches: RefCell::default(),
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
         })

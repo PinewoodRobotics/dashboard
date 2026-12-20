@@ -26,7 +26,7 @@ placeholder screen.
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
 | `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased` |
-| `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer (see [Touch input](#touch-input)) |
+| `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)) |
 | `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s |
 
 ### Running
@@ -224,8 +224,14 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
   while any touch is down the view drops mouse, scroll-wheel, magnify, swipe and pressure events
   so promoted input cannot act twice. Older macOS installs nothing and behaves as before.
   Pressure and predicted positions are not reported (AppKit has neither for direct touches).
-- **Windows**: not wired yet; `WM_POINTER` would feed the same `TouchEvent`s and nothing above
-  the platform layer changes.
+- **Windows**: `vendor/gpui-pre-windows` turns the `WM_POINTERDOWN`, `UPDATE` and `UP` messages of
+  `PT_TOUCH` pointers into the same events and keeps them from `DefWindowProc`, so Windows makes no
+  mouse clicks, pans or press-and-hold right clicks from them. Pen, trackpad and mouse take their
+  old paths, but while a finger is down the window ignores the mouse and trackpad, as on macOS.
+  Positions come from the unpredicted physical pixel, so negative virtual-screen coordinates and
+  per-display scaling work, and coalesced samples become moves. A touch is cancelled when Windows
+  cancels it or takes its capture, and when the window is minimized or the display or its scale
+  changes. Title bars still get mouse input from touches.
 - **Dashboard** (`crates/app/src/input.rs`): the root claims every touch. Per window, the first
   finger down while none are is primary (the web's `isPrimary`) and is replayed as left-button
   mouse down/move/up with `Source::Touch`, so taps, drags, swipe dismissal, drag scrolling with
@@ -243,6 +249,7 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
 
 ```sh
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
+cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coordinates, any platform
 cargo test -p app --bin comp-gpui input::         # primary-touch routing
 target/debug/comp-gpui --screen=touch --windowed --design-size \
   --script="touch-tap 316,1868; wait 600; touch-drag 360,300 360,1000 200; pinch 360,900 100 300"
@@ -277,8 +284,8 @@ From the Mac, `tools/touch-inject/run-in-vm.sh NAME ORACLE_ARGS|none INJECT_ARGS
 the Windows VM's desktop session through a scheduled task and copies the logs to
 `target/touch-inject-logs`, for example
 `tools/touch-inject/run-in-vm.sh pinch "--seconds 4" "pinch 900 600 100 400 300"`.
-Coordinates are physical pixels on the virtual screen (or on `--monitor N`); only 100% scaling has
-been tried.
+Coordinates are physical pixels on the virtual screen (or on `--monitor N`), whatever the scaling
+and also where the virtual screen is negative.
 
 The VM has three monitors, standing in for the laptop panel and the two touch displays (set up with
 Virtual Display Driver, see the VM's README): monitor 0 is the main 2880x1800 display at (0,0),
@@ -286,6 +293,20 @@ monitor 1 a portrait 720x1920 at (2880,0) and monitor 2 a 1920x1080 at (3600,0).
 pinches with `--monitor 1` and `--monitor 2` reach a `touch-oracle --monitor N` window on that
 monitor at the expected screen coordinates. The virtual monitors attach a minute or so after
 logon, and their `\\.\DISPLAYn` names can change between runs, so pick monitors by index or position.
+
+#### Windows gestures that take touches away
+
+Two Windows features grab touches before any window sees them, and neither can be turned off for
+one window that never activates (`System.EdgeGesture.DisableTouchWhenFullscreen` only works while
+the window is active). Both are on by default, so turn them off on the competition laptop:
+
+- Three- and four-finger gestures: with three fingers on one window it gets none of them. Settings >
+  Bluetooth & devices > Touch, or `TouchGestureSetting` = 0 (DWORD) in `HKCU\Control Panel\Desktop`.
+- Edge swipes: a swipe in from the left edge opened Widgets and the window saw nothing.
+  `AllowEdgeSwipe` = 0 (DWORD) in `HKLM\SOFTWARE\Policies\Microsoft\Windows\EdgeUI`.
+
+Restart afterwards. The translucent dot Windows may draw under a finger (Settings >
+Accessibility > Mouse pointer and touch) does not affect input and is left alone.
 
 ### Touch display checklist (macOS 27)
 
@@ -559,7 +580,9 @@ All commands run in PowerShell from `apps\comp-gpui`.
   meaningless), and the Adreno driver's own behavior: whether it offers enhanced barriers, and
   the debug layers on real shared textures (checklist steps 1 and 5).
 - **Release builds**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
-- **Real touch**: Windows touch is not wired (see [Touch input](#touch-input)).
+- **Real touch**: `WM_POINTER` touch was checked with injected fingers only, in a Windows 11 x64 VM
+  (three displays, mixed scales, negative coordinates, Notepad keeping focus), and compiled but not
+  run for ARM64. A real digitizer, its palm rejection and its display mapping are untested.
 - **Two physical displays**: the VM now has two virtual monitors next to its main display, but
   fullscreen placement on the panel and the external display, re-tiling and moving windows
   between displays have not been checked there or on the laptop yet.
