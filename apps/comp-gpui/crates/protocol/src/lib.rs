@@ -120,7 +120,18 @@ pub enum ToProducer {
         generation: u32,
         slot: u32,
         seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        painted: Option<Painted>,
     },
+}
+
+/// When the host painted the frame it acks, for the producer to time its frames by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Painted {
+    /// How long the frame had been ready.
+    pub waited_us: u64,
+    /// Between refreshes of the display it was painted for, if the host knows.
+    pub refresh_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,5 +244,35 @@ mod tests {
             panic!("not a pointer");
         };
         assert_eq!(pointer.stamp, 1_763_000_000_000_000);
+    }
+
+    #[test]
+    fn an_ack_without_paint_timing_still_reads() {
+        let old = r#"{"type":"Ack","view":1,"generation":2,"slot":3,"seq":4}"#;
+        let back: ToProducer = serde_json::from_str(old).unwrap();
+        assert!(matches!(
+            back,
+            ToProducer::Ack {
+                seq: 4,
+                painted: None,
+                ..
+            }
+        ));
+
+        let painted = Some(Painted {
+            waited_us: 5_800,
+            refresh_us: Some(8_333),
+        });
+        let message = ToProducer::Ack {
+            view: 1,
+            generation: 2,
+            slot: 3,
+            seq: 4,
+            painted,
+        };
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &message).unwrap();
+        let back: ToProducer = read_message(&mut bytes.as_slice()).unwrap().unwrap();
+        assert!(matches!(back, ToProducer::Ack { painted: p, .. } if p == painted));
     }
 }

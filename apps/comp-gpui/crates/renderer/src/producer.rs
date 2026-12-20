@@ -180,9 +180,10 @@ impl Producer {
                 generation,
                 slot,
                 seq,
+                painted,
             } => {
                 if let Some(view) = self.views.get_mut(&view) {
-                    view.ack(generation, slot, seq);
+                    view.ack(generation, slot, seq, painted);
                 }
             }
         }

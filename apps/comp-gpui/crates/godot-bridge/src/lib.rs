@@ -70,6 +70,7 @@ impl Link {
                 generation,
                 slot,
                 seq,
+                ..
             } => {
                 if let Some(ring) = self.rings.lock().unwrap().get_mut(&view)
                     && ring.generation == generation

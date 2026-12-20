@@ -169,6 +169,7 @@ impl FakeHost {
             generation,
             slot: frame.slot,
             seq: frame.seq,
+            painted: None,
         });
         frame
     }

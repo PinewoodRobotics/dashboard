@@ -286,7 +286,7 @@ impl View3d {
 
     /// Takes the newest delivered frame for this paint and acks it, which frees the producer to
     /// reuse the slot shown before the previous one.
-    fn take_latest(&mut self) {
+    fn take_latest(&mut self, refresh: Option<Duration>) {
         let Some(frame) = self.latest.take() else {
             return;
         };
@@ -320,6 +320,10 @@ impl View3d {
             generation: frame.generation,
             slot: frame.slot,
             seq: frame.seq,
+            painted: Some(protocol::Painted {
+                waited_us: now_us.saturating_sub(frame.ready_us),
+                refresh_us: refresh.map(|refresh| refresh.as_micros() as u64),
+            }),
         });
         self.shown = Some(Shown {
             buffer,
@@ -493,8 +497,8 @@ impl View3d {
 }
 
 impl Render for View3d {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.take_latest();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.take_latest(window.refresh_interval(cx));
         let shown = self
             .shown
             .as_ref()

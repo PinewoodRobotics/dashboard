@@ -12,11 +12,12 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::texture::{ManualTextureView, ManualTextureViews};
-use protocol::ToHost;
 use protocol::ring::RingState;
+use protocol::{Painted, ToHost};
 
 use crate::engine::CopyTo;
 use crate::model::ModelKey;
+use crate::pace::PaintLock;
 use crate::slot::{self, Slot};
 use crate::stage::{RobotPose, Shot, StageKind, ViewCamera};
 
@@ -54,6 +55,7 @@ pub struct View {
     max_ahead: usize,
     warm_up: u32,
     next_due: Instant,
+    lock: PaintLock,
     last_step: Instant,
     input_stamp: u64,
     drawing: Option<u32>,
@@ -97,6 +99,7 @@ impl View {
             max_ahead,
             warm_up: WARM_UP_FRAMES,
             next_due: now,
+            lock: PaintLock::default(),
             last_step: now,
             input_stamp: 0,
             drawing: None,
@@ -152,10 +155,17 @@ impl View {
             .remove(&ManualTextureViewHandle(self.id));
     }
 
-    pub fn ack(&mut self, generation: u32, slot: u32, seq: u64) {
+    pub fn ack(&mut self, generation: u32, slot: u32, seq: u64, painted: Option<Painted>) {
         if generation == self.generation {
             self.ring.ack(slot, seq);
+            if let Some(painted) = painted {
+                self.lock.painted(painted, self.period());
+            }
         }
+    }
+
+    fn period(&self) -> Duration {
+        Duration::from_secs(1) / self.fps.max(1)
     }
 
     pub fn pointer_stamp(&mut self, stamp: u64) {
@@ -180,11 +190,17 @@ impl View {
         };
         self.seq += 1;
         self.drawing = Some(slot);
-        let period = Duration::from_secs(1) / self.fps.max(1);
+        let period = self.period();
         self.next_due = if now > self.next_due + period {
             now + period
         } else {
-            self.next_due + period
+            let step = self.lock.next_step_us();
+            let shift = Duration::from_secs_f64(step.abs() / 1e6);
+            if step >= 0.0 {
+                self.next_due + period + shift
+            } else {
+                self.next_due + period - shift
+            }
         };
         self.encoded_us.store(0, Ordering::Relaxed);
         let mut camera = world.entity_mut(self.camera);

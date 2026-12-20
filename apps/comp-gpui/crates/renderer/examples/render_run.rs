@@ -125,6 +125,7 @@ mod run {
                 generation: ring.generation,
                 slot: frame.slot,
                 seq: frame.seq,
+                painted: None,
             });
         }
         drop(host);

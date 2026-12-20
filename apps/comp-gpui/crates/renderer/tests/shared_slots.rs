@@ -91,6 +91,7 @@ fn views_at_different_rates_are_complete_from_their_first_frame() {
                     generation,
                     slot,
                     seq,
+                    painted: None,
                 });
             }
             ToHost::Surfaces { .. } | ToHost::Status { .. } => {}
@@ -128,6 +129,7 @@ fn a_view_that_is_never_acked_leaves_the_others_at_full_rate_and_resumes_on_its_
                 generation,
                 slot,
                 seq,
+                painted: None,
             };
             if view == 1 || ack_both {
                 host.send(&ack);
@@ -185,6 +187,7 @@ fn stops_at_the_ring_limit_and_echoes_input_stamps() {
         generation: 1,
         slot: unacked[3].0,
         seq: unacked[3].1,
+        painted: None,
     });
     assert_eq!(host.frame(7, 1, TIMEOUT).input_stamp, 1234);
 }
@@ -343,6 +346,7 @@ fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
             generation: ring.generation,
             slot: drawn.slot,
             seq: drawn.seq,
+            painted: None,
         });
     }
 }

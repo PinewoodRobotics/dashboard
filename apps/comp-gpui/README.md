@@ -185,6 +185,16 @@ cargo run --release -p renderer --example fake_host -- robot 1920x515 120 8 robo
 reaches it too: `--max-ahead N`, `--gpu-frames N` (frames queued on the GPU, default 2),
 `--color-bars` (test chart instead of the robot) and `--log-stats`.
 
+Frames are timed to the host's paints. Each `Ack` says how long the frame waited before it was
+painted and the display's refresh interval, and the renderer moves its next frames, by at most
+0.5 ms each, until they are ready half a refresh before the paint that shows them (`pace.rs`). Its
+clock is not the display's: without this the two drifted against each other, and while frames
+landed near a paint they alternately missed it and doubled up, so one frame was shown twice and the
+next never. On the M1 Pro with the heads-up window at 120 Hz, traced at every present over 50 to
+90 s runs (2026-12-20), that showed the same frame twice 0 to 1,070 times a minute depending on
+where the two clocks happened to sit, median 180, with `--demo` and with a fake robot alike. Timed
+to the paints it was 0 to 11 a minute, and 0 in both final runs.
+
 It is a prototype. The robot camera is fixed at the Overview preset: pointer stamps are echoed, but
 input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
 files must be uncompressed (no Draco).
