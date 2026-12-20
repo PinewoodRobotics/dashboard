@@ -17,9 +17,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_MESSAGE, D3D12_MESSAGE_SEVERITY_WARNING,
     ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12InfoQueue1,
 };
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
-};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Media::timeBeginPeriod;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::{
@@ -33,6 +31,8 @@ use windows::core::{HSTRING, Interface, PCSTR, s};
 use crate::debug_log::{DebugLog, Severity};
 
 const SUMMARY_EVERY: u64 = 500;
+/// Vendor and device. DXGI does not set its software flag when this is the only adapter.
+const BASIC_RENDER_DRIVER: (u32, u32) = (0x1414, 0x8c);
 
 static DEBUG_LAYER: AtomicBool = AtomicBool::new(false);
 static DEBUG_LOG: OnceLock<Mutex<DebugLog>> = OnceLock::new();
@@ -118,7 +118,7 @@ fn host_adapter() -> Option<HostAdapter> {
             .trim_end_matches('\0')
             .to_string(),
         luid: desc.AdapterLuid,
-        is_software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+        is_software: (desc.VendorId, desc.DeviceId) == BASIC_RENDER_DRIVER,
     })
 }
 
