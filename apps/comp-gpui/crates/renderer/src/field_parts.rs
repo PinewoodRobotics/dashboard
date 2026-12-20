@@ -5,6 +5,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
 
@@ -27,6 +28,25 @@ const BUMP_TOP_M: f32 = 0.17;
 const BUMP_ENDS_M: f32 = 2.4505;
 /// No triangle of that frame has its center nearer to the hub than this.
 const NEAR_TRENCH_M: f32 = 2.0;
+/// The end of a bump, from its ridge and above the carpet.
+const BUMP_RIDGE_X_M: f32 = 3.645;
+const BUMP_END_M: [[f32; 2]; 5] = [
+    [-0.5575, 0.0],
+    [0.5575, 0.0],
+    [0.5575, 0.0165],
+    [0.0, 0.1645],
+    [-0.5575, 0.0165],
+];
+/// The frame ends flush with the skin. This is a hair beyond both.
+const BUMP_CAPS_M: [f32; 2] = [0.5938, 2.4506];
+/// The outermost edge of the skin goes with the hub, so a cap reaches this far in under it.
+const BUMP_LIP_M: f32 = 0.01;
+
+/// The wall of the driver stations and all that is fixed to it begins here.
+const WALL_FROM_M: f32 = 8.25;
+/// The legs of the tower, which reach into the wall, are in here.
+const LEGS_FROM_M: Vec3 = Vec3::new(7.2, 0.04, 0.0);
+const LEGS_TO_M: Vec3 = Vec3::new(8.33, 1.11, 0.75);
 
 /// The carpet, the tape on it and the base plates of the structures reach this high.
 const CARPET_LAYER_M: f32 = 0.0066;
@@ -66,14 +86,68 @@ fn place_of(corners: [Vec3; 3]) -> usize {
             return STRUCTURES + 2 * half + side;
         }
     }
-    if x > 6.3 && p.y > 0.035 && z < 1.5 && x < 8.3 {
-        return structure(2);
-    }
-    if x > 8.2 || (x > 7.2 && p.y > 0.035 && z < 3.95) {
+    if corners.iter().all(|corner| corner.x.abs() > WALL_FROM_M) {
         return structure(8);
+    }
+    if x > 6.3 && p.y > 0.035 && z < 1.5 {
+        return tower_at(corners);
     }
     let along = if x < 4.2 { 0 } else { 1 };
     STRUCTURES + 4 + 4 * along + 2 * half + side
+}
+
+fn tower_at(corners: [Vec3; 3]) -> usize {
+    2 + usize::from(corners[0].x < 0.0)
+}
+
+/// The solid bodies of a mesh among the legs of the tower. Where the legs meet the wall, position
+/// alone does not tell the two apart.
+#[derive(Default)]
+struct Bodies {
+    corners: HashMap<[u32; 3], usize>,
+    parents: Vec<usize>,
+    /// By root, how near to the middle of the field the body comes.
+    nearest: Vec<f32>,
+}
+
+impl Bodies {
+    fn may_be_leg(corners: [Vec3; 3]) -> bool {
+        corners.iter().all(|corner| {
+            let corner = Vec3::new(corner.x.abs(), corner.y, corner.z.abs());
+            corner.cmpge(LEGS_FROM_M).all() && corner.cmple(LEGS_TO_M).all()
+        })
+    }
+
+    fn root(&self, mut body: usize) -> usize {
+        while self.parents[body] != body {
+            body = self.parents[body];
+        }
+        body
+    }
+
+    fn add(&mut self, corners: [Vec3; 3]) {
+        let [a, b, c] = corners.map(|corner| {
+            let next = self.parents.len();
+            let body = *self.corners.entry(corner.to_array().map(f32::to_bits)).or_insert(next);
+            if body == next {
+                self.parents.push(next);
+                self.nearest.push(corner.x.abs());
+            }
+            let root = self.root(body);
+            self.parents[body] = root;
+            root
+        });
+        for other in [b, c] {
+            let (into, from) = (self.root(a), self.root(other));
+            self.parents[from] = into;
+            self.nearest[into] = self.nearest[into].min(self.nearest[from]);
+        }
+    }
+
+    fn is_leg(&self, corners: [Vec3; 3]) -> bool {
+        let body = self.corners.get(&corners[0].to_array().map(f32::to_bits));
+        body.is_some_and(|&body| self.nearest[self.root(body)] < WALL_FROM_M)
+    }
 }
 
 fn kind_of(structure: usize) -> Kind {
@@ -101,6 +175,21 @@ impl Surface {
         self.normals.push([x as i8, y as i8, z as i8, 0]);
         self.tints.push([r, g, b, if lit { 255 } else { 0 }]);
         index
+    }
+
+    /// A convex polygon that is seen from the side `toward` points to.
+    fn push_flat(&mut self, polygon: &[Vec3], toward: Vec3, color: [u8; 3]) {
+        let normal = (polygon[1] - polygon[0]).cross(polygon[2] - polygon[0]);
+        let is_front = normal.dot(toward) > 0.0;
+        let normal = if is_front { normal } else { -normal };
+        let first = self.positions.len() as u32;
+        for &corner in polygon {
+            self.push(corner, normal, color, true);
+        }
+        for i in 1..polygon.len() as u32 - 1 {
+            let (a, b) = if is_front { (i, i + 1) } else { (i + 1, i) };
+            self.indices.extend([first, first + a, first + b]);
+        }
     }
 
     fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -182,6 +271,15 @@ impl Cutter {
             .map(|&p| to_field.transform_point3(p.into()))
             .collect();
 
+        let mut bodies = Bodies::default();
+        let mut corners = indices.iter();
+        while let (Some(a), Some(b), Some(c)) = (corners.next(), corners.next(), corners.next()) {
+            let corners = [a, b, c].map(|i| positions[i]);
+            if Bodies::may_be_leg(corners) {
+                bodies.add(corners);
+            }
+        }
+
         // Nearly every vertex is used in one place only, so remembering the last one is enough.
         let mut copies = vec![(usize::MAX, 0u32); positions.len()];
         let mut corners = indices.iter();
@@ -207,7 +305,11 @@ impl Cutter {
                 }
                 continue;
             }
-            let place = place_of(corners_at);
+            let place = if Bodies::may_be_leg(corners_at) && bodies.is_leg(corners_at) {
+                tower_at(corners_at)
+            } else {
+                place_of(corners_at)
+            };
             let surface = &mut surfaces[place];
             for i in corners {
                 if copies[i].0 != place {
@@ -219,7 +321,32 @@ impl Cutter {
         }
     }
 
-    pub fn finish(self) -> FieldParts {
+    /// The bumps are hollow, and open where the hub and the trench stand. Once one of those fades,
+    /// the frame inside would show.
+    fn close_bumps(&mut self) {
+        let colors = [Color::srgb(0.0, 0.0, 1.0), Color::srgb(1.0, 0.0, 0.0)].map(look::field_color);
+        for (half, color) in [1.0, -1.0].into_iter().zip(colors) {
+            for side in [1.0, -1.0] {
+                let ridge = Vec3::new(half * BUMP_RIDGE_X_M, 0.1, side * 1.5);
+                let surface = &mut self.solid[place_of([ridge; 3])];
+                if surface.indices.is_empty() {
+                    continue;
+                }
+                for (z, inward) in BUMP_CAPS_M.into_iter().zip([side, -side]) {
+                    let end = BUMP_END_M.map(|[x, y]| Vec3::new(ridge.x + x, y, z * side));
+                    surface.push_flat(&end, Vec3::NEG_Z * inward, color);
+                    for edge in end[2..].windows(2) {
+                        let under = Vec3::Z * inward * BUMP_LIP_M;
+                        let lip = [edge[0], edge[1], edge[1] + under, edge[0] + under];
+                        surface.push_flat(&lip, Vec3::Y, color);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> FieldParts {
+        self.close_bumps();
         let mut structures = Vec::new();
         let mut rest = Vec::new();
         for (place, (solid, glass)) in self.solid.into_iter().zip(self.glass).enumerate() {
@@ -278,6 +405,49 @@ mod tests {
                 let found = (place < STRUCTURES).then(|| kind_of(place));
                 assert_eq!(found, kind, "{point}");
             }
+        }
+    }
+
+    #[test]
+    fn the_wall_keeps_what_is_fixed_to_it_and_the_tower_its_legs() {
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let rail = [at(8.26, 1.96, 0.35), at(8.31, 1.96, 0.4), at(8.26, 1.96, 2.1)];
+        assert_eq!(kind_of(place_of(rail)), Kind::Wall);
+        let rung = [at(7.2, 1.0, 0.2), at(7.2, 1.0, -0.2), at(7.25, 1.0, 0.2)];
+        assert_eq!(kind_of(place_of(rung)), Kind::Tower);
+
+        let leg = [at(7.5, 0.9, 0.3), at(8.3, 0.5, 0.3), at(8.3, 0.45, 0.3)];
+        let foot = [leg[2], leg[1], at(8.31, 0.1, 0.3)];
+        let plate = foot.map(|corner| corner + 0.005 * Vec3::X);
+        let mut bodies = Bodies::default();
+        for triangle in [foot, plate, leg] {
+            assert!(Bodies::may_be_leg(triangle));
+            bodies.add(triangle);
+        }
+        assert!(bodies.is_leg(leg) && bodies.is_leg(foot));
+        assert!(!bodies.is_leg(plate));
+    }
+
+    #[test]
+    fn the_ends_of_a_bump_are_closed_and_face_out() {
+        let mut cutter = Cutter::default();
+        for (x, z) in [(3.6, 1.5), (3.6, -1.5), (-3.6, 1.5), (-3.6, -1.5)] {
+            let corners = [0.0, 0.1, 0.2].map(|aside| Vec3::new(x, 0.1, z + aside));
+            cutter.solid[place_of(corners)].push_flat(&corners, Vec3::Y, [0; 3]);
+        }
+        cutter.close_bumps();
+        for bump in &cutter.solid[STRUCTURES..STRUCTURES + 4] {
+            let mut ends = 0;
+            for triangle in bump.indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|i| Vec3::from(bump.positions[i as usize]));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                if normal.z.abs() > 0.9 {
+                    let middle = 1.5 * a.z.signum();
+                    assert!(normal.z * (a.z - middle) > 0.0);
+                    ends += 1;
+                }
+            }
+            assert_eq!(ends, 6);
         }
     }
 
