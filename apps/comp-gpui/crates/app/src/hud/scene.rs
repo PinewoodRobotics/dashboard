@@ -1,7 +1,7 @@
 //! The 3D view that fills the HUD window, and what covers it while it has nothing current to
-//! show: until the first frame a still of the parked robot, seen by the same camera, and after a
-//! crash or without robot data a shade over the last frame. A frame of the renderer cannot be
-//! drawn translucent, so covers fade away from over it.
+//! show: until the first frame a still of the parked robot, seen by the same camera, unless the
+//! models are missing, and after a crash or without robot data a shade over the last frame. A
+//! frame of the renderer cannot be drawn translucent, so covers fade away from over it.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
@@ -56,6 +56,7 @@ impl Fade {
 pub struct Scene {
     robot: Option<Entity<Robot3d>>,
     view: Option<Entity<View3d>>,
+    has_still: bool,
     cover: Fade,
     picture: Fade,
     shade: Fade,
@@ -67,6 +68,7 @@ impl Scene {
         let robot = robot3d::try_get(cx);
         Self {
             view: robot.clone().map(|robot| robot3d::open_view(&robot, cx)),
+            has_still: robot.as_ref().is_none_or(|robot| robot.read(cx).has_models()),
             robot,
             cover: Fade(1.0),
             picture: Fade(1.0),
@@ -133,7 +135,7 @@ impl Scene {
             .children(self.view.clone().map(|view| layer().child(view)))
             .when(self.cover.0 > 0.0, |d| {
                 let height = window.viewport_size().height;
-                let picture = STILL.clone().map(|still| {
+                let picture = STILL.clone().filter(|_| self.has_still).map(|still| {
                     let size = still.size(0);
                     let aspect = size.width.0 as f32 / size.height.0 as f32;
                     layer()
@@ -144,7 +146,7 @@ impl Scene {
                 });
                 // Black and the picture must not both be translucent: the view would show
                 // through them darker than either.
-                d.when(self.picture.0 < 1.0, |d| {
+                d.when(self.picture.0 < 1.0 || picture.is_none(), |d| {
                     d.child(layer().bg(alpha(BLACK, self.cover.eased())))
                 })
                 .children(picture)

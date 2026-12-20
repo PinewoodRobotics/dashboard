@@ -161,6 +161,10 @@ impl Robot3d {
         &self.bridge
     }
 
+    pub fn has_models(&self) -> bool {
+        self.has_models
+    }
+
     pub fn trouble(&self, view: &View3d, cx: &App) -> Option<&'static str> {
         if view.is_live() {
             (!self.has_models).then_some("3D models missing")
