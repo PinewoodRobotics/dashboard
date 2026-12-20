@@ -46,3 +46,4 @@ dist-electron/
 
 dist-electron-comp/
 .claude/worktrees/
+.specs/
