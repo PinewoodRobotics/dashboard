@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use dash_core::settings::WindowsSettings;
 use dash_core::settings::placement::{self, Arranged, Home, Plan, Rect, Screen, WindowKey};
 use gpui_kit::*;
 
@@ -397,6 +398,13 @@ fn follow_displays_soon(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Settings read after the windows opened may put one on another display.
+pub fn settings_arrived(cx: &mut App) {
+    if settings::windows(cx) != WindowsSettings::default() {
+        follow_displays(cx);
+    }
 }
 
 /// Moves the windows whose display came, went or changed, in place, so the touchscreen keeps

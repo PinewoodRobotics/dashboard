@@ -135,6 +135,7 @@ pub fn install(data: &Entity<MockData>, loading: Loading, cx: &mut App) {
                 if late {
                     eprintln!("comp-gpui: settings read after {:.1?}", started.elapsed());
                     crate::autos::settings_arrived(cx);
+                    crate::windows::settings_arrived(cx);
                 }
             });
         }
