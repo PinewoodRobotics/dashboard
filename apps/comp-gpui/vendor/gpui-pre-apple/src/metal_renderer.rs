@@ -41,15 +41,18 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-/// Called on a Metal thread when a frame that drew surfaces reaches the display, with the
-/// addresses of those surfaces' CVPixelBuffers and the drawable's `presentedTime` (seconds on
-/// the CACurrentMediaTime clock).
-pub type SurfacePresentObserver = dyn Fn(&[usize], f64) + Send + Sync;
+/// Called as a frame that draws surfaces is submitted, with the addresses of those surfaces'
+/// CVPixelBuffers. What it returns is called on a Metal thread when that frame reaches the
+/// display, with the drawable's `presentedTime` (seconds on the CACurrentMediaTime clock).
+pub type SurfacePresentObserver = dyn Fn(&[usize]) -> Box<SurfacePresented> + Send + Sync;
+pub type SurfacePresented = dyn Fn(f64) + Send + Sync;
 
 static SURFACE_PRESENT_OBSERVER: OnceLock<Box<SurfacePresentObserver>> = OnceLock::new();
 
 /// Installs the process-wide observer of surface presentation; only the first call takes effect.
-pub fn set_surface_present_observer(observer: impl Fn(&[usize], f64) + Send + Sync + 'static) {
+pub fn set_surface_present_observer(
+    observer: impl Fn(&[usize]) -> Box<SurfacePresented> + Send + Sync + 'static,
+) {
     let _ = SURFACE_PRESENT_OBSERVER.set(Box::new(observer));
 }
 
@@ -65,10 +68,11 @@ fn observe_surface_presentation(scene: &Scene, drawable: &ProtocolObject<dyn CAM
         .iter()
         .map(|surface| CFRetained::as_ptr(&surface.image_buffer).as_ptr() as usize)
         .collect();
+    let on_presented = observer(&buffers);
     let block = RcBlock::new(move |drawable: ptr::NonNull<ProtocolObject<dyn MTLDrawable>>| {
         let presented = unsafe { drawable.as_ref() }.presentedTime();
         if presented > 0.0 {
-            observer(&buffers, presented);
+            on_presented(presented);
         }
     });
     // SAFETY: Metal copies the block and calls it once, when the drawable is presented or dropped.

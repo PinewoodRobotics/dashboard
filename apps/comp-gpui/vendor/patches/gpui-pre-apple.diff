@@ -1,7 +1,7 @@
 diff --git a/gpui-pre-apple/Cargo.toml b/gpui-pre-apple/Cargo.toml
 --- a/gpui-pre-apple/Cargo.toml
 +++ b/gpui-pre-apple/Cargo.toml
-@@ -173,6 +173,7 @@
+@@ -173,6 +173,7 @@ default-features = false
  [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-core-video]
  version = "0.3.2"
  features = [
@@ -9,7 +9,7 @@ diff --git a/gpui-pre-apple/Cargo.toml b/gpui-pre-apple/Cargo.toml
      "CVBuffer",
      "CVImageBuffer",
      "CVPixelBuffer",
-@@ -239,6 +240,7 @@
+@@ -239,6 +240,7 @@ features = [
      "MTLResource",
      "MTLTexture",
      "MTLTypes",
@@ -20,7 +20,7 @@ diff --git a/gpui-pre-apple/Cargo.toml b/gpui-pre-apple/Cargo.toml
 diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_renderer.rs
 --- a/gpui-pre-apple/src/metal_renderer.rs
 +++ b/gpui-pre-apple/src/metal_renderer.rs
-@@ -8,12 +8,13 @@
+@@ -8,12 +8,13 @@ use gpui::{
  #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
  use image::RgbaImage;
  use objc2::{Message, rc::Retained, runtime::ProtocolObject};
@@ -38,7 +38,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
  };
  use objc2_foundation::{NSRange, NSString};
  #[cfg(target_os = "macos")]
-@@ -31,7 +32,48 @@
+@@ -31,7 +32,52 @@ use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
  use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
  use parking_lot::Mutex;
  
@@ -52,15 +52,18 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +    sync::{Arc, OnceLock},
 +};
 +
-+/// Called on a Metal thread when a frame that drew surfaces reaches the display, with the
-+/// addresses of those surfaces' CVPixelBuffers and the drawable's `presentedTime` (seconds on
-+/// the CACurrentMediaTime clock).
-+pub type SurfacePresentObserver = dyn Fn(&[usize], f64) + Send + Sync;
++/// Called as a frame that draws surfaces is submitted, with the addresses of those surfaces'
++/// CVPixelBuffers. What it returns is called on a Metal thread when that frame reaches the
++/// display, with the drawable's `presentedTime` (seconds on the CACurrentMediaTime clock).
++pub type SurfacePresentObserver = dyn Fn(&[usize]) -> Box<SurfacePresented> + Send + Sync;
++pub type SurfacePresented = dyn Fn(f64) + Send + Sync;
 +
 +static SURFACE_PRESENT_OBSERVER: OnceLock<Box<SurfacePresentObserver>> = OnceLock::new();
 +
 +/// Installs the process-wide observer of surface presentation; only the first call takes effect.
-+pub fn set_surface_present_observer(observer: impl Fn(&[usize], f64) + Send + Sync + 'static) {
++pub fn set_surface_present_observer(
++    observer: impl Fn(&[usize]) -> Box<SurfacePresented> + Send + Sync + 'static,
++) {
 +    let _ = SURFACE_PRESENT_OBSERVER.set(Box::new(observer));
 +}
 +
@@ -76,10 +79,11 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +        .iter()
 +        .map(|surface| CFRetained::as_ptr(&surface.image_buffer).as_ptr() as usize)
 +        .collect();
++    let on_presented = observer(&buffers);
 +    let block = RcBlock::new(move |drawable: ptr::NonNull<ProtocolObject<dyn MTLDrawable>>| {
 +        let presented = unsafe { drawable.as_ref() }.presentedTime();
 +        if presented > 0.0 {
-+            observer(&buffers, presented);
++            on_presented(presented);
 +        }
 +    });
 +    // SAFETY: Metal copies the block and calls it once, when the drawable is presented or dropped.
@@ -88,7 +92,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
  
  // Exported to metal
  pub(crate) type PointF = gpui::Point<f32>;
-@@ -143,6 +185,7 @@
+@@ -143,6 +189,7 @@ pub struct MetalRenderer {
      monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -96,7 +100,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
      unit_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
      instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
      sprite_atlas: Arc<MetalAtlas>,
-@@ -393,6 +436,14 @@
+@@ -393,6 +440,14 @@ impl MetalRenderer {
              "surface_fragment",
              MTLPixelFormat::BGRA8Unorm,
          )?;
@@ -111,7 +115,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
  
          let command_queue = device.newCommandQueue().context("creating command queue")?;
          let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
-@@ -431,6 +482,7 @@
+@@ -431,6 +486,7 @@ impl MetalRenderer {
              monochrome_sprites_pipeline_state,
              polychrome_sprites_pipeline_state,
              surfaces_pipeline_state,
@@ -119,7 +123,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
              unit_vertices,
              instance_buffer_pool,
              sprite_atlas,
-@@ -636,6 +688,7 @@
+@@ -636,6 +692,7 @@ impl MetalRenderer {
              }
          };
  
@@ -127,7 +131,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          if self.presents_with_transaction {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
-@@ -1367,6 +1420,47 @@
+@@ -1367,6 +1424,47 @@ impl MetalRenderer {
          }
      }
  
@@ -175,7 +179,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
      fn draw_surfaces(
          &mut self,
          surfaces: &[PaintSurface],
-@@ -1380,7 +1474,6 @@
+@@ -1380,7 +1478,6 @@ impl MetalRenderer {
              return Ok(());
          }
  
@@ -183,7 +187,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The unit vertices, SurfaceBounds instances, and copied viewport match the shader layouts and slots.
          // Metal retains the buffers, and writer.finish publishes CPU writes before submission.
          unsafe {
-@@ -1409,40 +1502,53 @@
+@@ -1409,40 +1506,53 @@ impl MetalRenderer {
              );
  
              let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
@@ -228,7 +232,8 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
                  pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
                  "unsupported surface pixel format: {pixel_format:#x}"
              );
--
++            command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
+ 
 -            let plane_texture = |plane, format| -> Result<CFRetained<CVMetalTexture>> {
 -                let width = CVPixelBufferGetWidthOfPlane(image_buffer, plane);
 -                let height = CVPixelBufferGetHeightOfPlane(image_buffer, plane);
@@ -258,8 +263,6 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 -            };
 -            let y_texture = plane_texture(0, MTLPixelFormat::R8Unorm)?;
 -            let cb_cr_texture = plane_texture(1, MTLPixelFormat::RG8Unorm)?;
-+            command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
-+
 +            let y_texture =
 +                self.core_video_plane_texture(image_buffer, 0, MTLPixelFormat::R8Unorm)?;
 +            let cb_cr_texture =
@@ -267,12 +270,10 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
              let y_metal_texture =
                  CVMetalTextureGetTexture(&y_texture).context("retrieving luma Metal texture")?;
              let cb_cr_metal_texture = CVMetalTextureGetTexture(&cb_cr_texture)
-@@ -1480,6 +1586,20 @@
-         }
-         Ok(())
+@@ -1482,6 +1592,20 @@ impl MetalRenderer {
      }
-+}
-+
+ }
+ 
 +/// CVBuffer attachment key marking a `kCVPixelFormatType_32BGRA` buffer whose bytes are actually
 +/// in R, G, B, A order. CoreVideo refuses IOSurfaces tagged `'RGBA'`, so producers that can only
 +/// write RGBA8 (Godot's viewport textures) tag the surface `'BGRA'` and set this attachment.
@@ -285,10 +286,12 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +    value
 +        .and_then(|value| value.downcast::<CFBoolean>().ok())
 +        .is_some_and(|value| value.as_bool())
- }
- 
++}
++
  fn new_command_encoder_for_texture(
-@@ -1923,9 +2043,10 @@
+     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+     texture: &ProtocolObject<dyn MTLTexture>,
+@@ -1923,9 +2047,10 @@ mod tests {
      use super::*;
      use objc2_core_foundation::{CFDictionary, CFType};
      use objc2_core_video::{
@@ -302,12 +305,10 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
      };
      use objc2_metal::MTLCommandBufferStatus;
  
-@@ -2036,6 +2157,97 @@
-             DisplayLinkMode::Detached
-         ));
+@@ -2038,6 +2163,97 @@ mod tests {
          Ok(())
-+    }
-+
+     }
+ 
 +    fn bgra_surface_buffer(bytes: [u8; 4], bytes_are_rgba: bool) -> CFRetained<CVPixelBuffer> {
 +        let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
 +        let attributes = CFDictionary::from_slices(
@@ -397,13 +398,15 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
 +        for pixel in image.pixels() {
 +            assert_eq!(pixel.0, [10, 20, 200, 255]);
 +        }
-     }
- 
++    }
++
      #[test]
+     fn render_core_video_surface() {
+         let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
 diff --git a/gpui-pre-apple/src/shaders.metal b/gpui-pre-apple/src/shaders.metal
 --- a/gpui-pre-apple/src/shaders.metal
 +++ b/gpui-pre-apple/src/shaders.metal
-@@ -899,6 +899,15 @@
+@@ -899,6 +899,15 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
    return ycbcrToRGBTransform * ycbcr;
  }
  
@@ -422,7 +425,7 @@ diff --git a/gpui-pre-apple/src/shaders.metal b/gpui-pre-apple/src/shaders.metal
 diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.rs
 --- a/gpui-pre-apple/src/text_system.rs
 +++ b/gpui-pre-apple/src/text_system.rs
-@@ -47,13 +47,6 @@
+@@ -47,13 +47,6 @@ use pathfinder_geometry::{
  use smallvec::SmallVec;
  use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
  
@@ -436,7 +439,7 @@ diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.
  use crate::open_type::apply_features_and_fallbacks;
  
  #[allow(non_upper_case_globals)]
-@@ -220,46 +213,8 @@
+@@ -220,44 +213,6 @@ impl PlatformTextSystem for AppleTextSystem {
      ) -> TextRenderingMode {
          TextRenderingMode::Grayscale
      }
@@ -454,8 +457,8 @@ diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.
 -        let level = ((4.0 * luminance) + 0.5).floor() as i32;
 -        level.clamp(0, 4) as u8
 -    }
- }
- 
+-}
+-
 -#[cfg(target_os = "macos")]
 -fn font_smoothing_allowed_by_user() -> bool {
 -    static ALLOWED: OnceLock<bool> = OnceLock::new();
@@ -478,8 +481,6 @@ diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.
 -        // Only an explicit value of `0` means that font smoothing is disabled.
 -        number.to_i64() != Some(0)
 -    })
--}
--
+ }
+ 
  impl AppleTextSystemState {
-     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-         let fonts = fonts
