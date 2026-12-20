@@ -9,6 +9,8 @@ struct PathLine {
     // Meters along the path between which it is drawn.
     start: f32,
     end: f32,
+    // Meters after `start` over which it fades in, if that end lies open.
+    start_fade: f32,
     // Meters before `end` over which it fades out.
     fade: f32,
     // How much of each vertex's `drift` is left.
@@ -46,6 +48,7 @@ fn fragment(in: Fragment) -> @location(0) vec4<f32> {
     let along = clamp((in.uv.x - line.start) / fwidth(in.uv.x) + 0.5, 0.0, 1.0);
     let edge = min(in.uv.y, 1.0 - in.uv.y);
     let across = clamp(edge / fwidth(in.uv.y) + 0.5, 0.0, 1.0);
+    let open = smoothstep(0.0, 1.0, (in.uv.x - line.start) / max(line.start_fade, 1e-4));
     let ahead = smoothstep(0.0, 1.0, (line.end - in.uv.x) / line.fade);
-    return vec4(line.color.rgb, line.color.a * along * across * ahead);
+    return vec4(line.color.rgb, line.color.a * along * across * open * ahead);
 }

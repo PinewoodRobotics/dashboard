@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     mesh_functions::{get_tag, get_world_from_local, mesh_position_local_to_world},
+    mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 };
 import package::renderer::look::{CARPET_Y, bump_height, dithered, fogged, from_srgb, light};
@@ -9,6 +10,9 @@ import package::renderer::look::{CARPET_Y, bump_height, dithered, fogged, from_s
 
 const AMBIENT = 0.42;
 const GLASS_ALPHA = 0.1;
+// While the field fades, the camera may pass right through it.
+const GONE_AT_M = 0.5;
+const WHOLE_AT_M = 1.5;
 
 const CARPET = vec3<f32>(38.0, 41.0, 45.0) / 255.0;
 const OUTSIDE_RAILS = vec3<f32>(20.0, 22.0, 24.0) / 255.0;
@@ -63,6 +67,8 @@ fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bo
     var opacity = in.opacity;
     @if(GLASS)
     opacity *= GLASS_ALPHA;
+    @if(FADING)
+    opacity *= smoothstep(GONE_AT_M, WHOLE_AT_M, distance(in.world, view.world_position));
     return vec4(dithered(fogged(color, in.world), in.clip.xy), opacity);
 }
 
@@ -119,6 +125,9 @@ fn robot_shadow_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn depth_only() -> @location(0) vec4<f32> {
+fn depth_only(@location(0) world: vec3<f32>) -> @location(0) vec4<f32> {
+    if distance(world, view.world_position) < GONE_AT_M {
+        discard;
+    }
     return vec4<f32>(0.0);
 }

@@ -23,7 +23,10 @@ const DRIVING_SHIFT: u32 = 24;
 const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
 
+/// Binds nothing, but has to be bindless for the robot's materials to stay so: otherwise each of
+/// them is drawn on its own, at twice the CPU time per frame.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+#[bindless(index_table(range(50..51), binding(100)))]
 pub struct RobotLook {}
 
 impl MaterialExtension for RobotLook {

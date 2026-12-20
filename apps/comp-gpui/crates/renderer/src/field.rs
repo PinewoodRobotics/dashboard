@@ -154,6 +154,9 @@ impl Material for FieldMaterial {
                 Shape::Footprint => "footprint_fragment".into(),
                 Shape::RobotShadow => "robot_shadow_fragment".into(),
             });
+            if pass != Pass::Solid {
+                fragment.shader_defs.push("FADING".into());
+            }
             if pass == Pass::Glass {
                 fragment.shader_defs.push("GLASS".into());
             }

@@ -9,6 +9,10 @@ const HOLD_S: f64 = 0.3;
 const GHOST_OPACITY: f32 = 0.12;
 /// What lies this close to a seen point is behind or around it, not in front.
 const REACHED: f32 = 0.97;
+/// The camera swings through structures faster than they could fade once they block the view, so
+/// they also go with its distance, between these two.
+const GONE_AT_M: f32 = 0.3;
+const WHOLE_AT_M: f32 = 2.0;
 
 pub struct Obstacle {
     pub low: Vec3,
@@ -19,6 +23,12 @@ pub struct Obstacle {
 }
 
 impl Obstacle {
+    /// How much of it may show this close to the camera.
+    fn clearance(&self, eye: Vec3) -> f32 {
+        let distance = eye.distance(eye.clamp(self.low, self.high));
+        ((distance - GONE_AT_M) / (WHOLE_AT_M - GONE_AT_M)).clamp(0.0, 1.0)
+    }
+
     fn blocks(&self, eye: Vec3, point: Vec3, margin: f32) -> bool {
         let low = self.low - Vec3::Z * margin;
         let high = self.high + Vec3::Z * margin;
@@ -54,6 +64,8 @@ pub struct Presence {
     pub opacity: f32,
     /// How much the mark it leaves on the carpet shows.
     pub footprint: f32,
+    faded_opacity: f32,
+    faded_footprint: f32,
     blocking: Option<Blocking>,
     hold_s: f64,
 }
@@ -63,6 +75,8 @@ impl Default for Presence {
         Self {
             opacity: 1.0,
             footprint: 0.0,
+            faded_opacity: 1.0,
+            faded_footprint: 0.0,
             blocking: None,
             hold_s: 0.0,
         }
@@ -107,8 +121,11 @@ impl Presence {
             Some(Blocking::Beyond) => (GHOST_OPACITY, 0.0),
         };
         let most = (dt / FADE_S) as f32;
-        self.opacity += (opacity - self.opacity).clamp(-most, most);
-        self.footprint += (footprint - self.footprint).clamp(-most, most);
+        self.faded_opacity += (opacity - self.faded_opacity).clamp(-most, most);
+        self.faded_footprint += (footprint - self.faded_footprint).clamp(-most, most);
+        let clearance = sight.map_or(1.0, |sight| obstacle.clearance(sight.eye));
+        self.opacity = self.faded_opacity * clearance;
+        self.footprint = self.faded_footprint.max(1.0 - clearance);
     }
 }
 
@@ -164,6 +181,25 @@ mod tests {
             &[beside(2.0)],
         );
         assert_eq!(presence.opacity, 0.0);
+    }
+
+    #[test]
+    fn a_structure_is_gone_before_the_camera_gets_to_it() {
+        let mut presence = Presence::default();
+        let robot = Vec3::new(-1.0, 0.3, 4.0);
+        let mut before = 1.0;
+        for step in 0..60 {
+            let eye = Vec3::new(-5.0 + 0.08 * step as f32, 2.0, 0.0);
+            let sight = Sight {
+                eye,
+                robot,
+                points: &[],
+            };
+            presence.step(0.01, &HUB, Some(&sight));
+            assert!(before - presence.opacity < 0.06);
+            before = presence.opacity;
+        }
+        assert_eq!((presence.opacity, presence.footprint), (0.0, 1.0));
     }
 
     #[test]

@@ -30,6 +30,9 @@ const NEWER_LIFT_M: f32 = 0.0005;
 const INNER_EDGE: f64 = 0.98;
 const FADE_M: f64 = 1.4;
 const FADE_SHARE: f64 = 0.35;
+/// Where a path starts away from the robot, because it is not driving it, that end fades as well.
+const LOOSE_FADE_M: f64 = 0.7;
+const LOOSE_AT_M: f64 = 0.3;
 /// A shorter rest of a path goes as a whole.
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
@@ -47,6 +50,7 @@ struct PathUniform {
     color: LinearRgba,
     start: f32,
     end: f32,
+    start_fade: f32,
     fade: f32,
     drift: f32,
     lift: f32,
@@ -197,6 +201,7 @@ struct Ribbon {
     unshown: f64,
     travelled: f64,
     start: Option<f64>,
+    start_fade: f64,
     presence: f64,
     /// Goes to 0 when hardly anything is left of the path.
     remaining: f64,
@@ -231,6 +236,7 @@ impl Ribbon {
             unshown: 0.0,
             travelled: 0.0,
             start: None,
+            start_fade: 0.0,
             presence: 0.0,
             remaining: 1.0,
         }
@@ -288,13 +294,19 @@ impl Ribbon {
             return;
         };
         if let Some(robot) = robot {
-            self.travelled = line.follow(self.travelled, robot);
+            self.travelled = match self.start {
+                Some(_) => line.follow(self.travelled, robot),
+                None => line.find(robot),
+            };
             let wanted = line.leaves_robot_at(self.travelled, robot);
             let most = RETRACT_M_PER_S * dt;
-            self.start = Some(match self.start {
+            let start = match self.start {
                 Some(start) => start + (wanted - start).clamp(-most, most),
                 None => wanted,
-            });
+            };
+            let outside = robot.distance_to(line.at(start));
+            self.start_fade = LOOSE_FADE_M * (outside / LOOSE_AT_M).clamp(0.0, 1.0);
+            self.start = Some(start);
         }
         let left = (-dt / CORRECTION_S).exp();
         self.drift *= left;
@@ -342,6 +354,7 @@ impl Ribbon {
                 line: PathUniform {
                     color: Color::srgba(r, g, b, opacity as f32).into(),
                     start: start as f32,
+                    start_fade: self.start_fade as f32,
                     end: self.end() as f32,
                     fade: fade(start, self.end()) as f32,
                     drift: self.drift as f32,

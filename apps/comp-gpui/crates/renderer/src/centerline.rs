@@ -22,6 +22,15 @@ pub struct Pose {
     pub heading: f64,
 }
 
+impl Pose {
+    /// How far the point is outside the sides of the robot, negative inside.
+    pub fn distance_to(&self, [x, y]: Point) -> f64 {
+        let (sin, cos) = self.heading.sin_cos();
+        let (x, y) = (x - self.x, y - self.y);
+        (x * cos + y * sin).abs().max((y * cos - x * sin).abs()) - ROBOT_HALF_M
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Centerline {
     /// At least two.
@@ -89,10 +98,18 @@ impl Centerline {
         [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
 
+    /// Where along the path the robot is when the path is new. It may be anywhere on it.
+    pub fn find(&self, robot: Pose) -> f64 {
+        self.nearest_ahead(0.0, robot, 0.01)
+    }
+
     /// Where along the path the robot is, if it is on it, starting from where it was. Points far
     /// ahead count as farther away, so a path that crosses itself is not cut short at the crossing.
     pub fn follow(&self, travelled: f64, robot: Pose) -> f64 {
-        const SKIP_COST: f64 = 0.25;
+        self.nearest_ahead(travelled, robot, 0.25)
+    }
+
+    fn nearest_ahead(&self, travelled: f64, robot: Pose, skip_cost: f64) -> f64 {
         const FREE_SKIP_M: f64 = 0.5;
         let mut best = (f64::INFINITY, f64::INFINITY, travelled);
         for (ends, along) in self.points.windows(2).zip(self.along.windows(2)) {
@@ -102,7 +119,7 @@ impl Centerline {
             let earliest = (travelled - along[0]).max(0.0) / (along[1] - along[0]);
             let (t, distance) = nearest(ends[0], ends[1], [robot.x, robot.y], earliest);
             let at = along[0] + (along[1] - along[0]) * t;
-            let cost = distance + SKIP_COST * (at - travelled - FREE_SKIP_M).max(0.0);
+            let cost = distance + skip_cost * (at - travelled - FREE_SKIP_M).max(0.0);
             if cost < best.0 {
                 best = (cost, distance, at);
             }
@@ -116,20 +133,15 @@ impl Centerline {
 
     /// Where along the path the ribbon comes out from under a robot that is `travelled` along it.
     pub fn leaves_robot_at(&self, travelled: f64, robot: Pose) -> f64 {
-        let (sin, cos) = robot.heading.sin_cos();
-        let from_center = |[x, y]: Point| {
-            let (x, y) = (x - robot.x, y - robot.y);
-            (x * cos + y * sin).abs().max((y * cos - x * sin).abs())
-        };
-        let mut before = (travelled, from_center(self.at(travelled)));
-        if before.1 > ROBOT_HALF_M {
+        let mut before = (travelled, robot.distance_to(self.at(travelled)));
+        if before.1 > 0.0 {
             return travelled;
         }
         let first = self.along.partition_point(|&along| along <= travelled);
         for (&point, &along) in self.points[first..].iter().zip(&self.along[first..]) {
-            let distance = from_center(point);
-            if distance > ROBOT_HALF_M {
-                let t = (ROBOT_HALF_M - before.1) / (distance - before.1);
+            let distance = robot.distance_to(point);
+            if distance > 0.0 {
+                let t = -before.1 / (distance - before.1);
                 let edge = before.0 + (along - before.0) * t;
                 return (edge - TUCK_M).max(0.0);
             }
@@ -296,6 +308,14 @@ mod tests {
         assert!((travelled - 1.5).abs() < 1e-6);
         assert!((path.follow(travelled, robot(0.5, 0.0, 0.0)) - 1.5).abs() < 1e-6);
         assert!((path.follow(travelled, robot(3.0, 2.0, 0.0)) - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn finds_a_robot_that_is_already_under_way() {
+        let path = line(&[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]);
+        let travelled = path.find(robot(4.0, 3.0, 0.0));
+        assert!((path.length() - travelled - 1.0).abs() < 1e-6);
+        assert_eq!(path.find(robot(0.0, 0.0, 0.0)), 0.0);
     }
 
     #[test]
