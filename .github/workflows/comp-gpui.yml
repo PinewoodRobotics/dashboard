@@ -255,7 +255,7 @@ jobs:
           title="Comp dashboard (GPUI), ${GITHUB_REF_NAME} (${short})"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit "$RELEASE_TAG" --title "$title" --notes-file notes.md --prerelease --latest=false
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --prerelease --latest=false
             gh release upload "$RELEASE_TAG" dist/*.zip --clobber
             keep=$(cd dist && ls -- *.zip)
             gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | while read -r name; do
