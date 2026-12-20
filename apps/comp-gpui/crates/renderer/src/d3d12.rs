@@ -17,7 +17,9 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_MESSAGE, D3D12_MESSAGE_SEVERITY_WARNING,
     ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12InfoQueue1,
 };
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+};
 use windows::Win32::Media::timeBeginPeriod;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::{
@@ -45,7 +47,7 @@ pub fn settings() -> WgpuSettings {
     let mut settings = WgpuSettings {
         dx12_shader_compiler: shader_compiler(),
         // On a PC with two GPUs, textures only open on the one that made them.
-        adapter_name: host_adapter().map(|(name, _)| name),
+        adapter_name: host_adapter().map(|host| host.name),
         ..WgpuSettings::default()
     };
     if Backends::from_env().is_none() {
@@ -99,15 +101,25 @@ fn load_compiler(path: &Path) -> Result<()> {
     Ok(())
 }
 
+struct HostAdapter {
+    name: String,
+    luid: LUID,
+    is_software: bool,
+}
+
 /// The adapter GPUI draws on: the first one.
-fn host_adapter() -> Option<(String, LUID)> {
+fn host_adapter() -> Option<HostAdapter> {
     let desc = unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter: IDXGIAdapter = factory.EnumAdapters(0).ok()?;
-        adapter.GetDesc().ok()?
+        factory.EnumAdapters1(0).ok()?.GetDesc1().ok()?
     };
-    let name = String::from_utf16_lossy(&desc.Description);
-    Some((name.trim_end_matches('\0').to_string(), desc.AdapterLuid))
+    Some(HostAdapter {
+        name: String::from_utf16_lossy(&desc.Description)
+            .trim_end_matches('\0')
+            .to_string(),
+        luid: desc.AdapterLuid,
+        is_software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+    })
 }
 
 /// Checks that the engine got what [`settings`] asked for.
@@ -119,12 +131,15 @@ pub fn check(app: &App) -> Result<()> {
     };
     let device = device.raw_device();
     let luid = unsafe { device.GetAdapterLuid() };
-    if let Some((name, host_luid)) = host_adapter()
-        && host_luid != luid
+    // The software GPU gets a new id from every factory, and shares all the same.
+    if let Some(host) = host_adapter()
+        && !host.is_software
+        && host.luid != luid
     {
         eprintln!(
-            "renderer: drawing on another GPU than the host, which uses {name}; \
-             the host will fail to open the frames"
+            "renderer: drawing on another GPU than the host, which uses {}; \
+             the host will fail to open the frames",
+            host.name
         );
     }
     if DEBUG_LAYER.load(Ordering::Relaxed) {
