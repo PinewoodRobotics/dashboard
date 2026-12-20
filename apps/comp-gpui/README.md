@@ -9,11 +9,14 @@ VM, see [Windows](#windows)).
 
 ```sh
 cargo build --release -p app -p renderer      # comp-gpui looks for comp-renderer next to itself
-target/release/comp-gpui --live               # the robot of the saved connection settings
+target/release/comp-gpui                      # the robot of the saved connection settings
 target/release/comp-gpui --nt-host=HOST       # another robot or simulator
-target/release/comp-gpui --demo               # no robot: a simulated lap, marked DEMO (the default)
+target/release/comp-gpui --demo               # no robot: a simulated lap, marked DEMO
 target/release/comp-gpui --fixture=disabled   # one frozen state, names in crates/app/src/mock.rs
 ```
+
+Without `--demo`, `--fixture` or `--nt-down` the dashboard connects to the robot, so pass `--demo`
+for any dev or scripted run. `--live` is still accepted and changes nothing.
 
 The heads-up window is the 3D view, with the match clock and warnings over it. `comp-renderer`
 starts before GPUI does, on its own threads. Until its first frame the window shows a still of the
@@ -428,7 +431,7 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
 cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coordinates, any platform
 cargo test -p app --bin comp-gpui input::         # primary-touch routing, both windows, finger areas
-target/debug/comp-gpui --screen=touch --windowed --design-size \
+target/debug/comp-gpui --demo --screen=touch --windowed --design-size \
   --script="touch-tap 316,1868; wait 600; touch-drag 360,300 360,1000 200; pinch 360,900 100 300"
 target/debug/host --demo-touch --no-idle-return   # one-finger rotate, pinch, two-finger pan
 ```
@@ -493,7 +496,7 @@ Accessibility > Mouse pointer and touch) does not affect input and is left alone
 
 ### Touch display checklist (macOS 27)
 
-1. Run `comp-gpui --touch-test` on the touch displays. Rings sit under each fingertip, also in the
+1. Run `comp-gpui --demo --touch-test` on the touch displays. Rings sit under each fingertip, also in the
    corners and while dragging (an offset means the coordinate flip is wrong; a 2x error means a
    scale was applied). Three fingers show #0 #1 #2; lifting #0 and touching again reuses #0.
    Then press both displays at once: each keeps its own rings, numbered from #0.

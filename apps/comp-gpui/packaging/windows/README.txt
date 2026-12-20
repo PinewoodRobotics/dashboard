@@ -10,15 +10,14 @@ FIRST LAUNCH
 
 ROBOT OR DEMO
 
-Opened by double-click, the app plays a simulated lap, marked DEMO. To connect,
-start it with a flag, from a terminal in this folder:
-  .\comp-gpui.exe --live
-    connects to the robot of the saved connection settings
+Opened by double-click, the app connects to the robot of the saved connection
+settings. Other ways to start it, from a terminal in this folder:
   .\comp-gpui.exe --nt-host=HOST
     connects to another robot or a simulator
-  --demo plays the simulated lap (the default)
-For a shortcut that always connects: right-click comp-gpui.exe, Show more
-options, Create shortcut. In the shortcut's Properties, add a space and --live
+  .\comp-gpui.exe --demo
+    plays a simulated lap with no robot, marked DEMO
+For a shortcut that always plays the demo: right-click comp-gpui.exe, Show more
+options, Create shortcut. In the shortcut's Properties, add a space and --demo
 at the end of Target.
 
 Quit with Ctrl+Q.

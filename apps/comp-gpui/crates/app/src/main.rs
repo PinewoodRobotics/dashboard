@@ -56,11 +56,12 @@ struct Args {
     mute: bool,
 }
 
-const USAGE: &str = "usage: comp-gpui [--live | --demo] [--screen=both|hud|touch] [--fixture=NAME] \
+const USAGE: &str = "usage: comp-gpui [--demo] [--screen=both|hud|touch] [--fixture=NAME] \
 [--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
-[--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute]";
+[--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute]
+Connects to the robot of the saved settings unless --demo, --fixture or --nt-down is given.";
 
-fn parse_args() -> anyhow::Result<Args> {
+fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
     let mut args = Args {
         screens: vec![ScreenKind::Hud, ScreenKind::Touch],
         scenario: Scenario::Demo,
@@ -79,7 +80,9 @@ fn parse_args() -> anyhow::Result<Args> {
         mute: false,
     };
     let mut nt_down = false;
-    for a in std::env::args().skip(1) {
+    let mut demo = false;
+    let mut fixture = false;
+    for a in argv {
         let (k, v) = a
             .split_once('=')
             .map(|(k, v)| (k, Some(v)))
@@ -89,6 +92,7 @@ fn parse_args() -> anyhow::Result<Args> {
             ("--screen", Some("hud")) => args.screens = vec![ScreenKind::Hud],
             ("--screen", Some("touch")) => args.screens = vec![ScreenKind::Touch],
             ("--fixture", Some(name)) => {
+                fixture = true;
                 if let Some(fx) = autos::Fixture::parse(name) {
                     args.scenario = Scenario::PreMatch;
                     args.touch.tab.get_or_insert(TabId::Auto);
@@ -103,7 +107,10 @@ fn parse_args() -> anyhow::Result<Args> {
                     Some(TabId::parse(id).ok_or_else(|| anyhow::anyhow!("unknown tab {id}"))?)
             }
             ("--tray", None) => args.touch.tray = true,
-            ("--demo", None) => args.scenario = Scenario::Demo,
+            ("--demo", None) => {
+                demo = true;
+                args.scenario = Scenario::Demo;
+            }
             ("--live", None) => args.live = true,
             ("--log-3d", Some(s)) => robot3d::log_every(Duration::from_secs_f32(s.parse()?)),
             ("--nt-down", None) => nt_down = true,
@@ -125,7 +132,7 @@ fn parse_args() -> anyhow::Result<Args> {
     if nt_down && args.scenario == Scenario::Demo {
         args.scenario = Scenario::NtDisconnected;
     }
-    args.live |= args.nt_host.is_some() || args.nt_port.is_some();
+    args.live |= args.nt_host.is_some() || args.nt_port.is_some() || !(demo || fixture || nt_down);
     Ok(args)
 }
 
@@ -152,7 +159,7 @@ fn show_fatal(text: &str) {
 fn show_fatal(_: &str) {}
 
 fn run() -> anyhow::Result<()> {
-    let args = parse_args()?;
+    let args = parse_args(std::env::args().skip(1))?;
     input::set_mouse_as_touch(args.mouse_as_touch);
     let renderer = args
         .screens
@@ -259,4 +266,60 @@ fn run() -> anyhow::Result<()> {
             cx.activate(true);
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Args, Scenario, parse_args};
+
+    fn parse(argv: &str) -> Args {
+        parse_args(argv.split_whitespace().map(str::to_owned)).unwrap()
+    }
+
+    #[test]
+    fn no_flags_connects_to_the_robot() {
+        let args = parse("");
+        assert!(args.live);
+        assert_eq!(args.nt_host, None);
+    }
+
+    #[test]
+    fn demo_runs_the_simulated_robot() {
+        let args = parse("--demo");
+        assert!(!args.live);
+        assert_eq!(args.scenario, Scenario::Demo);
+    }
+
+    #[test]
+    fn live_is_still_accepted() {
+        assert!(parse("--live").live);
+        assert!(parse("--live --screen=hud").live);
+    }
+
+    #[test]
+    fn frozen_states_stay_offline() {
+        assert!(!parse("--fixture=disabled").live);
+        assert!(!parse("--fixture=demo").live);
+        assert!(!parse("--nt-down").live);
+        assert!(!parse("--demo --screen=touch --windowed --tab=auto").live);
+    }
+
+    #[test]
+    fn mute_does_not_change_the_source() {
+        let args = parse("--mute");
+        assert!(args.mute);
+        assert!(args.live);
+        let args = parse("--demo --mute");
+        assert!(args.mute);
+        assert!(!args.live);
+        assert_eq!(args.scenario, Scenario::Demo);
+        assert!(!parse("").mute);
+        assert!(!parse("--demo").mute);
+    }
+
+    #[test]
+    fn a_host_or_port_connects() {
+        assert!(parse("--demo --nt-host=10.0.0.2").live);
+        assert!(parse("--fixture=disabled --nt-port=5811").live);
+    }
 }

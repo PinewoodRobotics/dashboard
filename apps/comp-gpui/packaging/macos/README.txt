@@ -18,13 +18,12 @@ FIRST LAUNCH
 
 ROBOT OR DEMO
 
-Opened by double-click, the app plays a simulated lap, marked DEMO. To connect,
-start it from Terminal with a flag:
-  open "/Applications/PWRUP Dashboard.app" --args --live
-    connects to the robot of the saved connection settings
+Opened by double-click, the app connects to the robot of the saved connection
+settings. Other ways to start it, from Terminal:
   open "/Applications/PWRUP Dashboard.app" --args --nt-host=HOST
     connects to another robot or a simulator
-  --demo plays the simulated lap (the default)
+  open "/Applications/PWRUP Dashboard.app" --args --demo
+    plays a simulated lap with no robot, marked DEMO
 
 Quit with Command-Q.
 
