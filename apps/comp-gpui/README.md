@@ -304,13 +304,19 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
   per-display scaling work, and coalesced samples become moves. A touch is cancelled when Windows
   cancels it or takes its capture, and when the window is minimized or the display or its scale
   changes. Title bars still get mouse input from touches.
-- **Dashboard** (`crates/app/src/input.rs`): the root claims every touch. Per window, the first
+- **Dashboard** (`crates/app/src/input.rs`): the root of each window claims every touch. Presses,
+  captures and fingers are kept per window, so the touchscreen and the HUD work at the same time,
+  and closing or re-tiling a window cancels only its own touches. Per window, the first
   finger down while none are is primary (the web's `isPrimary`) and is replayed as left-button
   mouse down/move/up with `Source::Touch`, so taps, drags, swipe dismissal, drag scrolling with
   fling, sliders, selectors, the dock's long-press drag gate and text fields behave exactly as
   under `--mouse-as-touch`. A cancelled primary sends `Phase::Cancel` (a swipe snaps back).
   Other fingers do nothing, and none becomes primary until all are up, as in the Electron
-  dashboard. The touch test (`--touch-test`) shows every finger, numbered like Godot's indices.
+  dashboard. The touch test (`--touch-test`) shows every finger on both displays, numbered like
+  Godot's indices; a ring on the other display means the touch went to the wrong window.
+- **Multi-touch areas**: `input::finger_area(id, |finger, window, cx| ..)` fills its parent and gets
+  every finger that starts on it, with its id, until it lifts or is cancelled. Those fingers never
+  become mouse events, so the rest of the window still taps and scrolls with one finger meanwhile.
 - **3D host** (`crates/host/src/view3d.rs`): a touch that starts on a view is claimed and sent to
   Godot as `Pointer { kind: Touch, id, phase }`; OrbitInput rotates with one finger and
   pinch-zooms and pans with two.
@@ -322,14 +328,15 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
 ```sh
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
 cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coordinates, any platform
-cargo test -p app --bin comp-gpui input::         # primary-touch routing
+cargo test -p app --bin comp-gpui input::         # primary-touch routing, both windows, finger areas
 target/debug/comp-gpui --screen=touch --windowed --design-size \
   --script="touch-tap 316,1868; wait 600; touch-drag 360,300 360,1000 200; pinch 360,900 100 300"
 target/debug/host --demo-touch --no-idle-return   # one-finger rotate, pinch, two-finger pan
 ```
 
 Script touch steps (design pixels): `touch-down|touch-move|touch-up|touch-cancel ID x,y`,
-`touch-tap x,y`, `touch-drag a b [ms]`, `pinch x,y FROM TO [ms]`, `pan2 a b [ms]`. Use
+`touch-tap x,y`, `touch-drag a b [ms]`, `pinch x,y FROM TO [ms]`, `pan2 a b [ms]`. With both
+windows open, steps go to the touchscreen until `on hud`, and back after `on touch`. Use
 `--settings=PATH` and `PWRUP_SHARED_SETTINGS_PATH` scratch files so runs leave the real settings
 alone. Nothing here exercises AppKit's own delivery: that needs a touch display or a Sidecar iPad
 on iPadOS 27 (AppKit has no public way to inject direct touches).
@@ -387,9 +394,10 @@ Accessibility > Mouse pointer and touch) does not affect input and is left alone
 
 ### Touch display checklist (macOS 27)
 
-1. Run `comp-gpui --touch-test` on the touch display. Rings sit under each fingertip, also in the
+1. Run `comp-gpui --touch-test` on the touch displays. Rings sit under each fingertip, also in the
    corners and while dragging (an offset means the coordinate flip is wrong; a 2x error means a
    scale was applied). Three fingers show #0 #1 #2; lifting #0 and touching again reuses #0.
+   Then press both displays at once: each keeps its own rings, numbered from #0.
 2. Tap the apps button in the dock once: the tray opens once, the mouse cursor does not jump to
    the finger and nothing flashes a hover or a second click (mouse promotion suppressed).
 3. Drag the Render Scale slider in Visual Settings, scroll that page with a flick (it keeps
