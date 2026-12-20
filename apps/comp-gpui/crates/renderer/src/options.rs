@@ -9,6 +9,8 @@ const DEFAULT_GPU_FRAMES: usize = 2;
 pub struct Options {
     pub port: u16,
     pub robot: Option<PathBuf>,
+    /// A lighter robot for the heads-up scene while the camera is not close.
+    pub robot_far: Option<PathBuf>,
     pub field: Option<PathBuf>,
     /// Frames a view may have sent but not yet seen acked; 0 leaves only the ring size.
     pub max_ahead: usize,
@@ -29,6 +31,7 @@ impl Options {
         let mut options = Self {
             port: 0,
             robot: None,
+            robot_far: None,
             field: None,
             max_ahead: 0,
             gpu_frames: DEFAULT_GPU_FRAMES,
@@ -44,6 +47,7 @@ impl Options {
             match arg.as_str() {
                 "--port" => options.port = value()?.parse()?,
                 "--robot" => options.robot = Some(value()?.into()),
+                "--robot-far" => options.robot_far = Some(value()?.into()),
                 "--field" => options.field = Some(value()?.into()),
                 "--max-ahead" => options.max_ahead = value()?.parse()?,
                 "--gpu-frames" => options.gpu_frames = value()?.parse::<usize>()?.max(1),
@@ -79,6 +83,8 @@ mod tests {
             "4242",
             "--robot",
             "/models/robot one.glb",
+            "--robot-far",
+            "/models/robot far.glb",
             "--field",
             "/models/field.glb",
             "--no-idle-return",
@@ -87,6 +93,7 @@ mod tests {
         .unwrap();
         assert_eq!(options.port, 4242);
         assert_eq!(options.robot, Some("/models/robot one.glb".into()));
+        assert_eq!(options.robot_far, Some("/models/robot far.glb".into()));
         assert_eq!(options.gpu_frames, DEFAULT_GPU_FRAMES);
         assert!(options.debug_layer);
     }

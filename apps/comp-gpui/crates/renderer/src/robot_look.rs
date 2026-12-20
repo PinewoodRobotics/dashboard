@@ -74,9 +74,11 @@ struct Part {
 
 #[derive(Default)]
 pub struct RobotLooks {
+    root: Option<Entity>,
     parts: Vec<Part>,
     bumper: Option<(Handle<RobotMaterial>, Color)>,
     shown: Option<(u32, Option<bool>)>,
+    hidden: bool,
 }
 
 impl RobotLooks {
@@ -122,10 +124,30 @@ impl RobotLooks {
                 color: materials[material].1,
             })
             .collect();
+        self.root = Some(parent);
         self.shown = None;
     }
 
-    pub fn show(&mut self, driving: f32, is_red: Option<bool>, world: &mut World) {
+    pub fn is_loaded(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// How far the look is from parked to driving, or `None` to hide the robot.
+    pub fn show(&mut self, driving: Option<f32>, is_red: Option<bool>, world: &mut World) {
+        let Some(root) = self.root else {
+            return;
+        };
+        if self.hidden != driving.is_none() {
+            self.hidden = driving.is_none();
+            world.entity_mut(root).insert(if self.hidden {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
+        }
+        let Some(driving) = driving else {
+            return;
+        };
         let steps = (driving * DRIVING_STEPS).round() as u32;
         if self.shown == Some((steps, is_red)) {
             return;

@@ -25,6 +25,7 @@ const FUEL_PREFIX: &str = "GE-26900";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKey {
     Robot,
+    RobotFar,
     Field,
 }
 
@@ -32,6 +33,7 @@ impl ModelKey {
     pub fn name(self) -> &'static str {
         match self {
             Self::Robot => "robot",
+            Self::RobotFar => "far robot",
             Self::Field => "field",
         }
     }

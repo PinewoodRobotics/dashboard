@@ -36,7 +36,8 @@ impl StageKind {
     pub fn needs(self) -> &'static [ModelKey] {
         match self {
             Self::Robot => &[ModelKey::Robot],
-            Self::Minimap | Self::HeadsUp => &[ModelKey::Robot, ModelKey::Field],
+            Self::Minimap => &[ModelKey::Robot, ModelKey::Field],
+            Self::HeadsUp => &[ModelKey::Robot, ModelKey::RobotFar, ModelKey::Field],
             Self::ColorBars => &[],
         }
     }
@@ -293,6 +294,7 @@ impl Stages {
                     model.spawn(world, parent, &layers);
                 }
                 ModelKey::Field => model.spawn(world, stage.field, &layers),
+                ModelKey::RobotFar => {}
             }
         }
     }

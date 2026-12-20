@@ -48,6 +48,11 @@ impl Producer {
         let link = HostLink::connect(options.port, sender.clone())?;
         load(ModelKey::Robot, options.robot.clone(), sender.clone());
         load(ModelKey::Field, options.field.clone(), sender.clone());
+        let mut settled = Vec::new();
+        match &options.robot_far {
+            Some(path) => load(ModelKey::RobotFar, Some(path.clone()), sender.clone()),
+            None => settled.push(ModelKey::RobotFar),
+        }
         let mut app = engine::start();
         let stages = Stages::new(app.world_mut());
         let heads_up = HeadsUp::new(options.log_camera, app.world_mut());
@@ -67,7 +72,7 @@ impl Producer {
             heads_up,
             heads_up_stepped: started,
             views: BTreeMap::new(),
-            settled: Vec::new(),
+            settled,
             gpu_frames: 0,
             last_ready_us: Arc::default(),
             started,

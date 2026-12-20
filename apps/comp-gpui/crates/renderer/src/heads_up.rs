@@ -21,6 +21,10 @@ use crate::view::{CLEAR_COLOR, WARM_UP_FRAMES};
 const ROBOT_HALF_M: f64 = 0.4;
 const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.6];
 const ROBOT_MIDDLE_M: f32 = 0.3;
+/// From how far the camera sees the far model instead of the near one, and from how near it goes
+/// back. The parked close-up is at 1.96 m.
+const FAR_FROM_M: f32 = 2.5;
+const NEAR_FROM_M: f32 = 2.2;
 
 pub struct HeadsUp {
     rig: CameraRig,
@@ -30,7 +34,9 @@ pub struct HeadsUp {
     robot: Entity,
     /// The robot itself, which leans with the ground under `robot`.
     body: Entity,
-    looks: RobotLooks,
+    near: RobotLooks,
+    far: RobotLooks,
+    is_far: bool,
     field: Field,
     path: PathLine,
     frames: u32,
@@ -57,7 +63,9 @@ impl HeadsUp {
             is_red: None,
             robot,
             body,
-            looks: RobotLooks::default(),
+            near: RobotLooks::default(),
+            far: RobotLooks::default(),
+            is_far: false,
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
             frames: 0,
@@ -67,10 +75,14 @@ impl HeadsUp {
 
     pub fn add_model(&mut self, key: ModelKey, model: &mut Model, world: &mut World) {
         match key {
-            ModelKey::Robot => {
+            ModelKey::Robot | ModelKey::RobotFar => {
                 let layers = StageKind::HeadsUp.layers();
                 let parent = stage::upright(self.body, world);
-                self.looks.add_model(model, parent, &layers, world);
+                let looks = match key {
+                    ModelKey::RobotFar => &mut self.far,
+                    _ => &mut self.near,
+                };
+                looks.add_model(model, parent, &layers, world);
             }
             ModelKey::Field => {
                 if let Some(parts) = model.take_field_parts() {
@@ -127,7 +139,16 @@ impl HeadsUp {
             points: &seen,
         });
         self.field.show(dt, driving, sight.as_ref(), warm_up, world);
-        self.looks.show(driving, self.is_red, world);
+        self.is_far = see_far(
+            self.is_far,
+            eye.distance(stage::vec3(view.target)),
+            self.near.is_loaded(),
+            self.far.is_loaded(),
+        );
+        // Warming up, both are drawn, so that the first switch does not have to prepare anything.
+        for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
+            looks.show((seen || warm_up).then_some(driving), self.is_red, world);
+        }
 
         // Until there is a pose the parked view still shows the robot, but the field must not
         // show it somewhere it is not.
@@ -175,6 +196,11 @@ impl HeadsUp {
             .chain(path.map(|[x, y]| on_field(x, y, 0.0)))
             .collect()
     }
+}
+
+fn see_far(is_far: bool, distance: f32, has_near: bool, has_far: bool) -> bool {
+    let from = if is_far { NEAR_FROM_M } else { FAR_FROM_M };
+    has_far && (!has_near || distance > from)
 }
 
 /// Puts the robot's wheels on the plane of `stance`, inside an entity that is turned by `yaw`.
@@ -250,6 +276,25 @@ fn rig_input(drive: &DriveState) -> RigInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_far_robot_takes_over_once_per_trip() {
+        let trip = |distances: &[f32]| {
+            let mut is_far = false;
+            let mut switches = 0;
+            for &distance in distances {
+                let before = is_far;
+                is_far = see_far(before, distance, true, true);
+                switches += u32::from(before != is_far);
+            }
+            (is_far, switches)
+        };
+        assert_eq!(trip(&[1.96, 2.4, 1.96]), (false, 0));
+        assert_eq!(trip(&[1.96, 2.49, 2.51, 2.49, 2.51, 5.8]), (true, 1));
+        assert_eq!(trip(&[5.8, 2.21, 2.19, 2.21, 1.96]), (false, 2));
+        assert!(!see_far(false, 5.8, true, false));
+        assert!(see_far(false, 1.0, false, true));
+    }
 
     #[test]
     fn the_leaning_robot_stands_on_the_plane_of_its_stance() {
