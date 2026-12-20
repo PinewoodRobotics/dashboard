@@ -1,8 +1,9 @@
 //! Renders the simulated run of `drive-sim` through comp-renderer, frame by frame at a fixed time
-//! step, into an H.264 video and stills.
+//! step, into an H.264 video and stills, or only times it.
 //!
 //! cargo run --release -p renderer --example render_run -- OUT_DIR
 //!     [--size 1920x1080] [--fps 60] [--red] [--from S] [--to S] [--stills S,S,..] [--no-video]
+//!     [--timing] [--renderer PATH]
 //!     [renderer flags such as --robot PATH --field PATH]
 
 #[cfg(target_os = "macos")]
@@ -37,6 +38,10 @@ mod run {
         let (mut red, mut video) = (false, true);
         let mut stills: Vec<f64> = Vec::new();
         let mut flags = Vec::new();
+        let mut timing = false;
+        let mut renderer = std::env::current_exe()
+            .unwrap()
+            .with_file_name("../comp-renderer");
         while let Some(arg) = args.next() {
             let mut value = || args.next().expect("a value after the option");
             match arg.as_str() {
@@ -47,6 +52,8 @@ mod run {
                 "--stills" => stills = value().split(',').map(|s| s.parse().unwrap()).collect(),
                 "--red" => red = true,
                 "--no-video" => video = false,
+                "--timing" => (timing, video) = (true, false),
+                "--renderer" => renderer = value().into(),
                 _ => flags.push(arg),
             }
         }
@@ -60,9 +67,7 @@ mod run {
         std::fs::create_dir_all(&out).unwrap();
         let name = if red { "run-red" } else { "run-blue" };
         let mut encoder = video.then(|| encoder(&out.join(format!("{name}.mp4")), size, fps));
-        let renderer = std::env::current_exe()
-            .unwrap()
-            .with_file_name("../comp-renderer");
+        let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
         let sim = DriveSim::new(red);
         let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
         for message in sim.messages(None, from) {
@@ -74,14 +79,17 @@ mod run {
         for index in 0..count {
             let t = from + f64::from(index) / f64::from(fps);
             let frame = host.unacked_frame(1, ring.generation, Duration::from_secs(60));
-            let image = ring.read(frame.slot);
-            if let Some(encoder) = &mut encoder {
+            gpu_ms.push(frame.gpu_ms);
+            cpu_ms.push(frame.cpu_ms);
+            let image = (!timing).then(|| ring.read(frame.slot));
+            if let (Some(encoder), Some(image)) = (&mut encoder, &image) {
                 let pipe = encoder.stdin.as_mut().unwrap();
                 pipe.write_all(&image.rgba).unwrap();
             }
-            if stills
-                .iter()
-                .any(|still| (still - t).abs() < 0.5 / f64::from(fps))
+            if let Some(image) = &image
+                && stills
+                    .iter()
+                    .any(|still| (still - t).abs() < 0.5 / f64::from(fps))
             {
                 image.save(&out.join(format!("{name}-{t:05.2}.png")));
             }
@@ -102,6 +110,16 @@ mod run {
             assert!(encoder.wait().unwrap().success(), "ffmpeg failed");
         }
         println!("{count} frames in {}", out.display());
+        for (name, mut ms) in [("gpu", gpu_ms), ("main thread cpu", cpu_ms)] {
+            ms.sort_by(f32::total_cmp);
+            let at = |share: f32| ms[((ms.len() - 1) as f32 * share) as usize];
+            println!(
+                "{name} ms: median {:.2}, p95 {:.2}, max {:.2}",
+                at(0.5),
+                at(0.95),
+                at(1.0)
+            );
+        }
     }
 
     fn encoder(path: &std::path::Path, (width, height): (u32, u32), fps: u32) -> Child {

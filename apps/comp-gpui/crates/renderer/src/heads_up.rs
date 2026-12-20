@@ -2,29 +2,34 @@
 //! [`DriveState`] and path it was sent, and nothing about where they come from.
 
 use bevy::prelude::*;
-use camera_rig::{CameraRig, Mode, RigInput, RobotPose};
+use camera_rig::{CameraRig, CameraView, Mode, RigInput, RobotPose};
 use dash_core::field::frame;
 use protocol::{DriveMode, DriveState, FieldPose};
 
-use crate::field_fade::FadingField;
+use crate::centerline::Pose;
+use crate::field::Field;
+use crate::look::CARPET_Y;
 use crate::model::{Model, ModelKey};
 use crate::path_line::PathLine;
+use crate::robot_look::RobotLooks;
+use crate::sight::Sight;
 use crate::stage::{self, Shot, StageKind};
-use crate::view::WARM_UP_FRAMES;
+use crate::view::{CLEAR_COLOR, WARM_UP_FRAMES};
 
-/// The robot model's origin is this far above the bottom of its wheels. The field is lowered
-/// rather than the robot raised, which keeps the parked close-up framed as it was designed.
-pub const CARPET_Y: f32 = -0.053;
+/// Half the bumper, and heights above the carpet between which the robot should be seen.
+const ROBOT_HALF_M: f64 = 0.4;
+const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.6];
+const ROBOT_MIDDLE_M: f32 = 0.3;
 
 pub struct HeadsUp {
     rig: CameraRig,
     drive: DriveState,
+    /// The last alliance that was known, like the rig's.
+    is_red: Option<bool>,
     robot: Entity,
-    field: FadingField,
+    looks: RobotLooks,
+    field: Field,
     path: PathLine,
-    driving_lights: Vec<(Entity, f32)>,
-    /// Children of `robot`: the parked close-up is lit the same wherever the robot stands.
-    parked_lights: Vec<(Entity, f32)>,
     frames: u32,
 }
 
@@ -34,52 +39,67 @@ impl HeadsUp {
         let robot = world
             .spawn((Transform::default(), Visibility::default()))
             .id();
-        let driving_lights = stage::spawn_lights(StageKind::Minimap, &layers, world);
-        let parked_lights = stage::spawn_lights(StageKind::Robot, &layers, world);
-        for &(light, _) in &parked_lights {
+        // The parked close-up is lit the same wherever the robot stands. Nothing else in the
+        // scene takes light from entities.
+        for light in stage::spawn_lights(StageKind::Robot, &layers, world) {
             world.entity_mut(light).insert(ChildOf(robot));
         }
         Self {
             rig: CameraRig::default(),
             drive: DriveState::UNKNOWN,
+            is_red: None,
             robot,
-            field: FadingField::new(world),
+            looks: RobotLooks::default(),
+            field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
-            driving_lights,
-            parked_lights,
             frames: 0,
         }
     }
 
-    pub fn add_model(&mut self, key: ModelKey, model: &Model, world: &mut World) {
-        let layers = StageKind::HeadsUp.layers();
+    pub fn add_model(&mut self, key: ModelKey, model: &mut Model, world: &mut World) {
         match key {
-            ModelKey::Robot => stage::spawn_robot(model, self.robot, &layers, world),
-            ModelKey::Field => self.field.add_model(model, &layers, world),
+            ModelKey::Robot => {
+                let layers = StageKind::HeadsUp.layers();
+                let parent = stage::upright(self.robot, world);
+                self.looks.add_model(model, parent, &layers, world);
+            }
+            ModelKey::Field => {
+                if let Some(parts) = model.take_field_parts() {
+                    self.field.add_model(parts, world);
+                }
+            }
         }
     }
 
     pub fn set_drive(&mut self, drive: DriveState) {
         self.drive = drive;
+        self.is_red = drive.is_red.or(self.is_red);
     }
 
-    pub fn set_path(&mut self, points: &[[f32; 2]], world: &mut World) {
-        self.path.set_points(points, world);
+    pub fn set_path(&mut self, points: &[[f32; 2]]) {
+        self.path.set_points(points);
     }
 
     pub fn step(&mut self, dt: f64, world: &mut World) -> Shot {
         let view = self.rig.advance(dt, &rig_input(&self.drive));
         self.frames = self.frames.saturating_add(1);
+        let warm_up = self.frames <= WARM_UP_FRAMES;
 
-        let field = view.field_opacity as f32;
-        self.field
-            .set_opacity(field, self.frames <= WARM_UP_FRAMES, world);
-        self.path.update(
-            dt,
-            view.robot.map(|robot| (robot.x, robot.y)),
-            &view.path,
-            world,
-        );
+        let pose = view
+            .robot
+            .map(|RobotPose { x, y, heading }| Pose { x, y, heading });
+        self.path.update(dt, pose, &view.path, warm_up, world);
+
+        let driving = view.field_opacity as f32;
+        let seen = self.seen_points(&view);
+        let eye = stage::vec3(view.position);
+        let sight = view.robot.filter(|_| driving > 0.0).map(|robot| Sight {
+            eye,
+            robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M),
+            points: &seen,
+        });
+        self.field.show(dt, driving, sight.as_ref(), warm_up, world);
+        self.looks.show(driving, self.is_red, world);
 
         // Until there is a pose the parked view still shows the robot, but the field must not
         // show it somewhere it is not.
@@ -88,7 +108,7 @@ impl HeadsUp {
             y: frame::HALF_WIDTH_M,
             heading: 0.0,
         });
-        let visibility = if view.robot.is_some() || field == 0.0 {
+        let visibility = if view.robot.is_some() || driving == 0.0 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -98,28 +118,37 @@ impl HeadsUp {
             visibility,
         ));
 
-        for (lights, weight) in [
-            (&self.driving_lights, field),
-            (&self.parked_lights, 1.0 - field),
-        ] {
-            for &(light, intensity) in lights {
-                if let Some(mut light) = world.get_mut::<DirectionalLight>(light) {
-                    light.illuminance = intensity * weight;
-                }
-            }
-        }
-
         Shot {
             transform: Transform {
-                translation: stage::vec3(view.position),
+                translation: eye,
                 rotation: Quat::from_array(view.rotation.map(|c| c as f32)),
                 scale: Vec3::ONE,
             },
             fov_y_deg: view.fov_y_deg as f32,
-            ambient: stage::ambient(StageKind::Robot)
-                .lerp(stage::ambient(StageKind::Minimap), field),
+            ambient: stage::ambient(StageKind::Robot),
+            background: CLEAR_COLOR.mix(&Color::BLACK, driving),
         }
     }
+
+    /// What nothing on the field should hide: the robot, and the path ahead of it.
+    fn seen_points(&self, view: &CameraView) -> Vec<Vec3> {
+        let Some(robot) = view.robot else {
+            return Vec::new();
+        };
+        let corners = [-ROBOT_HALF_M, ROBOT_HALF_M];
+        let corners = corners.into_iter().flat_map(|x| corners.map(|y| (x, y)));
+        let robot = corners.flat_map(|(x, y)| {
+            ROBOT_SEEN_M.map(|height| on_field(robot.x + x, robot.y + y, height))
+        });
+        let path = self.path.sight_points().into_iter();
+        robot
+            .chain(path.map(|[x, y]| on_field(x, y, 0.0)))
+            .collect()
+    }
+}
+
+fn on_field(x: f64, y: f64, height: f32) -> Vec3 {
+    stage::vec3(frame::to_world(x, y)).with_y(CARPET_Y + height)
 }
 
 fn rig_input(drive: &DriveState) -> RigInput {

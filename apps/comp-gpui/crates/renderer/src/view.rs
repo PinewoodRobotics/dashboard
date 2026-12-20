@@ -21,7 +21,7 @@ use crate::slot::{self, Slot};
 use crate::stage::{RobotPose, Shot, StageKind, ViewCamera};
 
 const RING_SLOTS: u32 = 4;
-const CLEAR_COLOR: Color = Color::srgb_u8(0x0b, 0x0d, 0x12);
+pub const CLEAR_COLOR: Color = Color::srgb_u8(0x0b, 0x0d, 0x12);
 /// A tick this close to the deadline still renders, so timer jitter does not halve the rate of a
 /// view running at the display's.
 const SLACK: Duration = Duration::from_millis(2);

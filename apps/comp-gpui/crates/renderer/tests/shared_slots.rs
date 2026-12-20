@@ -240,8 +240,8 @@ fn exits_when_the_host_goes_away() {
 
 #[test]
 fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
-    const BLUE: [u8; 3] = [0x3b, 0x82, 0xf6];
-    const GRAY: [u8; 3] = [0x9f, 0x9f, 0xa9];
+    const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
+    const GRAY: [u8; 3] = [0xa3, 0xa7, 0xad];
     const CLEAR: [u8; 3] = [0x0b, 0x0d, 0x12];
     let flags = ["--max-ahead", "1", "--step-hz", "10"].map(String::from);
     let mut host = FakeHost::launch(RENDERER, &flags);
@@ -275,10 +275,74 @@ fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
         for _ in 0..40 {
             slot = host.frame(1, 1, TIMEOUT).slot;
         }
-        // About 1.7 m ahead of the robot, seen from behind it.
+        // A little ahead of the robot, seen from behind it.
         let pixel = ring.read(slot).pixel(320, 144);
         for (got, want) in pixel.into_iter().zip(want) {
             assert!(got.abs_diff(want) <= 1, "{mode:?}: {pixel:?}");
         }
+    }
+}
+
+#[test]
+fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
+    const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
+    const HZ: f64 = 60.0;
+    let flags = ["--max-ahead", "1", "--step-hz", "60"].map(String::from);
+    let mut host = FakeHost::launch(RENDERER, &flags);
+    let state_at = |frame: u32| {
+        let x = 4.0 + 3.0 * f64::from(frame) / HZ;
+        let wobble = |x: f64| 0.015 * (f64::from(frame) * 2.4 + x * 3.0).sin();
+        let points = (0..=40)
+            .map(|i| x + f64::from(i) * 0.1)
+            .map(|x| [x as f32, (4.0 + wobble(x)) as f32])
+            .collect();
+        let drive = DriveState {
+            mode: DriveMode::Ai,
+            is_red: Some(false),
+            pose: Some(FieldPose {
+                x,
+                y: 4.0,
+                heading: 0.0,
+            }),
+            pose_trusted: true,
+        };
+        [ToProducer::PlannedPath { points }, ToProducer::Drive(drive)]
+    };
+    for message in state_at(0) {
+        host.send(&message);
+    }
+    host.open(1, Scene::HeadsUp, (640, 360), 1000);
+    let ring = host.ring(1, TIMEOUT);
+    let mut edges: Option<[u32; 2]> = None;
+    for frame in 1..=180 {
+        let drawn = host.unacked_frame(1, ring.generation, TIMEOUT);
+        let image = ring.read(drawn.slot);
+        if frame > 60 {
+            let is_path = |x: &u32| {
+                let pixel = image.pixel(*x, 144);
+                pixel.into_iter().zip(BLUE).all(|(a, b)| a.abs_diff(b) <= 1)
+            };
+            let first = (0..640).find(is_path).expect("the path");
+            let last = (0..640).rev().find(is_path).expect("the path");
+            assert!(
+                (first..=last).all(|x| is_path(&x)),
+                "a gap in frame {frame}"
+            );
+            assert!(last - first > 30, "{first} to {last} in frame {frame}");
+            if let Some(before) = edges {
+                let moved = first.abs_diff(before[0]).max(last.abs_diff(before[1]));
+                assert!(moved <= 1, "the edge jumped {moved} px in frame {frame}");
+            }
+            edges = Some([first, last]);
+        }
+        for message in state_at(frame) {
+            host.send(&message);
+        }
+        host.send(&ToProducer::Ack {
+            view: 1,
+            generation: ring.generation,
+            slot: drawn.slot,
+            seq: drawn.seq,
+        });
     }
 }

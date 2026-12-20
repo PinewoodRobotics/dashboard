@@ -1,19 +1,24 @@
 //! Headless Bevy renderer for the GPUI host: views the host opens over the socket render into
 //! rings of GPU textures it shares with this process. No window, no winit, no event loop.
 
+mod centerline;
 pub mod color_bars;
 #[cfg(windows)]
 mod d3d12;
 #[cfg(any(windows, test))]
 mod debug_log;
 mod engine;
-mod field_fade;
+mod field;
+mod field_parts;
 mod heads_up;
 mod link;
+mod look;
 mod model;
 mod options;
 mod path_line;
 mod producer;
+mod robot_look;
+mod sight;
 mod slot;
 mod stage;
 mod view;

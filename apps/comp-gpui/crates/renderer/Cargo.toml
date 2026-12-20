@@ -26,6 +26,7 @@ camera-rig = { path = "../camera-rig" }
 dash-core = { path = "../dash-core" }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 memmap2 = "0.9"
+png = "0.18"
 protocol = { path = "../protocol" }
 wgpu = { version = "30", default-features = false }
 
@@ -59,4 +60,3 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]
 drive-sim = { path = "../drive-sim" }
-png = "0.18"

@@ -17,6 +17,8 @@ use bevy::prelude::{
 };
 use gltf::binary::Glb;
 
+use crate::field_parts::{Cutter, FieldParts};
+
 /// The staged Fuel game pieces, hidden in the web minimap too.
 const FUEL_PREFIX: &str = "GE-26900";
 
@@ -52,6 +54,8 @@ pub struct LoadedModel {
     nodes: Vec<Node>,
     meshes: Vec<Vec<LoadedPart>>,
     materials: Vec<StandardMaterial>,
+    material_names: Vec<Option<String>>,
+    field_parts: Option<FieldParts>,
     started: Instant,
     summary: String,
 }
@@ -72,6 +76,11 @@ impl LoadedModel {
             .map(|source| material(&source, matte))
             .chain([StandardMaterial::default()])
             .collect();
+        let material_names = document
+            .materials()
+            .map(|source| source.name().map(str::to_string))
+            .chain([None])
+            .collect();
         let meshes = document
             .meshes()
             .map(|mesh| {
@@ -80,7 +89,7 @@ impl LoadedModel {
                     .collect::<Result<Vec<_>>>()
                     .with_context(|| format!("mesh {}", mesh.index()))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<Vec<LoadedPart>>>>()?;
 
         let scene = document
             .default_scene()
@@ -114,14 +123,35 @@ impl LoadedModel {
             "{} mesh instances, {surfaces} surfaces, {triangles} triangles",
             drawn().count()
         );
+        let field_parts = (key == ModelKey::Field).then(|| cut_field(&nodes, &meshes, &materials));
         Ok(Self {
             nodes,
             meshes,
             materials,
+            material_names,
+            field_parts,
             started,
             summary,
         })
     }
+}
+
+fn cut_field(
+    nodes: &[Node],
+    meshes: &[Vec<LoadedPart>],
+    materials: &[StandardMaterial],
+) -> FieldParts {
+    let mut cutter = Cutter::default();
+    let mut to_field: Vec<Mat4> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let parent = node.parent.map_or(Mat4::IDENTITY, |index| to_field[index]);
+        to_field.push(parent * node.transform.to_matrix());
+        for part in node.mesh.iter().flat_map(|&mesh| &meshes[mesh]) {
+            let placed = to_field[to_field.len() - 1];
+            cutter.add(&part.mesh, &materials[part.material], placed);
+        }
+    }
+    cutter.finish()
 }
 
 fn material(source: &gltf::Material, matte: bool) -> StandardMaterial {
@@ -187,6 +217,8 @@ struct Part {
 pub struct Model {
     nodes: Vec<Node>,
     materials: Vec<Handle<StandardMaterial>>,
+    material_names: Vec<Option<String>>,
+    field_parts: Option<FieldParts>,
     meshes: Vec<Vec<Part>>,
     started: Instant,
     summary: String,
@@ -220,6 +252,8 @@ impl Model {
         Self {
             nodes: loaded.nodes,
             materials,
+            material_names: loaded.material_names,
+            field_parts: loaded.field_parts,
             meshes,
             started: loaded.started,
             summary: loaded.summary,
@@ -240,6 +274,16 @@ impl Model {
         &self.materials
     }
 
+    /// One for each of `materials`.
+    pub fn material_names(&self) -> &[Option<String>] {
+        &self.material_names
+    }
+
+    /// The field cut up for the heads-up scene, once.
+    pub fn take_field_parts(&mut self) -> Option<FieldParts> {
+        self.field_parts.take()
+    }
+
     pub fn spawn(&self, world: &mut World, parent: Entity, layers: &RenderLayers) {
         self.spawn_with(world, parent, layers, |material| {
             Some(MeshMaterial3d(self.materials[material].clone()))
@@ -247,13 +291,15 @@ impl Model {
     }
 
     /// `dress` gives a part with that index into `materials` what to draw it with, or leaves it out.
+    /// Returns the parts, each with that index.
     pub fn spawn_with<M: Material>(
         &self,
         world: &mut World,
         parent: Entity,
         layers: &RenderLayers,
         dress: impl Fn(usize) -> Option<MeshMaterial3d<M>>,
-    ) {
+    ) -> Vec<(Entity, usize)> {
+        let mut parts = Vec::new();
         let mut entities: Vec<Entity> = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             let parent = node.parent.map_or(parent, |index| entities[index]);
@@ -264,16 +310,18 @@ impl Model {
             entity.with_children(|children| {
                 for part in node.mesh.iter().flat_map(|&mesh| &self.meshes[mesh]) {
                     if let Some(material) = dress(part.material) {
-                        children.spawn((
+                        let entity = children.spawn((
                             Mesh3d(part.mesh.clone()),
                             material,
                             part.aabb,
                             layers.clone(),
                         ));
+                        parts.push((entity.id(), part.material));
                     }
                 }
             });
             entities.push(entity.id());
         }
+        parts
     }
 }

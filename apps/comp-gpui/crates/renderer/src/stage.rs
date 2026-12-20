@@ -90,6 +90,7 @@ pub struct Shot {
     pub transform: Transform,
     pub fov_y_deg: f32,
     pub ambient: f32,
+    pub background: Color,
 }
 
 impl Shot {
@@ -99,6 +100,9 @@ impl Shot {
             && let Projection::Perspective(perspective) = &mut *projection
         {
             perspective.fov = self.fov_y_deg.to_radians();
+        }
+        if let Some(mut camera) = camera.get_mut::<Camera>() {
+            camera.clear_color = ClearColorConfig::Custom(self.background);
         }
     }
 }
@@ -110,11 +114,7 @@ fn ambient_light(intensity: f32) -> AmbientLight {
     }
 }
 
-pub fn spawn_lights(
-    kind: StageKind,
-    layers: &RenderLayers,
-    world: &mut World,
-) -> Vec<(Entity, f32)> {
+pub fn spawn_lights(kind: StageKind, layers: &RenderLayers, world: &mut World) -> Vec<Entity> {
     lights(kind)
         .iter()
         .map(|&(direction, intensity)| {
@@ -123,7 +123,7 @@ pub fn spawn_lights(
             } else {
                 Vec3::Y
             };
-            let light = world
+            world
                 .spawn((
                     DirectionalLight {
                         illuminance: intensity,
@@ -133,18 +133,17 @@ pub fn spawn_lights(
                     Transform::from_translation(direction).looking_at(Vec3::ZERO, up),
                     layers.clone(),
                 ))
-                .id();
-            (light, intensity)
+                .id()
         })
         .collect()
 }
 
-pub fn spawn_robot(model: &Model, parent: Entity, layers: &RenderLayers, world: &mut World) {
+/// An entity on `parent` for the robot model, whose CAD has Z up.
+pub fn upright(parent: Entity, world: &mut World) -> Entity {
     let cad_z_up = Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2));
-    let upright = world
+    world
         .spawn((cad_z_up, Visibility::default(), ChildOf(parent)))
-        .id();
-    model.spawn(world, upright, layers);
+        .id()
 }
 
 pub fn robot_transform(x: f64, y: f64, heading: f64) -> Transform {
@@ -289,7 +288,10 @@ impl Stages {
             }
             let layers = stage.kind.layers();
             match key {
-                ModelKey::Robot => spawn_robot(model, stage.robot, &layers, world),
+                ModelKey::Robot => {
+                    let parent = upright(stage.robot, world);
+                    model.spawn(world, parent, &layers);
+                }
                 ModelKey::Field => model.spawn(world, stage.field, &layers),
             }
         }

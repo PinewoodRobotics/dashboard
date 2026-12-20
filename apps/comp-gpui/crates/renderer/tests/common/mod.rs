@@ -69,6 +69,7 @@ pub struct Frame {
     pub slot: u32,
     pub seq: u64,
     pub gpu_ms: f32,
+    pub cpu_ms: f32,
     pub input_stamp: u64,
 }
 
@@ -182,6 +183,7 @@ impl FakeHost {
                     slot,
                     seq,
                     gpu_ms,
+                    cpu_ms,
                     input_stamp,
                     ..
                 } if v == view && g == generation => {
@@ -190,6 +192,7 @@ impl FakeHost {
                         slot,
                         seq,
                         gpu_ms,
+                        cpu_ms,
                         input_stamp,
                     };
                 }

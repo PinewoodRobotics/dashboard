@@ -163,7 +163,7 @@ impl Producer {
             }
             ToProducer::Drive(state) => self.heads_up.set_drive(state),
             ToProducer::PlannedPath { points } => {
-                self.heads_up.set_path(&points, self.app.world_mut());
+                self.heads_up.set_path(&points);
             }
             ToProducer::Ack {
                 view,
@@ -192,9 +192,9 @@ impl Producer {
         match loaded {
             Ok(loaded) => {
                 let world = self.app.world_mut();
-                let model = Model::new(loaded, world);
+                let mut model = Model::new(loaded, world);
                 self.stages.add_model(key, &model, world);
-                self.heads_up.add_model(key, &model, world);
+                self.heads_up.add_model(key, &mut model, world);
                 // With no camera on, this update only uploads the new assets.
                 self.app.update();
                 self.link.status(model.report(key));

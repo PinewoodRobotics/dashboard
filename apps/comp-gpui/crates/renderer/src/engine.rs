@@ -48,7 +48,8 @@ pub fn start() -> App {
     )
     .add_plugins((
         ExtractComponentPlugin::<CopyTo>::default(),
-        crate::field_fade::plugin,
+        crate::field::plugin,
+        crate::robot_look::plugin,
         crate::path_line::plugin,
     ))
     .insert_resource(GlobalAmbientLight::NONE)
