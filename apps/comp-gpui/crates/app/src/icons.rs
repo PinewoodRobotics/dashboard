@@ -14,8 +14,6 @@ pub mod sf {
     pub const SETTINGS_FILL: u32 = 0x100DD7;
     pub const HOWARD: u32 = 0x1003B8;
     pub const HOWARD_FILL: u32 = 0x10064C;
-    pub const VISUAL: u32 = 0x1010AE;
-    pub const VISUAL_FILL: u32 = 0x1010AF;
     pub const TOGGLE_OFF: u32 = 0x100184;
     pub const TOGGLE_ON: u32 = 0x100185;
     pub const AIM_DISABLED: u32 = 0x10004E;

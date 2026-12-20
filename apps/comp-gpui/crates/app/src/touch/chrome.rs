@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use dash_core::dnd::{Zone, slot_center};
 
-use super::{LayoutState, TabId, TouchScreen, dnd};
+use super::{LayoutState, TabId, TouchScreen, dnd, fade};
 use crate::theme::{
     ACCENT, BORDER, DOCK_H, DOCK_TOP, ICON, ORANGE, TOUCH_DESIGN, TRAY_BG, WHITE, ZINC_400, u,
 };
@@ -20,8 +20,8 @@ const TRAY_CELL: Size<f32> = Size {
 };
 const TRAY_HEAD: f32 = 68.0;
 const TRAY_FOOT: f32 = 16.0;
-const TRAY_ICON_TOP: f32 = 12.0;
-const TRAY_LABEL_TOP: f32 = TRAY_ICON_TOP + ICON + 10.0;
+const TRAY_ICON_Y: f32 = 36.0;
+const TRAY_LABEL_TOP: f32 = 70.0;
 
 const HINT: &str = "Hold an app, then drag it to or from the dock";
 const DOCK_FULL: &str = "Dock is full, remove an app first";
@@ -31,7 +31,6 @@ fn end_button(
     id: &'static str,
     left: f32,
     icon: &'static str,
-    icon_size: Size<f32>,
     color: Rgba,
     window: &mut Window,
     cx: &mut Context<TouchScreen>,
@@ -51,14 +50,7 @@ fn end_button(
         .items_center()
         .justify_center()
         .opacity(opacity)
-        .child(
-            svg()
-                .path(icon)
-                .flex_none()
-                .w(u(icon_size.width))
-                .h(u(icon_size.height))
-                .text_color(color),
-        );
+        .child(svg().path(icon).flex_none().size(u(ICON)).text_color(color));
     tappable(
         el,
         state,
@@ -88,7 +80,7 @@ pub fn dock(
                 ),
                 size(DOCK_PITCH, DOCK_H),
             );
-            dnd::app_icon(ts, Zone::Dock, *tab, hit, (DOCK_H - ICON) * 0.5, cx)
+            dnd::app_icon(ts, Zone::Dock, *tab, hit, DOCK_H * 0.5, cx)
         })
         .collect();
     let apps_color = if ts.tray_visible() { ACCENT } else { WHITE };
@@ -104,8 +96,7 @@ pub fn dock(
             "dock-home",
             0.0,
             "dock/logo.svg",
-            size(48.0, 64.0),
-            WHITE,
+            fade::logo_color(&ts.app_tops),
             window,
             cx,
             LayoutState::go_home,
@@ -115,7 +106,6 @@ pub fn dock(
             "dock-apps",
             W - END_W,
             "dock/apps.svg",
-            size(48.0, 48.0),
             apps_color,
             window,
             cx,
@@ -148,7 +138,7 @@ pub fn icon_center(zone: Zone, i: usize, n: usize, tray_top: f32) -> Point<f32> 
             let cell = tray_cell(i);
             point(
                 cell.origin.x + cell.size.width * 0.5,
-                tray_top + cell.origin.y + TRAY_ICON_TOP + ICON * 0.5,
+                tray_top + cell.origin.y + TRAY_ICON_Y,
             )
         }
     }
@@ -169,7 +159,7 @@ pub fn tray(ts: &TouchScreen, cx: &mut Context<TouchScreen>) -> impl IntoElement
         .tray
         .iter()
         .enumerate()
-        .map(|(i, tab)| dnd::app_icon(ts, Zone::Tray, *tab, tray_cell(i), TRAY_ICON_TOP, cx))
+        .map(|(i, tab)| dnd::app_icon(ts, Zone::Tray, *tab, tray_cell(i), TRAY_ICON_Y, cx))
         .collect();
     div()
         .absolute()

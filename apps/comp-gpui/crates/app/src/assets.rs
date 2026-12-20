@@ -32,8 +32,46 @@ const LUCIDE_PREFIX: &str = "lucide/";
 const SONNER_SUCCESS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" height="20" width="20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd"/></svg>"#;
 const SONNER_ERROR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" height="20" width="20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>"#;
 
-const DOCK_LOGO: &[u8] = include_bytes!("../assets/dock/logo.svg");
-const DOCK_APPS: &[u8] = include_bytes!("../assets/dock/apps.svg");
+const DOCK_PREFIX: &str = "dock/";
+
+macro_rules! dock_svgs {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../assets/dock/", $name, ".svg")))),*]
+    };
+}
+
+const DOCK_SVGS: &[(&str, &str)] = dock_svgs![
+    "logo",
+    "apps",
+    "auto-select",
+    "auto-select-active",
+    "connection-settings",
+    "connection-settings-active",
+    "howard",
+    "howard-active",
+    "visual-settings",
+    "visual-settings-active",
+];
+
+/// `dock/<name>.svg`, or for an app icon `dock/<name>-shared.svg`: the part
+/// of its outline that its active version covers too.
+fn dock_svg(path: &str) -> Option<Cow<'static, str>> {
+    let find = |name: &str| DOCK_SVGS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
+    let name = path.strip_prefix(DOCK_PREFIX)?.strip_suffix(".svg")?;
+    if let Some(svg) = find(name) {
+        return Some(svg.into());
+    }
+    let icon = name.strip_suffix("-shared")?;
+    let body = |svg: &'static str| svg.get(svg.find("<path")?..svg.rfind("</svg>")?);
+    let outline = body(find(icon)?)?;
+    let filled = body(find(&format!("{icon}-active"))?)?;
+    Some(
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="currentColor"><clipPath id="filled">{filled}</clipPath><g clip-path="url(#filled)">{outline}</g></svg>"##
+        )
+        .into(),
+    )
+}
 
 pub fn register_fonts(cx: &mut App) -> anyhow::Result<()> {
     cx.text_system()
@@ -67,10 +105,14 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
             "sonner/success.svg" => return Ok(Some(Cow::Borrowed(SONNER_SUCCESS.as_bytes()))),
-            "dock/logo.svg" => return Ok(Some(Cow::Borrowed(DOCK_LOGO))),
-            "dock/apps.svg" => return Ok(Some(Cow::Borrowed(DOCK_APPS))),
             "sonner/error.svg" => return Ok(Some(Cow::Borrowed(SONNER_ERROR.as_bytes()))),
             _ => {}
+        }
+        if let Some(svg) = dock_svg(path) {
+            return Ok(Some(match svg {
+                Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
+                Cow::Owned(s) => Cow::Owned(s.into_bytes()),
+            }));
         }
         if let Some(svg) = crate::icons::load(path) {
             return Ok(Some(Cow::Owned(svg.into_bytes())));
@@ -96,5 +138,28 @@ impl AssetSource for Assets {
             return Ok(out);
         }
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dock_svg;
+    use crate::touch::TabId;
+
+    #[test]
+    fn every_app_has_its_dock_icons() {
+        for tab in [
+            TabId::Auto,
+            TabId::Settings,
+            TabId::Howard,
+            TabId::Visual,
+            TabId::Gallery,
+        ] {
+            for variant in ["", "-active", "-shared"] {
+                let path = format!("dock/{}{variant}.svg", tab.info().icon);
+                let svg = dock_svg(&path).expect(&path);
+                assert!(svg.contains(r#"viewBox="0 0 64 64""#), "{path}");
+            }
+        }
     }
 }

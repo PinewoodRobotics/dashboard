@@ -37,14 +37,13 @@ pub const ZINC_800: Rgba = hex(0x27272a);
 // Tailwind 4 palette classes (red-500, red-400), which differ from the #ef4444 hard-coded elsewhere.
 pub const RED_500: Rgba = hex(0xfb2c36);
 pub const RED_400: Rgba = hex(0xff6467);
-pub const HOME_BG: Rgba = hex(0x121212);
 pub const TRAY_BG: Rgba = hex(0x1c1c1c);
 pub const HAIRLINE: Rgba = alpha(WHITE, 0.1);
 pub const OUTLINE: Rgba = alpha(WHITE, 0.2);
 pub const TRANSPARENT: Rgba = alpha(BLACK, 0.0);
 
 pub const RAIL_W: f32 = 84.0;
-pub const ICON: f32 = 48.0;
+pub const ICON: f32 = 64.0;
 pub const BORDER: f32 = 4.0;
 
 pub const HUD_DESIGN: Size<f32> = Size {
@@ -139,9 +138,9 @@ pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
 
 pub fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
     Rgba {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: a.a + (b.a - a.a) * t,
+        r: a.r * (1.0 - t) + b.r * t,
+        g: a.g * (1.0 - t) + b.g * t,
+        b: a.b * (1.0 - t) + b.b * t,
+        a: a.a * (1.0 - t) + b.a * t,
     }
 }

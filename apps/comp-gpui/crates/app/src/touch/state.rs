@@ -1,8 +1,6 @@
 use dash_core::dnd::{DropResult, Target, Zone, apply_drop};
 use dash_core::settings::{LayoutSettings, MAX_PINNED};
 
-use crate::icons::sf;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TabId {
     Auto,
@@ -14,24 +12,20 @@ pub enum TabId {
 
 pub struct TabInfo {
     pub label: &'static str,
-    pub symbol: u32,
-    pub active_symbol: u32,
+    /// Its SVGs in `assets/dock`: `<icon>.svg` and `<icon>-active.svg`.
+    pub icon: &'static str,
 }
 
 impl TabId {
     pub fn info(self) -> TabInfo {
-        let (label, symbol, active_symbol) = match self {
-            TabId::Auto => ("Auto Select", sf::AUTO, sf::AUTO_FILL),
-            TabId::Settings => ("Connection Settings", sf::SETTINGS, sf::SETTINGS_FILL),
-            TabId::Howard => ("Pictures of Howard", sf::HOWARD, sf::HOWARD_FILL),
-            TabId::Visual => ("Visual Settings", sf::VISUAL, sf::VISUAL_FILL),
-            TabId::Gallery => ("Widget Gallery", sf::VISUAL, sf::VISUAL_FILL),
+        let (label, icon) = match self {
+            TabId::Auto => ("Auto Select", "auto-select"),
+            TabId::Settings => ("Connection Settings", "connection-settings"),
+            TabId::Howard => ("Pictures of Howard", "howard"),
+            TabId::Visual => ("Visual Settings", "visual-settings"),
+            TabId::Gallery => ("Widget Gallery", "visual-settings"),
         };
-        TabInfo {
-            label,
-            symbol,
-            active_symbol,
-        }
+        TabInfo { label, icon }
     }
 
     pub fn parse(s: &str) -> Option<Self> {

@@ -15,11 +15,10 @@ use dash_core::dnd::{self as rules, DragGate, GateState, Target, Zone};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{TabId, TouchScreen, chrome};
+use super::{TabId, TouchScreen, chrome, fade};
 use crate::anim::Tween;
-use crate::icons::sf_symbol;
 use crate::input::{self, Phase, Pointer, TAP_SLOP};
-use crate::theme::{ACCENT, DOCK_TOP, ICON, WHITE, alpha, u};
+use crate::theme::{DOCK_TOP, ICON, alpha, u};
 
 const SORT_S: f32 = 0.2;
 const DROP_S: f32 = 0.25;
@@ -27,9 +26,8 @@ const NOTICE: Duration = Duration::from_secs(3);
 
 type Key = (Zone, TabId);
 
-#[derive(Default)]
 struct Ghost {
-    symbol: u32,
+    tab: TabId,
     at: Point<f32>,
     landing: Option<(Key, Point<f32>, Tween)>,
 }
@@ -223,7 +221,7 @@ impl TouchScreen {
         self.dock_full_notice = false;
         self.dnd.source_center = self.place(key).unwrap_or_default();
         self.dnd.ghost = Some(Ghost {
-            symbol: key.1.info().symbol,
+            tab: key.1,
             at: self.dnd.source_center,
             landing: None,
         });
@@ -334,29 +332,43 @@ impl TouchScreen {
     }
 }
 
+/// An app's icon centered on `center`, colored and filled by how open the app is.
+fn app_symbol(ts: &TouchScreen, tab: TabId, center: Point<f32>) -> Div {
+    let icon = tab.info().icon;
+    let fade = fade::icon_fade(fade::app_open(&ts.app_tops, tab));
+    let layers = [
+        ("", fade.outline),
+        ("-shared", fade.shared),
+        ("-active", fade.filled),
+    ];
+    div()
+        .absolute()
+        .left(u(center.x - ICON * 0.5))
+        .top(u(center.y - ICON * 0.5))
+        .size(u(ICON))
+        .children(layers.into_iter().filter(|(_, a)| *a > 0.0).map(|(v, a)| {
+            svg()
+                .path(format!("dock/{icon}{v}.svg"))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .text_color(alpha(fade.color, a))
+        }))
+}
+
 /// An app in the dock or the tray. `hit` is its tap target in the parent, with
-/// the icon centered across it `icon_top` below its top.
+/// the icon centered across it `icon_y` below its top.
 pub(super) fn app_icon(
     ts: &TouchScreen,
     zone: Zone,
     tab: TabId,
     hit: Bounds<f32>,
-    icon_top: f32,
+    icon_y: f32,
     cx: &mut Context<TouchScreen>,
 ) -> Stateful<Div> {
     let key = (zone, tab);
-    let info = tab.info();
     let shift = ts.dnd.offset(key);
-    let active = ts.state.active_tab == Some(tab);
-    let (symbol, color) = if active {
-        (info.active_symbol, ACCENT)
-    } else {
-        (info.symbol, WHITE)
-    };
-    let icon = Bounds::new(
-        point((hit.size.width - ICON) * 0.5, icon_top),
-        size(ICON, ICON),
-    );
     let entity = cx.entity();
     let id = match zone {
         Zone::Dock => format!("dock-{}", tab.key()),
@@ -370,14 +382,7 @@ pub(super) fn app_icon(
         .w(u(hit.size.width))
         .h(u(hit.size.height))
         .opacity(ts.dnd.opacity(key))
-        .child(
-            div()
-                .absolute()
-                .left(u(icon.origin.x))
-                .top(u(icon.origin.y))
-                .size(u(ICON))
-                .child(sf_symbol(symbol, ICON, color).centered()),
-        )
+        .child(app_symbol(ts, tab, point(hit.size.width * 0.5, icon_y)))
         .when(zone == Zone::Tray, |d| d.child(chrome::tray_label(tab)))
         .on_mouse_down(MouseButton::Left, move |e, window, cx| {
             let p = input::pointer(Phase::Down, e.position, window);
@@ -389,16 +394,8 @@ pub(super) fn app_icon(
         })
 }
 
-/// TouchscreenDragGhost.tsx: the bare white outline symbol at 80% opacity.
+/// TouchscreenDragGhost.tsx: the bare icon at 80% opacity.
 pub(super) fn ghost(ts: &TouchScreen) -> Option<Div> {
     let g = ts.dnd.ghost.as_ref()?;
-    let c = g.center();
-    Some(
-        div()
-            .absolute()
-            .left(u(c.x - ICON * 0.5))
-            .top(u(c.y - ICON * 0.5))
-            .size(u(ICON))
-            .child(sf_symbol(g.symbol, ICON, alpha(WHITE, 0.8)).centered()),
-    )
+    Some(app_symbol(ts, g.tab, g.center()).opacity(0.8))
 }

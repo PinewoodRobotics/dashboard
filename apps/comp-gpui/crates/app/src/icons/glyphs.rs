@@ -80,16 +80,4 @@ pub const GLYPHS: &[Glyph] = &[
         ink: [179.0, -299.0, 2219.0, 1741.0],
         svg: include_str!("../../assets/sf/100DD7.svg"),
     },
-    Glyph {
-        code: 0x1010AE,
-        advance: 2398.0,
-        ink: [179.0, -298.0, 2219.0, 1742.0],
-        svg: include_str!("../../assets/sf/1010AE.svg"),
-    },
-    Glyph {
-        code: 0x1010AF,
-        advance: 2398.0,
-        ink: [179.0, -298.0, 2219.0, 1742.0],
-        svg: include_str!("../../assets/sf/1010AF.svg"),
-    },
 ];

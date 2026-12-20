@@ -1,6 +1,7 @@
 mod auto_tab;
 mod chrome;
 mod dnd;
+mod fade;
 mod howard_tab;
 mod settings_tab;
 mod state;
@@ -18,7 +19,7 @@ pub use state::{LayoutState, TabId};
 use crate::anim::Tween;
 use crate::input::{self, Phase, Pointer, SwipeOutcome, SwipeRecognizer};
 use crate::mock::MockData;
-use crate::theme::{self, BLACK, DOCK_TOP, HOME_BG, MOTION_APP_S, MOTION_TRAY_S, TOUCH_DESIGN, u};
+use crate::theme::{self, BLACK, DOCK_TOP, MOTION_APP_S, MOTION_TRAY_S, TOUCH_DESIGN, u};
 
 const W: f32 = TOUCH_DESIGN.width;
 const H: f32 = TOUCH_DESIGN.height;
@@ -53,6 +54,8 @@ pub struct TouchScreen {
     pub data: Entity<MockData>,
     pub state: LayoutState,
     overlays: Vec<Overlay>,
+    /// Where this frame draws each overlay's top, bottom layer first.
+    app_tops: Vec<(TabId, f32)>,
     next_key: u64,
     shown_active: Option<TabId>,
     entry_done: bool,
@@ -60,6 +63,8 @@ pub struct TouchScreen {
     tray_t: Tween,
     tray_phase: TrayPhase,
     swipe: Option<SwipeRecognizer>,
+    /// Where the open app was when the swipe took hold of it.
+    swipe_from: f32,
     dnd: dnd::Dnd,
     dock_full_notice: bool,
     notice_timer: Option<Task<()>>,
@@ -72,6 +77,7 @@ impl TouchScreen {
             data,
             state: LayoutState::default(),
             overlays: Vec::new(),
+            app_tops: Vec::new(),
             next_key: 0,
             shown_active: None,
             entry_done: false,
@@ -79,6 +85,7 @@ impl TouchScreen {
             tray_t: Tween::new(0.0),
             tray_phase: TrayPhase::Hidden,
             swipe: None,
+            swipe_from: 0.0,
             dnd: dnd::Dnd::default(),
             dock_full_notice: false,
             notice_timer: None,
@@ -206,7 +213,10 @@ impl TouchScreen {
     fn on_pointer(&mut self, p: &Pointer, window: &mut Window, cx: &mut Context<Self>) {
         match p.phase {
             Phase::Down => {
-                self.swipe = None;
+                if self.swipe.take().is_some_and(|r| r.is_tracking()) {
+                    self.release_app(false);
+                    cx.notify();
+                }
                 if p.is_touch() && self.entry_done && !self.catcher_visible() && p.pos.y < DOCK_TOP
                 {
                     let mut rec = SwipeRecognizer::new(H);
@@ -225,9 +235,11 @@ impl TouchScreen {
                 let delta = rec.delta;
                 if started {
                     input::cancel_capture(p.pos, window, cx);
+                    self.swipe_from = self.active_overlay_mut().map_or(0.0, |o| o.y.value());
                 }
+                let top = (self.swipe_from + delta).min(H);
                 if let Some(o) = self.active_overlay_mut() {
-                    o.y.jump(delta);
+                    o.y.jump(top);
                 }
                 cx.notify();
             }
@@ -240,13 +252,19 @@ impl TouchScreen {
                     return;
                 }
                 let commit = outcome == SwipeOutcome::Commit && p.phase == Phase::Up;
-                self.overlay_commit = commit;
-                if let Some(o) = self.active_overlay_mut() {
-                    let from = o.y.value();
-                    o.y.play(from, if commit { H } else { 0.0 }, MOTION_APP_S);
-                }
+                self.release_app(commit);
                 cx.notify();
             }
+        }
+    }
+
+    /// Slides the open app home or back up. A closing app cannot be swiped again.
+    fn release_app(&mut self, close: bool) {
+        self.overlay_commit = close;
+        self.entry_done = !close;
+        if let Some(o) = self.active_overlay_mut() {
+            let from = o.y.value();
+            o.y.play(from, if close { H } else { 0.0 }, MOTION_APP_S);
         }
     }
 
@@ -263,10 +281,12 @@ impl Render for TouchScreen {
             window.request_animation_frame();
         }
 
+        self.app_tops = self.overlays.iter().map(|o| (o.id, o.y.value())).collect();
+
         let mut layers = div().absolute().top_0().left_0().size_full();
-        for o in &self.overlays {
+        for (o, (_, top)) in self.overlays.iter().zip(&self.app_tops) {
             let content = tabs::render_tab(self, o.id, o.key, window, cx);
-            let y = u(o.y.value());
+            let y = u(*top);
             layers = layers
                 .child(
                     div()
@@ -311,7 +331,7 @@ impl Render for TouchScreen {
             .w(u(W))
             .h(u(H))
             .overflow_hidden()
-            .bg(HOME_BG)
+            .bg(BLACK)
             .font_family(theme::INTER)
             .text_size(u(16.))
             .line_height(u(24.))
