@@ -39,18 +39,21 @@ impl RouteAhead {
         }
         let last = route.len() - 1;
         let from = self.reached.unwrap_or(0).min(last);
-        let to = match self.reached {
-            Some(_) => (from + (SEARCH_AHEAD_S / dt).ceil() as usize).min(last),
-            None => last,
-        };
         let distance = |i: usize| {
             let [x, y] = route[i].map(f64::from);
             (x - robot[0]).hypot(y - robot[1])
         };
-        let nearest = (from..=to).map(distance).fold(f64::INFINITY, f64::min);
-        if nearest.is_nan() || nearest > ON_ROUTE_M {
+        let nearest_up_to = |to: usize| {
+            let nearest = (from..=to).map(distance).fold(f64::INFINITY, f64::min);
+            (nearest <= ON_ROUTE_M).then_some((to, nearest))
+        };
+        let found = match self.reached {
+            Some(_) => nearest_up_to((from + (SEARCH_AHEAD_S / dt).ceil() as usize).min(last)),
+            None => None,
+        };
+        let Some((to, nearest)) = found.or_else(|| nearest_up_to(last)) else {
             return &[];
-        }
+        };
         let by_clock = (elapsed_s.max(0.0) / dt).round() as usize;
         let reached = (from..=to)
             .filter(|&i| distance(i) <= nearest + TIE_M)
@@ -137,6 +140,18 @@ mod tests {
                 .window(&route, DT, [f64::NAN, 0.0], 0.0)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_robot_that_got_far_along_unseen_is_found_again() {
+        let route = route(&[[0.0, 0.0], [20.0, 0.0]], 2.0, 0.0);
+        let mut ahead = RouteAhead::default();
+        for k in 0..=15 {
+            let t = f64::from(k) * 0.1;
+            ahead.window(&route, DT, [t * 2.0, 0.0], t);
+        }
+        let [first, _] = x_range(ahead.window(&route, DT, [6.0, 0.0], 3.0));
+        assert!((5.8..=6.0).contains(&first), "{first}");
     }
 
     #[test]
