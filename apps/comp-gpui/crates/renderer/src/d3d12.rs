@@ -1,5 +1,6 @@
 //! Picks the GPU, shader compiler and debug layer for Direct3D 12, and waits for its GPU work.
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,8 +8,13 @@ use std::sync::{Mutex, OnceLock, mpsc};
 
 use anyhow::{Context as _, Result, bail};
 use bevy::app::App;
-use bevy::render::renderer::RenderDevice;
-use bevy::render::settings::{Backends, Dx12Compiler, InstanceFlags, WgpuSettings};
+use bevy::ecs::system::Local;
+use bevy::render::render_resource::{
+    LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, TextureId,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::settings::{Backends, Dx12Compiler, InstanceFlags, WgpuFeatures, WgpuSettings};
+use bevy::render::view::ViewTarget;
 use wgpu::hal;
 use windows::Win32::Foundation::{CloseHandle, LUID};
 use windows::Win32::Graphics::Direct3D12::{
@@ -48,6 +54,9 @@ pub fn settings() -> WgpuSettings {
         dx12_shader_compiler: shader_compiler(),
         // On a PC with two GPUs, textures only open on the one that made them.
         adapter_name: host_adapter().map(|host| host.name),
+        // Bevy's standard material asks for more samplers than Direct3D 12 allows to be bindless,
+        // but an extension without samplers stays bindless, and their bindings no longer match.
+        disabled_features: Some(WgpuFeatures::TEXTURE_BINDING_ARRAY),
         ..WgpuSettings::default()
     };
     if Backends::from_env().is_none() {
@@ -194,6 +203,41 @@ unsafe extern "system" fn on_debug_message(
         && let Some(line) = log.lock().unwrap().record(severity, id.0, &text)
     {
         eprintln!("renderer: {line}");
+    }
+}
+
+/// The multisampled pass resolves into the main texture before anything else is written there.
+/// Direct3D wants new memory cleared before that (error 1422), and wgpu does not do it.
+pub fn clear_new_main_textures(
+    view: ViewQuery<&ViewTarget>,
+    mut cleared: Local<HashSet<TextureId>>,
+    mut context: RenderContext,
+) {
+    let target = view.into_inner();
+    for (texture, view) in [
+        (target.main_texture(), target.main_texture_view()),
+        (
+            target.main_texture_other(),
+            target.main_texture_other_view(),
+        ),
+    ] {
+        if cleared.insert(texture.id()) {
+            context
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some("clear_new_main_texture"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Default::default()),
+                            ..Default::default()
+                        },
+                    })],
+                    ..Default::default()
+                });
+        }
     }
 }
 

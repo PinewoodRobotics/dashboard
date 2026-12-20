@@ -74,6 +74,11 @@ pub fn start() -> App {
             .after(Core3dSystems::PostProcess)
             .after(upscaling),
     );
+    #[cfg(windows)]
+    render_app.add_systems(
+        Core3d,
+        crate::d3d12::clear_new_main_textures.before(Core3dSystems::Prepass),
+    );
 
     while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
