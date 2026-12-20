@@ -37,6 +37,32 @@ struct Leap {
     sample: RobotPose,
     robot: RobotPose,
     glide: bool,
+    on_view_change: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    /// The heading the robot was drawn at before it, which it keeps while it fades out.
+    heading: f64,
+    elapsed: f64,
+}
+
+impl Cut {
+    fn is_leaving(self, s: &RigSettings) -> bool {
+        self.elapsed < s.robot_fade_out_s
+    }
+
+    fn is_over(self, s: &RigSettings) -> bool {
+        self.elapsed >= s.robot_fade_out_s + s.robot_fade_in_s
+    }
+
+    fn opacity(self, s: &RigSettings) -> f64 {
+        if self.is_leaving(s) {
+            1.0 - smoothstep(self.elapsed / s.robot_fade_out_s)
+        } else {
+            smoothstep((self.elapsed - s.robot_fade_out_s) / s.robot_fade_in_s)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +107,17 @@ pub struct CameraView {
     pub fov_y_deg: f64,
     pub field_opacity: f64,
     pub path: PathLine,
-    /// Draw the robot here, not at the raw pose, so it cannot jitter against
-    /// the camera. `None` until a first trusted pose.
+    /// The robot, smoothed so that it cannot jitter against the camera. `None`
+    /// until a first trusted pose.
     pub robot: Option<RobotPose>,
+    /// How to draw it: as `robot`, unless it is fading through a cut.
+    pub robot_shown: Option<ShownRobot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownRobot {
+    pub pose: RobotPose,
+    pub opacity: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,11 +245,14 @@ pub struct CameraRig {
     missing_s: f64,
     offset: [Decay; CHANNELS],
     offset_response: f64,
+    /// The azimuth's turn from before a change of goal that would not go its way.
+    coast: Decay,
     /// The drawn robot's heading on top of its pose, while it glides back.
     robot_turn: Decay,
     fade: Decay,
     path_is_ai: bool,
     path_tint: Decay,
+    cut: Option<Cut>,
     peek: Peek,
 }
 
@@ -252,10 +289,12 @@ impl CameraRig {
             missing_s: 0.0,
             offset: [Decay::default(); CHANNELS],
             offset_response: response_for(settings.to_parked_s),
+            coast: Decay::default(),
             robot_turn: Decay::default(),
             fade: Decay::default(),
             path_is_ai: false,
             path_tint: Decay::default(),
+            cut: None,
             peek: Peek::default(),
         }
     }
@@ -298,6 +337,13 @@ impl CameraRig {
         }
         let elapsed = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let dt = elapsed.min(MAX_FRAME_S);
+        self.cut = self
+            .cut
+            .map(|cut| Cut {
+                elapsed: cut.elapsed + dt,
+                ..cut
+            })
+            .filter(|cut| !cut.is_over(&self.settings));
         let teleport = self.take_sample(pose, dt, view != self.view);
         let steps = (dt / MAX_STEP_S - 1e-6).ceil().max(0.0) as u32;
         for i in 1..=steps {
@@ -364,6 +410,7 @@ impl CameraRig {
                 sample: p,
                 robot: p,
                 glide: seen && reach <= PoseSmoother::SNAP_DISTANCE_M,
+                on_view_change: false,
             });
         }
         let last = self.sample_to;
@@ -388,6 +435,7 @@ impl CameraRig {
                     heading: at.heading + turned,
                 },
                 glide: false,
+                on_view_change: changing_view,
             });
         }
         self.sample_to = p;
@@ -399,12 +447,14 @@ impl CameraRig {
     /// a robot back in contact nearby glides there with the camera, so that it
     /// keeps its place in the picture, and any other cuts sideways with the
     /// camera so that it stays in frame. Either way the camera keeps the
-    /// velocity it had, not one from the jump.
+    /// velocity it had, not one from the jump. A cut as the view changes
+    /// fades the robot out and back in, so that it does not snap round.
     fn teleport(&mut self, leap: Leap) {
         let old_goal = self.goal(self.view, &self.now);
         let old_velocity = self.goal_velocity(self.view);
         let (old, to) = (self.now.robot, leap.robot);
         let turn = to.heading - old.heading;
+        let drawn_heading = old.heading + self.robot_turn.value;
         self.now.robot.snap(to.x, to.y, to.heading);
         self.sample_to = leap.sample;
         self.before.robot.x += to.x - old.x;
@@ -417,6 +467,9 @@ impl CameraRig {
             let left_behind = old_goal.minus(self.goal(self.view, &self.now))[AZIMUTH];
             self.offset[AZIMUTH].value += left_behind + turn;
             self.turn_the_short_way();
+            if let Some(cut) = &mut self.cut {
+                cut.heading += turn;
+            }
         } else if leap.glide {
             self.before.robot = self.now.robot;
             self.offset_response = response_for(self.settings.pose_return_s);
@@ -426,7 +479,25 @@ impl CameraRig {
             let turned = old_goal.minus(self.goal(self.view, &self.now))[AZIMUTH];
             self.offset[AZIMUTH].value += turned;
             self.turn_the_short_way();
+            if leap.on_view_change {
+                self.start_cut(drawn_heading);
+            }
         }
+    }
+
+    fn start_cut(&mut self, heading: f64) {
+        let s = &self.settings;
+        self.cut = Some(match self.cut {
+            Some(cut) if cut.is_leaving(s) => cut,
+            Some(cut) => Cut {
+                heading,
+                elapsed: s.robot_fade_out_s * inverse_smoothstep(1.0 - cut.opacity(s)),
+            },
+            None => Cut {
+                heading,
+                elapsed: 0.0,
+            },
+        });
     }
 
     fn change_view(&mut self, view: View) {
@@ -500,6 +571,22 @@ impl CameraRig {
             o.rate += old_velocity[i] - velocity[i];
         }
         self.turn_the_short_way();
+        self.coast_against_the_turn();
+    }
+
+    /// Of the azimuth's speed, keeps what turns towards the goal without
+    /// passing it. The rest coasts out quickly, which keeps the speed
+    /// continuous but cannot wind the camera up.
+    fn coast_against_the_turn(&mut self) {
+        let offset = &mut self.offset[AZIMUTH];
+        let fastest = self.offset_response * offset.value.abs();
+        let kept = if offset.rate * offset.value < 0.0 {
+            offset.rate.clamp(-fastest, fastest)
+        } else {
+            0.0
+        };
+        self.coast.rate += offset.rate - kept;
+        offset.rate = kept;
     }
 
     /// Hands the turn the AI camera still has to make to get behind the robot
@@ -567,6 +654,7 @@ impl CameraRig {
         for o in &mut self.offset {
             o.step(self.offset_response, dt);
         }
+        self.coast.step(response_for(self.settings.turn_coast_s), dt);
         self.path_tint.step(self.offset_response, dt);
         self.robot_turn.step(self.offset_response, dt);
         let fade_s = if self.view == View::Parked {
@@ -592,7 +680,10 @@ impl CameraRig {
 
     fn unpeeked(&self) -> Orbit {
         let goal = self.goal(self.view, &self.now).channels();
-        Orbit::from_channels(std::array::from_fn(|i| goal[i] + self.offset[i].value))
+        let mut orbit =
+            Orbit::from_channels(std::array::from_fn(|i| goal[i] + self.offset[i].value));
+        orbit.azimuth += self.coast.value;
+        orbit
     }
 
     fn view(&self) -> CameraView {
@@ -601,6 +692,13 @@ impl CameraRig {
         let s = &self.settings;
         let field_opacity = self.field_opacity();
         let ai = (weight(self.path_is_ai) + self.path_tint.value).clamp(0.0, 1.0);
+        // Only a glide moves the center away from the goal's, so the robot
+        // rides along with it.
+        let robot = self.robot_seen.then_some(RobotPose {
+            x: self.now.robot.x - self.offset[CENTER_X].value,
+            y: self.now.robot.y + self.offset[CENTER_Z].value,
+            heading: self.now.robot.heading + self.robot_turn.value,
+        });
         CameraView {
             position: orbit.position(),
             target: orbit.target(),
@@ -613,12 +711,20 @@ impl CameraRig {
                 }),
                 opacity: s.path_opacity * field_opacity,
             },
-            // Only a glide moves the center away from the goal's, so the robot
-            // rides along with it.
-            robot: self.robot_seen.then_some(RobotPose {
-                x: self.now.robot.x - self.offset[CENTER_X].value,
-                y: self.now.robot.y + self.offset[CENTER_Z].value,
-                heading: self.now.robot.heading + self.robot_turn.value,
+            robot,
+            robot_shown: robot.map(|pose| match self.cut {
+                Some(cut) => ShownRobot {
+                    pose: if cut.is_leaving(s) {
+                        RobotPose {
+                            heading: cut.heading,
+                            ..pose
+                        }
+                    } else {
+                        pose
+                    },
+                    opacity: cut.opacity(s),
+                },
+                None => ShownRobot { pose, opacity: 1.0 },
             }),
         }
     }
@@ -626,4 +732,13 @@ impl CameraRig {
 
 fn weight(on: bool) -> f64 {
     if on { 1.0 } else { 0.0 }
+}
+
+fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn inverse_smoothstep(y: f64) -> f64 {
+    0.5 - ((1.0 - 2.0 * y.clamp(0.0, 1.0)).asin() / 3.0).sin()
 }

@@ -426,7 +426,10 @@ fn a_takeover_reaches_the_drivers_view_as_fast_with_a_peek_as_without() {
     let mut sim = Sim::new(120.0, input(Mode::Ai, p));
     sim.drag(0.25, -300.0, 100.0, input(Mode::Ai, p));
     let start = angle_between(&sim.view, &settled(input(Mode::Human, p)));
-    sim.hold(0.4, input(Mode::Human, p));
+    sim.hold(
+        RigSettings::default().to_human_s * 1.1,
+        input(Mode::Human, p),
+    );
     let left = angle_between(&sim.view, &settled(input(Mode::Human, p)));
     assert!(left < 0.02 * start, "{left} of {start} rad left");
 }

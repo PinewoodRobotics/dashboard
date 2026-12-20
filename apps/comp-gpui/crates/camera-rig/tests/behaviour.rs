@@ -146,7 +146,7 @@ fn every_mode_change_ends_at_the_same_view_as_starting_there() {
 }
 
 #[test]
-fn ai_to_human_takes_about_a_third_of_a_second_and_back_is_slower() {
+fn a_change_between_a_person_and_an_ai_takes_about_a_second_either_way() {
     let time_to_finish = |from, to| {
         let p = pose(8.0, 4.0, 2.5);
         let end = settled(input(to, p));
@@ -159,10 +159,13 @@ fn ai_to_human_takes_about_a_third_of_a_second_and_back_is_slower() {
             .unwrap();
         (left + 1) as f64 / 240.0
     };
-    let quick = time_to_finish(Mode::Ai, Mode::Human);
-    assert!((0.28..=0.40).contains(&quick), "{quick} s");
-    let slow = time_to_finish(Mode::Human, Mode::Ai);
-    assert!((0.7..=1.2).contains(&slow), "{slow} s");
+    for (from, to) in [(Mode::Ai, Mode::Human), (Mode::Human, Mode::Ai)] {
+        let seconds = time_to_finish(from, to);
+        assert!(
+            (0.8..=1.2).contains(&seconds),
+            "{from:?} to {to:?}: {seconds} s"
+        );
+    }
 }
 
 #[test]
@@ -538,7 +541,7 @@ fn losing_the_alliance_keeps_the_side_and_learning_it_swings_over() {
     for v in sim.hold(2.0, side(None)) {
         assert_same_view(&red, &v, 1e-9, 1e-9, "red side kept");
     }
-    let views = sim.hold(2.0, side(Some(false)));
+    let views = sim.hold(3.0, side(Some(false)));
     assert_smooth(&views, "red to blue");
     assert_same_view(&sim.view, &settled(side(Some(false))), 1e-3, 1e-3, "blue");
 }

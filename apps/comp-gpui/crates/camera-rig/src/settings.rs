@@ -26,8 +26,15 @@ pub struct RigSettings {
     pub to_ai_s: f64,
     pub to_parked_s: f64,
     pub from_parked_s: f64,
+    /// A turn the camera was making when its goal changed dies out in this
+    /// long, instead of carrying it on the wrong way.
+    pub turn_coast_s: f64,
     pub field_fade_out_s: f64,
     pub field_fade_in_s: f64,
+    /// A robot that cuts to a new pose over the field as the view changes fades out as it was,
+    /// in this long, and then back in where it is.
+    pub robot_fade_out_s: f64,
+    pub robot_fade_in_s: f64,
 
     /// A pose missing for longer than this glides back into view instead of
     /// being treated as one late sample.
@@ -94,12 +101,15 @@ impl Default for RigSettings {
             },
             parked_azimuth: FRAC_PI_2 / 2.0,
 
-            to_human_s: 0.35,
-            to_ai_s: 0.9,
+            to_human_s: 1.0,
+            to_ai_s: 1.0,
             to_parked_s: 1.1,
             from_parked_s: 0.8,
+            turn_coast_s: 0.2,
             field_fade_out_s: 0.4,
             field_fade_in_s: 1.0,
+            robot_fade_out_s: 0.12,
+            robot_fade_in_s: 0.25,
 
             pose_gap_s: 0.25,
             pose_return_s: 0.5,
