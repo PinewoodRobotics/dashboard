@@ -28,7 +28,8 @@ started again; if it or the models are missing, a small note says so and the res
   or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`.
   `PWRUP_MODELS=original`, or a missing light set, uses comp-godot's merged originals;
   `PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` name any other file.
-- `--log-3d=SECONDS` prints frame rates, GPU time and frame age of the view.
+- `--log-3d=SECONDS` prints frame rates, GPU time and frame age of the view, and how many presents
+  showed the same 3D frame as the one before (`repeated`).
 - The still has to be drawn again when the parked camera, the look or the robot changes:
 
 ```sh

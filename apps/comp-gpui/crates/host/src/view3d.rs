@@ -466,8 +466,14 @@ impl View3d {
                 if self.active { "" } else { " (inactive)" }
             ),
             format!(
-                "producer fps {:.0}  shown fps {:.0}",
-                self.producer.fps, shown_fps
+                "producer fps {:.0}  shown fps {:.0}{}",
+                self.producer.fps,
+                shown_fps,
+                if observed {
+                    format!(" (repeated {})", present.repeated)
+                } else {
+                    String::new()
+                }
             ),
             format!(
                 "godot cpu ms {}  tick wall ms {}",

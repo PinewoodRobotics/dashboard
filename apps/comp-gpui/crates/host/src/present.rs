@@ -20,6 +20,8 @@ pub struct PresentStats {
     pub age_ms: Smoothed,
     pub input_ms: Smoothed,
     pub fps: FpsCounter,
+    /// Presents that showed the same frame as the one before.
+    pub repeated: u64,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     last_seq: u64,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -69,6 +71,8 @@ fn presented(frames: &[Painted], present_us: u64) {
             stats
                 .age_ms
                 .push(present_us.saturating_sub(frame.ready_us) as f32 / 1000.0);
+        } else if frame.seq == stats.last_seq {
+            stats.repeated += 1;
         }
         if frame.input_stamp > stats.last_input {
             stats.last_input = frame.input_stamp;
@@ -140,5 +144,19 @@ mod tests {
         let stats = stats(900);
         assert_eq!(stats.age_ms.get(), Some(47.0));
         assert_eq!(stats.last_seq, 1);
+    }
+
+    #[test]
+    fn a_frame_presented_again_counts_as_repeated() {
+        let frame = |seq| Painted {
+            view: 901,
+            seq,
+            ready_us: 0,
+            input_stamp: 0,
+        };
+        for seq in [1, 2, 2, 3, 3, 3, 5] {
+            presented(&[frame(seq)], 1);
+        }
+        assert_eq!(stats(901).repeated, 3);
     }
 }
