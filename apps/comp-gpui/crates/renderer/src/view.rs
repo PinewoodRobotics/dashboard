@@ -1,0 +1,220 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use bevy::camera::{CameraOutputMode, ManualTextureViewHandle, RenderTarget};
+use bevy::core_pipeline::tonemapping::DebandDither;
+use bevy::light::cluster::ClusterConfig;
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+};
+use bevy::render::renderer::RenderDevice;
+use bevy::render::texture::{ManualTextureView, ManualTextureViews};
+use protocol::ToHost;
+use protocol::ring::RingState;
+
+use crate::engine::CopyTo;
+use crate::slot::{self, Slot};
+use crate::stage::{RobotPose, StageKind, ViewCamera};
+
+const RING_SLOTS: u32 = 4;
+const CLEAR_COLOR: Color = Color::srgb_u8(0x0b, 0x0d, 0x12);
+/// A tick this close to the deadline still renders, so timer jitter does not halve the rate of a
+/// view running at the display's.
+const SLACK: Duration = Duration::from_millis(2);
+
+/// Bevy only puts a new camera's meshes in its draw lists after the first update that renders it,
+/// so that frame is empty. It and one more are drawn but not sent.
+const WARM_UP_FRAMES: u32 = 2;
+
+pub struct Pending {
+    pub view: u32,
+    pub generation: u32,
+    pub slot: u32,
+    pub seq: u64,
+    pub input_stamp: u64,
+    pub encoded_us: u64,
+}
+
+pub struct View {
+    id: u32,
+    pub kind: StageKind,
+    pub fps: u32,
+    pub active: bool,
+    camera: Entity,
+    rig: ViewCamera,
+    size: UVec2,
+    generation: u32,
+    slots: Vec<Slot>,
+    ring: RingState,
+    seq: u64,
+    max_ahead: usize,
+    warm_up: u32,
+    next_due: Instant,
+    last_step: Instant,
+    input_stamp: u64,
+    drawing: Option<u32>,
+    encoded_us: Arc<AtomicU64>,
+}
+
+impl View {
+    pub fn new(id: u32, kind: StageKind, max_ahead: usize, world: &mut World) -> Self {
+        let rig = ViewCamera::new(kind);
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    is_active: false,
+                    // The finished image is copied from the camera's main texture instead.
+                    output_mode: CameraOutputMode::Skip,
+                    clear_color: ClearColorConfig::Custom(CLEAR_COLOR),
+                    ..default()
+                },
+                RenderTarget::TextureView(ManualTextureViewHandle(id)),
+                Msaa::Sample2,
+                DebandDither::Disabled,
+                // Not None: Bevy 0.20.1 then creates a zero-sized texture, a validation error.
+                ClusterConfig::Single,
+                rig.bundle(),
+            ))
+            .id();
+        let now = Instant::now();
+        Self {
+            id,
+            kind,
+            fps: 60,
+            active: true,
+            camera,
+            rig,
+            size: UVec2::ZERO,
+            generation: 0,
+            slots: Vec::new(),
+            ring: RingState::new(0, 0),
+            seq: 0,
+            max_ahead,
+            warm_up: WARM_UP_FRAMES,
+            next_due: now,
+            last_step: now,
+            input_stamp: 0,
+            drawing: None,
+            encoded_us: Arc::default(),
+        }
+    }
+
+    pub fn resize(&mut self, size: UVec2, world: &mut World) -> Result<Option<ToHost>> {
+        let size = size.clamp(UVec2::splat(16), UVec2::splat(8192));
+        if size == self.size {
+            return Ok(None);
+        }
+        let device = world.resource::<RenderDevice>().clone();
+        self.slots = (0..RING_SLOTS)
+            .map(|_| slot::create(&device, size.x, size.y))
+            .collect::<Result<_>>()?;
+        self.ring = RingState::new(self.slots.len(), self.max_ahead);
+        self.size = size;
+        self.generation += 1;
+
+        // Only the size and format of a camera's target matter when its output is skipped.
+        let placeholder = device.create_texture(&TextureDescriptor {
+            label: Some("view_target_placeholder"),
+            size: default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        world.resource_mut::<ManualTextureViews>().insert(
+            ManualTextureViewHandle(self.id),
+            ManualTextureView::with_default_format(
+                placeholder.create_view(&TextureViewDescriptor::default()),
+                size,
+            ),
+        );
+        Ok(Some(ToHost::Surfaces {
+            view: self.id,
+            generation: self.generation,
+            width: size.x,
+            height: size.y,
+            ids: self.slots.iter().map(|slot| slot.id).collect(),
+        }))
+    }
+
+    pub fn close(self, world: &mut World) {
+        world.despawn(self.camera);
+        world
+            .resource_mut::<ManualTextureViews>()
+            .remove(&ManualTextureViewHandle(self.id));
+    }
+
+    pub fn ack(&mut self, generation: u32, slot: u32, seq: u64) {
+        if generation == self.generation {
+            self.ring.ack(slot, seq);
+        }
+    }
+
+    pub fn pointer_stamp(&mut self, stamp: u64) {
+        self.input_stamp = self.input_stamp.max(stamp);
+    }
+
+    pub fn due_at(&self) -> Instant {
+        self.next_due - SLACK
+    }
+
+    pub fn begin_frame(&mut self, now: Instant, robot: RobotPose, world: &mut World) -> bool {
+        let Some(slot) = self.ring.acquire(self.seq + 1) else {
+            return false;
+        };
+        self.seq += 1;
+        self.drawing = Some(slot);
+        let period = Duration::from_secs(1) / self.fps.max(1);
+        self.next_due = if now > self.next_due + period {
+            now + period
+        } else {
+            self.next_due + period
+        };
+        let dt = (now - self.last_step).as_secs_f64();
+        self.last_step = now;
+        self.encoded_us.store(0, Ordering::Relaxed);
+        let transform = self.rig.step(dt, robot);
+        let mut camera = world.entity_mut(self.camera);
+        camera.insert((
+            transform,
+            CopyTo {
+                slot: self.slots[slot as usize].texture.clone(),
+                encoded_us: self.encoded_us.clone(),
+            },
+        ));
+        if let Some(mut camera) = camera.get_mut::<Camera>() {
+            camera.is_active = true;
+        }
+        true
+    }
+
+    pub fn end_frame(&mut self, world: &mut World) -> Option<(Pending, &Slot)> {
+        let slot = self.drawing.take()?;
+        if let Some(mut camera) = world.get_mut::<Camera>(self.camera) {
+            camera.is_active = false;
+        }
+        let encoded_us = self.encoded_us.load(Ordering::Relaxed);
+        if encoded_us == 0 || self.warm_up > 0 {
+            self.warm_up -= u32::from(encoded_us != 0);
+            self.ring.cancel(slot);
+            return None;
+        }
+        Some((
+            Pending {
+                view: self.id,
+                generation: self.generation,
+                slot,
+                seq: self.seq,
+                input_stamp: self.input_stamp,
+                encoded_us,
+            },
+            &self.slots[slot as usize],
+        ))
+    }
+}

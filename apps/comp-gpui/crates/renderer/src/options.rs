@@ -1,0 +1,85 @@
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result, bail};
+
+/// GPU frames queued at once. Two keeps the GPU busy while the next frame is encoded.
+const DEFAULT_GPU_FRAMES: usize = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Options {
+    pub port: u16,
+    pub robot: Option<PathBuf>,
+    pub field: Option<PathBuf>,
+    /// Frames a view may have sent but not yet seen acked; 0 leaves only the ring size.
+    pub max_ahead: usize,
+    pub gpu_frames: usize,
+    pub color_bars: bool,
+    pub log_stats: bool,
+}
+
+impl Options {
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self> {
+        let mut options = Self {
+            port: 0,
+            robot: None,
+            field: None,
+            max_ahead: 0,
+            gpu_frames: DEFAULT_GPU_FRAMES,
+            color_bars: false,
+            log_stats: false,
+        };
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
+            match arg.as_str() {
+                "--port" => options.port = value()?.parse()?,
+                "--robot" => options.robot = Some(value()?.into()),
+                "--field" => options.field = Some(value()?.into()),
+                "--max-ahead" => options.max_ahead = value()?.parse()?,
+                "--gpu-frames" => options.gpu_frames = value()?.parse::<usize>()?.max(1),
+                "--color-bars" => options.color_bars = true,
+                "--log-stats" => options.log_stats = true,
+                // Orbit camera behavior; the camera here is fixed.
+                "--no-idle-return" => {}
+                other => bail!("unknown argument {other}"),
+            }
+        }
+        if options.port == 0 {
+            bail!("--port is required: the host listens there");
+        }
+        Ok(options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options> {
+        Options::from_args(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn accepts_the_command_line_the_host_builds() {
+        let options = parse(&[
+            "--port",
+            "4242",
+            "--robot",
+            "/models/robot one.glb",
+            "--field",
+            "/models/field.glb",
+            "--no-idle-return",
+        ])
+        .unwrap();
+        assert_eq!(options.port, 4242);
+        assert_eq!(options.robot, Some("/models/robot one.glb".into()));
+        assert_eq!(options.gpu_frames, DEFAULT_GPU_FRAMES);
+    }
+
+    #[test]
+    fn rejects_a_missing_port_and_unknown_flags() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--port", "1", "--bogus"]).is_err());
+        assert!(parse(&["--port"]).is_err());
+    }
+}
