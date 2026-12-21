@@ -7,9 +7,9 @@ use crate::dash::DriveState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chime {
-    /// Two notes up.
+    /// A whole tone up.
     Engage,
-    /// The same two down.
+    /// The same first note, then a whole tone down.
     Disengage,
 }
 
@@ -53,42 +53,43 @@ impl Handover {
 }
 
 pub const SAMPLE_RATE: u32 = 48_000;
-pub const LENGTH_S: f64 = 0.7;
-/// About -9 dBFS: clear over a laptop speaker without being loud.
-pub const PEAK: f64 = 0.35;
-/// A5 and E6, a fifth apart.
-pub const NOTES_HZ: [f64; 2] = [880.0, 1318.51];
-pub const SECOND_NOTE_S: f64 = 0.12;
-const NOTE_GAINS: [f64; 2] = [0.85, 1.0];
-const ATTACK_S: f64 = 0.006;
-const FADE_OUT_S: f64 = 0.1;
-/// Ratio to the note, level and decay time. The faint 2.76 and 5.4, a glockenspiel bar's
-/// overtones, are what make it ring like a bell rather than beep.
-const PARTIALS: [(f64, f64, f64); 4] = [
-    (1.0, 1.0, 0.22),
-    (2.0, 0.2, 0.11),
-    (2.76, 0.07, 0.05),
-    (5.4, 0.025, 0.025),
-];
+pub const LENGTH_S: f64 = 1.04;
+/// -6 dBFS. Near-pure tones this low sound quieter than their peak suggests on a laptop speaker.
+pub const PEAK: f64 = 0.5;
+/// E4, the note both chimes start on.
+pub const FIRST_HZ: f64 = 329.63;
+/// A whole tone.
+pub const STEP: f64 = 1.122_462_048_309_373;
+pub const SECOND_NOTE_S: f64 = 0.258;
+const ATTACK_S: f64 = 0.008;
+const DECAY_S: f64 = 0.187;
+/// The first note dies away faster once the second sounds, as one voice handing over to the next.
+const HANDOVER_DECAY_S: f64 = 0.238;
+const FADE_FROM_S: f64 = 0.295;
+/// Harmonic and level. The tones are close to pure; the faint second and third harmonics keep the
+/// pitch clear on small speakers that hardly play anything near 300 Hz.
+const PARTIALS: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 0.07), (3.0, 0.025)];
+
+pub fn notes_hz(chime: Chime) -> [f64; 2] {
+    match chime {
+        Chime::Engage => [FIRST_HZ, FIRST_HZ * STEP],
+        Chime::Disengage => [FIRST_HZ, FIRST_HZ / STEP],
+    }
+}
 
 /// Mono, at [`SAMPLE_RATE`], peaking at [`PEAK`].
 pub fn samples(chime: Chime) -> Vec<f64> {
-    let notes = match chime {
-        Chime::Engage => NOTES_HZ,
-        Chime::Disengage => [NOTES_HZ[1], NOTES_HZ[0]],
-    };
+    let [first, second] = notes_hz(chime);
     let len = (LENGTH_S * f64::from(SAMPLE_RATE)).round() as usize;
     let mut out: Vec<f64> = (0..len)
         .map(|i| {
             let t = i as f64 / f64::from(SAMPLE_RATE);
-            let mut sum = 0.0;
-            for (n, (&hz, gain)) in notes.iter().zip(NOTE_GAINS).enumerate() {
-                let t = t - n as f64 * SECOND_NOTE_S;
-                if t >= 0.0 {
-                    sum += gain * note(hz, t);
-                }
+            let after_second = t - SECOND_NOTE_S;
+            let mut sum = note(first, t) * (-after_second.max(0.0) / HANDOVER_DECAY_S).exp();
+            if after_second >= 0.0 {
+                sum += note(second, after_second);
             }
-            sum * raised_cosine(((LENGTH_S - t) / FADE_OUT_S).min(1.0))
+            sum * (1.0 - raised_cosine((t - FADE_FROM_S) / (LENGTH_S - FADE_FROM_S)))
         })
         .collect();
     let peak = out.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
@@ -99,14 +100,11 @@ pub fn samples(chime: Chime) -> Vec<f64> {
 }
 
 fn note(hz: f64, t: f64) -> f64 {
-    let attack = raised_cosine((t / ATTACK_S).min(1.0));
-    let ring: f64 = PARTIALS
+    let tone: f64 = PARTIALS
         .iter()
-        .map(|&(ratio, level, decay_s)| {
-            level * (-t / decay_s).exp() * (2.0 * PI * hz * ratio * t).sin()
-        })
+        .map(|&(harmonic, level)| level * (2.0 * PI * hz * harmonic * t).sin())
         .sum();
-    attack * ring
+    raised_cosine(t / ATTACK_S) * (-t / DECAY_S).exp() * tone
 }
 
 /// 0 at 0, 1 at 1, with no corner at either end, so neither makes a click.
@@ -222,16 +220,22 @@ mod tests {
     }
 
     #[test]
-    fn engage_goes_up_and_disengage_comes_down() {
-        let [low, high] = NOTES_HZ;
-        let early = (0.01, 0.11);
-        let late = (SECOND_NOTE_S + 0.01, SECOND_NOTE_S + 0.11);
-        let up = samples(Chime::Engage);
-        assert!(level(&up, low, early.0, early.1) > 10.0 * level(&up, high, early.0, early.1));
-        assert!(level(&up, high, late.0, late.1) > level(&up, low, late.0, late.1));
-        let down = samples(Chime::Disengage);
-        assert!(level(&down, high, early.0, early.1) > 10.0 * level(&down, low, early.0, early.1));
-        assert!(level(&down, low, late.0, late.1) > level(&down, high, late.0, late.1));
+    fn engage_goes_up_and_disengage_comes_down_from_the_same_note() {
+        let [up_first, up_second] = notes_hz(Chime::Engage);
+        let [down_first, down_second] = notes_hz(Chime::Disengage);
+        assert_eq!(up_first, down_first);
+        assert!(up_second > up_first && down_second < down_first);
+        assert!((up_second / up_first - down_first / down_second).abs() < 1e-12);
+        let early = (0.01, SECOND_NOTE_S - 0.01);
+        let late = (SECOND_NOTE_S + 0.01, SECOND_NOTE_S + 0.3);
+        for chime in [Chime::Engage, Chime::Disengage] {
+            let [first, second] = notes_hz(chime);
+            let s = samples(chime);
+            let (a, b) = early;
+            assert!(level(&s, first, a, b) > 10.0 * level(&s, second, a, b), "{chime:?}");
+            let (a, b) = late;
+            assert!(level(&s, second, a, b) > 3.0 * level(&s, first, a, b), "{chime:?}");
+        }
     }
 
     #[test]

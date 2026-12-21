@@ -28,8 +28,8 @@ started again; if it or the models are missing, a small note says so and the res
   The robot says who drives, FSD included; `--demo` and `--fixture` feed the same model. Autos are
   selected with one `/dash/cmd` per tap, each with a fresh nonce, and shown as confirmed only once
   the robot acknowledges it and reports the auto.
-- **Chimes**: two notes up when an AI takes the robot (autonomous starts, FSD engages), the same
-  two down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
+- **Chimes**: two soft notes a whole tone up when an AI takes the robot (autonomous starts, FSD
+  engages), and the same first note then a whole tone down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by
   `crates/app/src/chime.rs` (NSSound on macOS, PlaySound on Windows); `--mute` turns it off and
   `cargo run -p dash-core --example chime_wav -- DIR` writes both as WAV files.
