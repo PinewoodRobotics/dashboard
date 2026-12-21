@@ -7,5 +7,6 @@ pub mod nt;
 pub mod path_ahead;
 pub mod playback;
 pub mod settings;
+pub mod stick_led;
 pub mod ui_state;
 pub mod wpilog;
