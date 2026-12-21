@@ -1,7 +1,7 @@
 use std::array;
 
 use super::color::Rgb;
-use super::geometry::{LED_COUNT, RING, TWIST_LEFT, TWIST_RIGHT, button_leds, visible};
+use super::geometry::{LED_COUNT, RING, TWIST_LEFT, TWIST_RIGHT, button_leds};
 use super::looks::{
     self, Front, Wipe, comet, dark, lobe, ramp, ring_offset, ring_position, smooth, wrap_pi,
 };
@@ -266,8 +266,8 @@ impl StickLedEngine {
                 *c = c.mix(Rgb::WHITE, h * k::HIGHLIGHT_MAX);
             }
         }
-        for (i, c) in out.iter_mut().enumerate() {
-            *c = if visible(i) { c.clamped() } else { Rgb::BLACK };
+        for c in &mut out {
+            *c = c.clamped();
         }
         out
     }

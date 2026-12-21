@@ -100,11 +100,12 @@ pub const FAULT_FLOOR: f32 = 0.38;
 pub const FAULT_BEACON_PERIOD_S: f64 = 0.9;
 pub const FAULT_BEACON_ARMS: usize = 2;
 pub const FAULT_BEACON_LEDS: f32 = 1.7;
-/// The buttons wig-wag left and right in step with the grip scanner, which reaches the left end of
-/// the strip as the left column lights.
-pub const FAULT_WIGWAG_PERIOD_S: f64 = 1.2;
+/// One lap of the grip chase is one wig-wag of the buttons, left and right.
+pub const FAULT_CHASE_PERIOD_S: f64 = 1.2;
+pub const FAULT_CHASE_MM: f32 = 40.0;
+pub const FAULT_CHASE_TRAIL_MM: f32 = 90.0;
+pub const FAULT_CHASE_TRAIL_LEVEL: f32 = 0.55;
 pub const FAULT_WIGWAG_SHARPNESS: f32 = 2.5;
-pub const FAULT_SCAN_MM: f32 = 45.0;
 
 pub const ESTOP_FLOOR: f32 = 0.58;
 pub const ESTOP_CORE: f32 = 0.68;

@@ -4,8 +4,8 @@ use std::f32::consts::{PI, TAU};
 use super::color::Rgb;
 use super::engine::StickLeds;
 use super::geometry::{
-    self, GRIP_LOOP, GRIP_STRIP, LED_COUNT, LEFT_BUTTONS, RIGHT_BUTTONS, RING,
-    distance_from_base_mm, ring_angle, visible, x_mm,
+    self, GRIP_LOOP, LED_COUNT, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm,
+    grip_loop_offset, ring_angle, x_mm,
 };
 use super::tuning as k;
 
@@ -13,12 +13,8 @@ pub fn dark() -> StickLeds {
     [Rgb::BLACK; LED_COUNT]
 }
 
-pub fn visible_only(i: usize, c: Rgb) -> Rgb {
-    if visible(i) { c } else { Rgb::BLACK }
-}
-
 pub fn filled(c: Rgb) -> StickLeds {
-    array::from_fn(|i| visible_only(i, c))
+    [c; LED_COUNT]
 }
 
 pub fn human() -> StickLeds {
@@ -48,10 +44,7 @@ pub fn fsd(age: f64) -> StickLeds {
         let phase = (age / k::FSD_RIPPLE_PERIOD_S) as f32
             - distance_from_base_mm(i) / k::FSD_RIPPLE_WAVELENGTH_MM;
         let ripple = 0.5 + 0.5 * (TAU * phase).sin();
-        visible_only(
-            i,
-            blue.at_level(k::FSD_LEVEL * (1.0 - k::FSD_RIPPLE_DEPTH * ripple)),
-        )
+        blue.at_level(k::FSD_LEVEL * (1.0 - k::FSD_RIPPLE_DEPTH * ripple))
     })
 }
 
@@ -61,11 +54,8 @@ pub fn auto(age: f64) -> StickLeds {
         let phase = (age / k::AUTO_CREST_PERIOD_S) as f32
             - distance_from_base_mm(i) / k::AUTO_CREST_WAVELENGTH_MM;
         let crest = (0.5 + 0.5 * (TAU * phase).cos()).powi(k::AUTO_CREST_SHARPNESS);
-        visible_only(
-            i,
-            blue.mix(crest_blue, crest)
-                .at_level(k::AUTO_LEVEL + (1.0 - k::AUTO_LEVEL) * crest),
-        )
+        blue.mix(crest_blue, crest)
+            .at_level(k::AUTO_LEVEL + (1.0 - k::AUTO_LEVEL) * crest)
     })
 }
 
@@ -96,12 +86,11 @@ pub fn hold(age: f64) -> StickLeds {
         });
         f[i] = level(w);
     }
-    let (along, length) = geometry::path_mm(GRIP_LOOP, true);
+    let (along, length) = geometry::grip_loop_mm();
     let head = length * cycle(age, k::HOLD_ORBIT_PERIOD_S);
     for (n, &i) in GRIP_LOOP.iter().enumerate() {
-        let offset = (along[n] - head + length / 2.0).rem_euclid(length) - length / 2.0;
         f[i] = level(comet(
-            offset,
+            grip_loop_offset(along[n], head, length),
             true,
             k::HOLD_LOOP_DOT_MM,
             k::HOLD_LOOP_TRAIL_MM,
@@ -126,15 +115,12 @@ pub fn test(age: f64) -> StickLeds {
             k::TEST_SCAN_TRAIL_MM,
             k::TEST_SCAN_TRAIL_LEVEL,
         );
-        visible_only(
-            i,
-            purple.at_level(k::TEST_FLOOR + (1.0 - k::TEST_FLOOR) * w),
-        )
+        purple.at_level(k::TEST_FLOOR + (1.0 - k::TEST_FLOOR) * w)
     })
 }
 
-/// A rotating beacon on the ring, the grip strip scanning end to end, and the button columns
-/// wig-wagging in step with the scan.
+/// A rotating beacon on the ring, a chase lapping the grip loop, and the button columns wig-wagging
+/// with whichever side of the grip the chase is on.
 pub fn fault(age: f64) -> StickLeds {
     let amber = k::amber();
     let level = |w: f32| amber.at_level(k::FAULT_FLOOR + (1.0 - k::FAULT_FLOOR) * w);
@@ -148,12 +134,23 @@ pub fn fault(age: f64) -> StickLeds {
         });
         f[i] = level(w);
     }
-    let swing = (TAU * cycle(age, k::FAULT_WIGWAG_PERIOD_S)).cos();
-    let (along, length) = geometry::path_mm(GRIP_STRIP, false);
-    let scan = length * (0.5 - 0.5 * swing);
-    for (n, &i) in GRIP_STRIP.iter().enumerate() {
-        f[i] = level(lobe(along[n] - scan, k::FAULT_SCAN_MM));
+    let (along, length) = geometry::grip_loop_mm();
+    let head = length * cycle(age, k::FAULT_CHASE_PERIOD_S);
+    for (n, &i) in GRIP_LOOP.iter().enumerate() {
+        f[i] = level(comet(
+            grip_loop_offset(along[n], head, length),
+            true,
+            k::FAULT_CHASE_MM,
+            k::FAULT_CHASE_TRAIL_MM,
+            k::FAULT_CHASE_TRAIL_LEVEL,
+        ));
     }
+    let (lo, hi) = GRIP_LOOP
+        .iter()
+        .map(|&i| x_mm(i))
+        .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let [x, _, _] = geometry::grip_loop_point(head);
+    let swing = (lo + hi - 2.0 * x) / (hi - lo);
     let left = smooth(0.5 + swing * k::FAULT_WIGWAG_SHARPNESS);
     let right = smooth(0.5 - swing * k::FAULT_WIGWAG_SHARPNESS);
     for (column, w) in [(LEFT_BUTTONS, left), (RIGHT_BUTTONS, right)] {
@@ -218,9 +215,6 @@ pub fn estop(age: f64) -> StickLeds {
         }
     }
     array::from_fn(|i| {
-        if !visible(i) {
-            return Rgb::BLACK;
-        }
         let d = distance_from_base_mm(i);
         let passed = age as f32 * k::ESTOP_SHOCK_MM_PER_S - d - k::ESTOP_SHOCK_MM;
         let settle = smooth(passed / k::ESTOP_SHOCK_SETTLE_MM);

@@ -22,38 +22,41 @@ use tiny_skia::{
 const FPS: f64 = 60.0;
 const END_S: f64 = 68.4;
 
-/// Where each LED's light shows in led-map.png, from `.specs/flightstick/led-map.json`.
-const PHOTO_PX: [Option<[f32; 2]>; LED_COUNT] = [
-    Some([1107.0, 109.0]),
-    Some([1074.0, 208.0]),
-    Some([950.0, 218.0]),
-    Some([909.0, 121.0]),
-    Some([896.0, 19.0]),
-    None,
-    None,
-    Some([1118.0, 19.0]),
-    Some([738.0, 577.0]),
-    Some([740.0, 622.0]),
-    Some([738.0, 670.0]),
-    Some([737.0, 718.0]),
-    Some([914.0, 500.0]),
-    Some([1066.0, 506.0]),
-    Some([1079.0, 533.0]),
-    Some([1078.0, 592.0]),
-    Some([1032.0, 640.0]),
-    Some([954.0, 641.0]),
-    Some([901.0, 592.0]),
-    Some([899.0, 530.0]),
-    Some([1237.0, 568.0]),
-    Some([1240.0, 611.0]),
-    Some([1245.0, 656.0]),
-    Some([1250.0, 704.0]),
+/// Where each LED's light shows in led-map.png, from `.specs/flightstick/led-map.json`. 5 and 6 sit
+/// above the frame, where the estimated top of the grip loop would be.
+const PHOTO_PX: [[f32; 2]; LED_COUNT] = [
+    [1107.0, 109.0],
+    [1074.0, 208.0],
+    [950.0, 218.0],
+    [909.0, 121.0],
+    [896.0, 19.0],
+    [969.0, -12.0],
+    [1044.0, -12.0],
+    [1118.0, 19.0],
+    [738.0, 577.0],
+    [740.0, 622.0],
+    [738.0, 670.0],
+    [737.0, 718.0],
+    [914.0, 500.0],
+    [1066.0, 506.0],
+    [1079.0, 533.0],
+    [1078.0, 592.0],
+    [1032.0, 640.0],
+    [954.0, 641.0],
+    [901.0, 592.0],
+    [899.0, 530.0],
+    [1237.0, 568.0],
+    [1240.0, 611.0],
+    [1245.0, 656.0],
+    [1250.0, 704.0],
 ];
 
 const CROP_X: usize = 590;
-const CROP_Y: usize = 0;
+const PHOTO_H: usize = 880;
+/// Dark space above the photo for the top of the grip, which is out of frame.
+const PAD_Y: usize = 70;
 const PANEL_W: usize = 820;
-const PANEL_H: usize = 880;
+const PANEL_H: usize = PAD_Y + PHOTO_H;
 const TOP: usize = 56;
 const BOTTOM: usize = 48;
 const MARGIN: usize = 13;
@@ -86,7 +89,7 @@ const SHEET: [(f64, &str); 28] = [
     (42.8, "FSD: gentle swell"),
     (45.3, "leaving FSD: collapse"),
     (46.75, "FAULT: floods out"),
-    (48.4, "FAULT: beacon + wig-wag"),
+    (48.4, "FAULT: beacon + chase + wig-wag"),
     (51.6, "ESTOP: first tick, all red"),
     (51.85, "ESTOP: shockwave"),
     (54.7, "ESTOP: heartbeat"),
@@ -147,7 +150,7 @@ const SCENES: [Scene; 15] = [
     },
     Scene {
         from: 46.6,
-        caption: "12  FAULT: ring beacon, grip scanner, buttons wig-wag",
+        caption: "12  FAULT: ring beacon, grip chase, buttons wig-wag with its side",
     },
     Scene {
         from: 51.6,
@@ -452,15 +455,12 @@ fn render_panel(photo: &[[f32; 3]], glow: &Glow, leds: &StickLeds, out: &mut [[f
     out.copy_from_slice(photo);
     let shown = shown_leds(leds);
     let side = (glow.radius * 2 + 1) as usize;
-    for (i, px) in PHOTO_PX.iter().enumerate() {
-        let (Some([px, py]), c) = (px, shown[i]) else {
-            continue;
-        };
+    for (&[px, py], c) in PHOTO_PX.iter().zip(shown) {
         if c.max_channel() <= 0.0 {
             continue;
         }
-        let cx = *px as i32 - CROP_X as i32;
-        let cy = *py as i32 - CROP_Y as i32;
+        let cx = px as i32 - CROP_X as i32;
+        let cy = py as i32 + PAD_Y as i32;
         for dy in -glow.radius..=glow.radius {
             let y = cy + dy;
             if y < 0 || y >= PANEL_H as i32 {
@@ -737,13 +737,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let photo = Pixmap::load_png(&photo_path)?;
     let mut base = vec![[0.0f32; 3]; PANEL_W * PANEL_H];
-    for y in 0..PANEL_H {
+    for y in 0..PHOTO_H {
         for x in 0..PANEL_W {
-            let p = photo
-                .pixel((CROP_X + x) as u32, (CROP_Y + y) as u32)
-                .unwrap();
+            let p = photo.pixel((CROP_X + x) as u32, y as u32).unwrap();
             let lin = |v: u8| srgb_to_linear(f32::from(v) / 255.0) * PHOTO_DARKEN;
-            base[y * PANEL_W + x] = [lin(p.red()), lin(p.green()), lin(p.blue())];
+            base[(PAD_Y + y) * PANEL_W + x] = [lin(p.red()), lin(p.green()), lin(p.blue())];
         }
     }
 
@@ -845,6 +843,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 [255, 255, 255, 220],
             );
             draw_dial(&mut pixmap, &font, *role, &inp, ox, TOP as f32);
+            for i in [5, 6] {
+                let [px, py] = PHOTO_PX[i];
+                font.text(
+                    &mut pixmap,
+                    &i.to_string(),
+                    ox + px - CROP_X as f32 - 7.0,
+                    (TOP + PAD_Y) as f32 + py - 22.0,
+                    24.0,
+                    [150, 138, 80, 255],
+                );
+            }
         }
         let scene = SCENES.iter().rev().find(|s| t >= s.from).unwrap();
         font.text(
