@@ -29,8 +29,6 @@ pub enum Look {
     Waiting,
     Dialog,
     DialogPrimary,
-    /// Over the 3D view, readable on light carpet and dark sky.
-    Overlay,
     /// A fixed fill, darkened 25% while pressed (alliance toggle).
     Solid(Rgba),
 }
@@ -151,24 +149,6 @@ impl RenderOnce for Btn {
             }
             Look::Dialog => BLACK,
             Look::DialogPrimary => ACCENT,
-            Look::Overlay => {
-                fg = alpha(WHITE, 0.85);
-                if down {
-                    Rgba {
-                        r: 0.16,
-                        g: 0.16,
-                        b: 0.16,
-                        a: 0.92,
-                    }
-                } else {
-                    Rgba {
-                        r: 0.08,
-                        g: 0.08,
-                        b: 0.08,
-                        a: 0.78,
-                    }
-                }
-            }
             Look::Solid(c) => {
                 if down {
                     darken(c, 0.25)
@@ -186,7 +166,6 @@ impl RenderOnce for Btn {
             Look::Dark | Look::Accent | Look::Waiting | Look::Solid(_) => (10.0, 4.0),
             Look::Dialog | Look::DialogPrimary => (16.0, 8.0),
             Look::Primary => (32.0, 0.0),
-            _ => (24.0, 0.0),
         };
         let font = self.font;
         let mut el = div()
@@ -207,10 +186,8 @@ impl RenderOnce for Btn {
             .whitespace_nowrap()
             .when_some(border, |d, c| d.border(u(4.)).border_color(c));
         // A fixed size is a minimum, as a Godot Control's custom_minimum_size:
-        // the style's padding around the content can still widen it. The
-        // overlay buttons are placed by their right edge and stay fixed.
+        // the style's padding around the content can still widen it.
         el = match self.size {
-            Some((w, h)) if self.look == Look::Overlay => el.w(u(w)).h(u(h)),
             Some((w, h)) => el.min_w(u(w)).h(u(h)).px(u(pad_x)),
             None => el.px(u(pad_x)).py(u(pad_y)),
         };

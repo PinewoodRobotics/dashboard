@@ -17,7 +17,6 @@ use super::kit::{AMBER, Btn, Look, RADIUS, ZINC_950, note};
 use super::scrub::{self, ScrubLayout, kind_color, scrub_bar, short_name};
 use crate::autos::AutoService;
 use crate::icons::lucide;
-use crate::input::{self, Phase};
 use crate::theme::{
     ACCENT, BLACK, INTER, WHITE, ZINC_300, ZINC_400, ZINC_500, ZINC_600, alpha, hex, lerp_rgba,
     tabular, touch_weight, u,
@@ -35,10 +34,8 @@ const BUTTON_H: f32 = 56.0;
 const CONTROLS_H: f32 = CHIPS_H + scrub::MAX_H + BUTTON_H + 4.0 * GAP;
 const NO_PATH: &str = "No path: the robot stays where it starts. Its commands still run.";
 
-/// Per-tab preview state: how far the view was dragged, and the event feed.
+/// Per-tab preview state: the scrub layout and the event feed.
 pub struct PreviewState {
-    pub pan: Point<f32>,
-    drag_from: Option<(Point<f32>, Point<f32>)>,
     layout_for: String,
     layout: Rc<ScrubLayout>,
     last_t: f64,
@@ -48,24 +45,11 @@ pub struct PreviewState {
 impl Default for PreviewState {
     fn default() -> Self {
         Self {
-            pan: point(0.0, 0.0),
-            drag_from: None,
             layout_for: String::new(),
             layout: Rc::new(ScrubLayout::default()),
             last_t: 0.0,
             feed: None,
         }
-    }
-}
-
-impl PreviewState {
-    /// The view was moved off its framing, so reset-view shows.
-    pub fn user_moved(&self) -> bool {
-        self.pan.x.abs() > 0.5 || self.pan.y.abs() > 0.5
-    }
-
-    fn reset_view(&mut self) {
-        self.pan = point(0.0, 0.0);
     }
 }
 
@@ -215,16 +199,11 @@ pub fn render(
     if clock.playing || feed.is_some() {
         window.request_animation_frame();
     }
-    let (pan, moved) = {
-        let st = state.read(cx);
-        (st.pan, st.user_moved())
-    };
-
     let picture = match image {
         Some(img_data) => img(ImageSource::Render(img_data))
             .absolute()
-            .left(u(pan.x))
-            .top(u(pan.y))
+            .top_0()
+            .left_0()
             .size_full()
             .object_fit(ObjectFit::Contain)
             .into_any_element(),
@@ -242,32 +221,13 @@ pub fn render(
             .into_any_element(),
     };
 
-    let drag_state = state.clone();
     let stage_view = div()
-        .id(("auto-stage", key))
         .absolute()
         .top_0()
         .left_0()
         .size_full()
         .overflow_hidden()
-        .child(picture)
-        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            input::veto_swipe(window);
-            let p = input::pointer(Phase::Down, e.position, window).pos;
-            drag_state.update(cx, |s, _| s.drag_from = Some((p, s.pan)));
-            let st = drag_state.clone();
-            input::capture(window, move |p, _, cx| {
-                st.update(cx, |s, cx| {
-                    if let Some((from, pan0)) = s.drag_from {
-                        s.pan = point(pan0.x + p.pos.x - from.x, pan0.y + p.pos.y - from.y);
-                        cx.notify();
-                    }
-                    if matches!(p.phase, Phase::Up | Phase::Cancel) {
-                        s.drag_from = None;
-                    }
-                });
-            });
-        });
+        .child(picture);
 
     let aim_label = if frame
         .as_ref()
@@ -326,17 +286,6 @@ pub fn render(
     });
     let chips = chips.children(feed_text);
 
-    let reset_state = state.clone();
-    let reset_button = Btn::new(("auto-reset-view", key), Look::Overlay)
-        .icon("locate-fixed")
-        .font(24.)
-        .size(BUTTON_H, BUTTON_H)
-        .on_tap(move |_, cx| {
-            reset_state.update(cx, |s, cx| {
-                s.reset_view();
-                cx.notify();
-            })
-        });
     let notes_col = div()
         .absolute()
         .left(u(8.))
@@ -357,17 +306,7 @@ pub fn render(
         .min_h_0()
         .child(stage_view)
         .child(notes_col)
-        .children(start_chip.map(|c| div().absolute().left(u(8.)).top(u(8.)).child(c)))
-        .when(moved, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(u(8.))
-                    .right(u(8.))
-                    .occlude()
-                    .child(reset_button),
-            )
-        });
+        .children(start_chip.map(|c| div().absolute().left(u(8.)).top(u(8.)).child(c)));
 
     let scrub = scrub_bar(("auto-scrub", key), svc.clone(), layout.clone(), window, cx);
 
