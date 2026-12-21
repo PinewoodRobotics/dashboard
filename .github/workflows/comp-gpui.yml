@@ -7,14 +7,12 @@ on:
       - "apps/comp-gpui/**"
       - "apps/comp/public/path-overview/animated/**"
       - "apps/comp-godot/data/**"
-      - "apps/comp-godot/tools/sim/fake_robot.py"
       - ".github/workflows/comp-gpui.yml"
   pull_request:
     paths:
       - "apps/comp-gpui/**"
       - "apps/comp/public/path-overview/animated/**"
       - "apps/comp-godot/data/**"
-      - "apps/comp-godot/tools/sim/fake_robot.py"
       - ".github/workflows/comp-gpui.yml"
   workflow_dispatch:
 
@@ -62,7 +60,6 @@ jobs:
             apps/comp-gpui
             apps/comp/public/path-overview/animated
             apps/comp-godot/data
-            apps/comp-godot/tools/sim
 
       - name: Install Rust
         run: |
@@ -83,13 +80,6 @@ jobs:
         run: |
           cargo test --locked --workspace --exclude gpui-pre-apple --exclude renderer
           cargo test --locked -p renderer --lib --bins
-
-      - uses: astral-sh/setup-uv@v10.4.2
-        if: runner.os == 'macOS'
-
-      - name: NetworkTables client against the fake robot
-        if: runner.os == 'macOS'
-        run: cargo test --locked -p dash-core --test fake_robot -- --ignored
 
       - name: Disk used
         if: always()

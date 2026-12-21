@@ -95,7 +95,7 @@ path-overview GIFs or `apps/comp-godot/data`:
 
 - **Tests** on macOS and Windows x64: `cargo test` for the workspace, minus `gpui-pre-apple` (its
   own tests include fonts that are not vendored) and `renderer`'s `shared_slots` test (it needs a
-  GPU). On macOS the ignored `fake_robot` tests also run, against the fake robot on 127.0.0.1.
+  GPU).
 - **Builds** of `aarch64-apple-darwin` on `macos-15`, `x86_64-pc-windows-msvc` on `windows-2025`
   and `aarch64-pc-windows-msvc` on `windows-11-arm`, each bundled as above with DXC from Microsoft's
   DirectXShaderCompiler release (version and checksum pinned in the workflow). The zips are
