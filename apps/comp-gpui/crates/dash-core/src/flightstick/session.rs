@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::backend::{LedBackend, Scene, backend_for};
+use super::backend::{LedBackend, Pacing, Scene, backend_for};
 use super::input::{FLAG_LED_OVERRIDE, INPUT_LEN, InputLayout, StatusBoard, page};
 use super::report::{ALIASED_BYTE, OutReport, aliases_input_report, led_release, next_token};
 use crate::dash::{DriveState, Link};
@@ -112,10 +112,10 @@ pub struct Session<T: Transport> {
     notes: Vec<String>,
 }
 
-/// Frames sent since the robot last changed between enabled and not, for the log.
+/// Frames sent since the pacing last changed, for the log.
 #[derive(Clone, Copy, Debug)]
 struct Pace {
-    enabled: bool,
+    pacing: Pacing,
     since: f64,
     frames: u32,
 }
@@ -239,10 +239,10 @@ impl<T: Transport> Session<T> {
         if let Some(p) = self.pace.take() {
             let s = now - p.since;
             self.note(format!(
-                "releasing; {} frames in the last {s:.1} s ({:.1}/s, robot {})",
+                "releasing; {} frames in the last {s:.1} s ({:.1}/s, {})",
                 p.frames,
                 f64::from(p.frames) / s.max(1e-3),
-                if p.enabled { "enabled" } else { "not enabled" }
+                p.pacing.describe()
             ));
         }
         self.queue.clear();
@@ -423,11 +423,12 @@ impl<T: Transport> Session<T> {
         let reports = backend.tick(&Scene {
             now_s: now,
             enabled: robot.enabled,
-            estop: robot.drive == Some(DriveState::Estop),
+            drive: robot.drive,
             animated: &animated,
             still: &still,
         });
-        self.track_pace(now, robot.enabled, !reports.is_empty());
+        let pacing = Pacing::of(robot.enabled, robot.drive);
+        self.track_pace(now, pacing, robot, !reports.is_empty());
         if !reports.is_empty() {
             if self.confirm.is_none() && !self.confirmed {
                 self.confirm = Some(Confirm {
@@ -442,9 +443,9 @@ impl<T: Transport> Session<T> {
         self.check_confirm(now);
     }
 
-    fn track_pace(&mut self, now: f64, enabled: bool, sent: bool) {
+    fn track_pace(&mut self, now: f64, pacing: Pacing, robot: &RobotFeed, sent: bool) {
         match &mut self.pace {
-            Some(p) if p.enabled == enabled => p.frames += u32::from(sent),
+            Some(p) if p.pacing == pacing => p.frames += u32::from(sent),
             last => {
                 let before = last.map(|p| {
                     let s = now - p.since;
@@ -454,18 +455,22 @@ impl<T: Transport> Session<T> {
                         f64::from(p.frames) / s.max(1e-3)
                     )
                 });
-                let what = if enabled {
-                    "robot enabled: the still look on change and every 500 ms"
-                } else {
-                    "robot not enabled: animating at 30 Hz"
-                };
                 *last = Some(Pace {
-                    enabled,
+                    pacing,
                     since: now,
                     frames: u32::from(sent),
                 });
-                self.notes
-                    .push(format!("{what}{}", before.unwrap_or_default()));
+                let state = robot.drive.map_or("no state", DriveState::name);
+                let enabled = if robot.enabled {
+                    "enabled"
+                } else {
+                    "not enabled"
+                };
+                self.notes.push(format!(
+                    "{state}, {enabled}: {}{}",
+                    pacing.describe(),
+                    before.unwrap_or_default()
+                ));
             }
         }
     }
@@ -572,6 +577,7 @@ mod tests {
         acks: bool,
         queued: VecDeque<[u8; INPUT_LEN]>,
         written: Vec<(u8, u8)>,
+        reports: Vec<OutReport>,
     }
 
     impl FakeStick {
@@ -646,6 +652,7 @@ mod tests {
             );
             assert_ne!(report[ALIASED_BYTE], 0x01, "byte 32 never 01");
             self.written.push((report[2], report[3]));
+            self.reports.push(*report);
             if report[2] == LED_SET {
                 self.accepted = self.accepted.wrapping_add(1);
                 if report[3] & 0x20 != 0 {
@@ -924,23 +931,64 @@ mod tests {
     }
 
     #[test]
-    fn enabled_sends_a_few_frames_a_second_and_disabled_animates() {
+    fn human_is_still_self_driving_animates_at_20_hz_and_disabled_at_30() {
         let mut b = Bench::new(FakeStick::f2(4));
         b.robot.drive = Some(DriveState::Human);
         b.robot.enabled = true;
         b.run(2.0);
-        let before = b.written().len();
-        b.run(3.0);
-        let enabled_frames = (b.written().len() - before) / 3;
-        assert!(
-            (5..=8).contains(&enabled_frames),
-            "{enabled_frames} frames in 3 s"
-        );
+        let frames_in = |b: &mut Bench, s: f64| {
+            let before = b.written().len();
+            b.run(s);
+            (b.written().len() - before) / 3
+        };
+        let human = frames_in(&mut b, 3.0);
+        assert!((5..=8).contains(&human), "{human} frames in 3 s of HUMAN");
+        b.robot.drive = Some(DriveState::Fsd);
+        b.run(0.5);
+        let fsd = frames_in(&mut b, 3.0);
+        assert!((55..=61).contains(&fsd), "{fsd} frames in 3 s of FSD");
         b.robot.drive = Some(DriveState::Hold);
         b.robot.enabled = false;
-        let before = b.written().len();
+        b.run(0.5);
+        let hold = frames_in(&mut b, 3.0);
+        assert!((85..=91).contains(&hold), "{hold} frames in 3 s of HOLD");
+        assert!(b.logged("FSD, enabled: animating at 20 Hz"), "{:?}", b.log);
+        assert!(b.logged("HUMAN, enabled: the still look on change and every 500 ms"));
+    }
+
+    #[test]
+    fn a_takeover_from_fsd_sends_the_still_green_frame_first() {
+        let mut b = Bench::new(FakeStick::f2(4));
+        b.robot.drive = Some(DriveState::Fsd);
+        b.robot.enabled = true;
+        b.robot.motion = Some(RobotMotion {
+            vx: 2.0,
+            vy: 0.0,
+            heading: 0.0,
+            omega: 1.0,
+        });
         b.run(3.0);
-        let frames = (b.written().len() - before) / 3;
-        assert!(frames >= 80, "{frames} frames in 3 s of HOLD");
+        b.s.transport.emit();
+        b.s.poll(b.t, &b.robot, true);
+        let before = b.s.transport.reports.len();
+        b.robot.drive = Some(DriveState::Human);
+        b.s.transport.emit();
+        b.s.poll(b.t, &b.robot, true);
+        b.run(0.3);
+        let after = &b.s.transport.reports[before..];
+        assert!(after.len() >= 3);
+        let green = crate::stick_led::device_rgb(
+            crate::stick_led::tuning::green().at_level(crate::stick_led::tuning::HUMAN_LEVEL),
+        );
+        let frame = crate::flightstick::report::led_frame(
+            &[green; crate::stick_led::LED_COUNT],
+            crate::flightstick::backend::TTL,
+        );
+        assert_eq!(
+            after[..3],
+            frame,
+            "the first frame after the takeover is the still green"
+        );
+        assert!(after.chunks(3).all(|f| f == frame), "and it stays still");
     }
 }
