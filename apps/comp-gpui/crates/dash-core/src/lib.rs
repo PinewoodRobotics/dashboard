@@ -8,3 +8,4 @@ pub mod path_ahead;
 pub mod playback;
 pub mod settings;
 pub mod ui_state;
+pub mod wpilog;

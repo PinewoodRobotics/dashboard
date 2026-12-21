@@ -5,6 +5,7 @@ pub mod auto_select;
 pub mod clock;
 pub mod command;
 pub mod model;
+pub mod replay;
 pub mod time_format;
 pub mod wire;
 

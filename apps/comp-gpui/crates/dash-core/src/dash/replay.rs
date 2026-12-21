@@ -1,0 +1,453 @@
+//! A recorded run as the `/dash` values the model was fed: the `NT:` entries of ntcore's
+//! NT-to-DataLog logger, in timestamp order. Each recorded timestamp is both the value's server
+//! time and its arrival, so the model at any moment is the one a dashboard had then, and the same
+//! whether reached by playing or by seeking.
+
+use std::sync::Arc;
+
+use super::model::DashModel;
+use super::wire::{self, DashState, Drive, DriveState};
+use crate::nt::NtValue;
+use crate::wpilog::{self, WpiLog};
+
+const NT_PREFIX: &str = "NT:";
+const KEYFRAME_US: i64 = 2_000_000;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Recorded {
+    at_us: i64,
+    topic: usize,
+    value: NtValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Topic {
+    pub name: String,
+    pub type_str: String,
+    pub records: usize,
+}
+
+/// Who drove from one time to the next, for a timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriveSpan {
+    pub from_us: i64,
+    pub to_us: i64,
+    pub state: DriveState,
+}
+
+#[derive(Debug)]
+pub struct Replay {
+    pub header: String,
+    pub truncated: bool,
+    pub topics: Vec<Topic>,
+    pub start_us: i64,
+    pub end_us: i64,
+    records: Vec<Recorded>,
+    /// The model just after `at_us` with the index of the first record past it.
+    keyframes: Vec<(i64, usize, DashModel)>,
+    spans: Vec<DriveSpan>,
+}
+
+fn is_dash(topic: &str) -> bool {
+    topic.starts_with(wire::PREFIX) || topic.starts_with(wire::SCHEMA_PREFIX)
+}
+
+impl Replay {
+    pub fn open(path: &std::path::Path) -> std::io::Result<Arc<Self>> {
+        let log = WpiLog::read(path)?;
+        let replay = Self::from_log(&log);
+        if replay.records.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the log has no /dash values",
+            ));
+        }
+        Ok(Arc::new(replay))
+    }
+
+    pub fn from_log(log: &WpiLog) -> Self {
+        let mut topics = Vec::new();
+        let mut of_entry = vec![None; log.entries.len()];
+        for (i, e) in log.entries.iter().enumerate() {
+            let Some(name) = e.name.strip_prefix(NT_PREFIX).filter(|n| is_dash(n)) else {
+                continue;
+            };
+            let type_str = wpilog::nt_type(&e.type_str).to_owned();
+            of_entry[i] = Some(
+                topics
+                    .iter()
+                    .position(|t: &Topic| t.name == name && t.type_str == type_str)
+                    .unwrap_or_else(|| {
+                        topics.push(Topic {
+                            name: name.to_owned(),
+                            type_str,
+                            records: 0,
+                        });
+                        topics.len() - 1
+                    }),
+            );
+        }
+        let mut records: Vec<Recorded> = log
+            .records
+            .iter()
+            .filter_map(|r| {
+                let topic = of_entry[r.entry]?;
+                let value = log.value(r).unwrap_or_else(|| NtValue::Raw(log.payload(r).to_vec()));
+                Some(Recorded {
+                    at_us: r.timestamp_us,
+                    topic,
+                    value,
+                })
+            })
+            .collect();
+        records.sort_by_key(|r| r.at_us);
+        for r in &records {
+            topics[r.topic].records += 1;
+        }
+        let start_us = records.first().map_or(0, |r| r.at_us);
+        let end_us = records.last().map_or(start_us, |r| r.at_us);
+        let mut replay = Self {
+            header: log.header.clone(),
+            truncated: log.truncated,
+            topics,
+            start_us,
+            end_us,
+            records,
+            keyframes: Vec::new(),
+            spans: Vec::new(),
+        };
+        replay.spans = replay.drive_spans();
+        replay.keyframes = replay.make_keyframes();
+        replay
+    }
+
+    pub fn duration_us(&self) -> i64 {
+        self.end_us - self.start_us
+    }
+
+    pub fn records(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn spans(&self) -> &[DriveSpan] {
+        &self.spans
+    }
+
+    fn fresh(&self) -> DashModel {
+        let mut m = DashModel::new();
+        m.step(self.start_us);
+        m.set_connected(true);
+        m
+    }
+
+    fn make_keyframes(&self) -> Vec<(i64, usize, DashModel)> {
+        let mut m = self.fresh();
+        let mut next = 0;
+        let mut out = vec![(self.start_us, next, m.clone())];
+        let mut at = self.start_us;
+        while at < self.end_us {
+            let to = at + KEYFRAME_US;
+            next = self.feed(&mut m, next, to);
+            out.push((to, next, m.clone()));
+            at = to;
+        }
+        out
+    }
+
+    fn after(&self, at_us: i64) -> usize {
+        self.records.partition_point(|r| r.at_us <= at_us)
+    }
+
+    /// Feeds records from index `next` up to and including `to_us`, then steps the model to
+    /// `to_us`. Returns the index of the first record left.
+    fn feed(&self, m: &mut DashModel, mut next: usize, to_us: i64) -> usize {
+        while let Some(r) = self.records.get(next).filter(|r| r.at_us <= to_us) {
+            let topic = &self.topics[r.topic];
+            m.step(r.at_us);
+            m.ingest(&topic.name, &topic.type_str, &r.value, r.at_us);
+            next += 1;
+        }
+        m.step(to_us);
+        next
+    }
+
+    /// The model as it was at `at_us`.
+    pub fn model_at(&self, at_us: i64) -> DashModel {
+        let k = self.keyframes.partition_point(|(t, _, _)| *t <= at_us).saturating_sub(1);
+        let (_, next, model) = &self.keyframes[k];
+        let mut m = model.clone();
+        self.feed(&mut m, *next, at_us);
+        m
+    }
+
+    /// Moves a model that is at `from_us` on to `to_us`, as if the records between arrived.
+    pub fn advance(&self, m: &mut DashModel, from_us: i64, to_us: i64) -> usize {
+        let first = self.after(from_us);
+        self.feed(m, first, to_us) - first
+    }
+
+    fn drive_spans(&self) -> Vec<DriveSpan> {
+        let Some(state_topic) = self.topics.iter().position(|t| t.name == wire::STATE) else {
+            return Vec::new();
+        };
+        let mut spans: Vec<DriveSpan> = Vec::new();
+        for r in self.records.iter().filter(|r| r.topic == state_topic) {
+            let NtValue::Raw(b) = &r.value else { continue };
+            let Some(DashState {
+                drive: Drive::Known(state),
+                ..
+            }) = DashState::decode(b)
+            else {
+                continue;
+            };
+            if let Some(last) = spans.last_mut() {
+                if last.state == state {
+                    continue;
+                }
+                last.to_us = r.at_us;
+            }
+            spans.push(DriveSpan {
+                from_us: r.at_us,
+                to_us: self.end_us,
+                state,
+            });
+        }
+        spans
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::dash::wire::{DashClock, DashMotion, Period, encode_path};
+    use crate::dash::{Link, PathShown};
+    use crate::wpilog::{Writer, encode_int_array, encode_string_array};
+
+    const T0: i64 = 1_797_824_784_000_000;
+
+    /// A run as the simulator's logger writes it: schemas and hello first, the drive state on
+    /// change, the clock at 1 Hz, motion at 50 Hz with a 1.2 s gap, the path at 10 Hz.
+    fn run_log(seconds: i64) -> Vec<u8> {
+        let mut w = Writer::new("test seed=0");
+        let meta = r#"{"properties":{},"source":"NT"}"#;
+        let conn = w.start("NTConnection", "json", r#"{"schema":"NTConnectionInfo","source":"NT"}"#, T0);
+        let mut schema_ids = Vec::new();
+        for s in &wire::STRUCTS {
+            let id = w.start(&format!("NT:/.schema/struct:{}", s.name), "structschema", meta, T0);
+            schema_ids.push((id, s.schema));
+        }
+        let hello = w.start("NT:/dash/hello", "int64[]", meta, T0);
+        let state = w.start("NT:/dash/state", "struct:DashState", meta, T0);
+        let clock = w.start("NT:/dash/clock", "struct:DashClock", meta, T0);
+        let motion = w.start("NT:/dash/motion", "struct:DashMotion", meta, T0);
+        let path = w.start("NT:/dash/path", "struct:DashPathPoint[]", meta, T0);
+        let options = w.start("NT:/dash/auto/options", "string[]", meta, T0);
+        let raw = w.start("debug/path_raw", "struct:DashPathPoint[]", "", T0);
+        let boot = w.start("dash_sim/boot_id", "int64", "", T0);
+        for (id, schema) in schema_ids {
+            w.record(id, T0 + 10, schema.as_bytes());
+        }
+        w.record(conn, T0 + 15, br#"{"connected":true}"#);
+        w.record(hello, T0 + 20, &encode_int_array(&[1, 0, 2026, 0, 545_817_614, 1]));
+        w.record(boot, T0 + 20, &545_817_614i64.to_le_bytes());
+        w.record(options, T0 + 30, &encode_string_array(&["Left", "Right"]));
+        let drive_at = |t: i64| match t / 1_000_000 % 30 {
+            0..8 => DriveState::Parked,
+            8..18 => DriveState::Human,
+            _ => DriveState::Fsd,
+        };
+        let mut last_drive = None;
+        for k in 0..seconds * 50 {
+            let t = k * 20_000;
+            let at = T0 + 200_000 + t;
+            let drive = drive_at(t);
+            if last_drive != Some(drive) {
+                w.record(state, at, &DashState { drive: Drive::Known(drive), is_red: Some(false) }.encode());
+                last_drive = Some(drive);
+            }
+            if k % 50 == 0 {
+                let c = DashClock { period: Period::Teleop, running: true, remaining_s: (300 - t / 1_000_000) as u16 };
+                w.record(clock, at, &c.encode());
+            }
+            let gap = (40_000_000..41_200_000).contains(&t);
+            if !gap {
+                let x = t as f32 / 1e6 * 0.1;
+                let m = DashMotion { x, y: 2.0, vx: 0.1, localized: true, ..Default::default() };
+                w.record(motion, at, &m.encode());
+            }
+            if k % 5 == 0 && drive != DriveState::Parked {
+                let points: Vec<[f32; 2]> = (0..16).map(|i| [t as f32 / 1e6 + i as f32 * 0.1, 2.0]).collect();
+                w.record(path, at, &encode_path(&points));
+                w.record(raw, at, &encode_path(&points));
+            }
+        }
+        w.into_bytes()
+    }
+
+    fn replay(seconds: i64) -> Replay {
+        Replay::from_log(&WpiLog::parse(run_log(seconds)).unwrap())
+    }
+
+    fn same(a: &DashModel, b: &DashModel) -> bool {
+        format!("{a:?}") == format!("{b:?}")
+    }
+
+    #[test]
+    fn only_dash_topics_are_kept_with_nt_types() {
+        let r = replay(60);
+        let topics: Vec<(&str, &str)> = r.topics.iter().map(|t| (t.name.as_str(), t.type_str.as_str())).collect();
+        assert!(topics.contains(&("/dash/hello", "int[]")));
+        assert!(topics.contains(&("/.schema/struct:DashMotion", "structschema")));
+        assert!(!topics.iter().any(|(n, _)| n.contains("path_raw") || n.contains("boot_id") || n.contains("NTConnection")));
+        let m = r.model_at(r.start_us + 10_000_000);
+        assert_eq!(m.hello().map(|h| h.boot_id), Some(545_817_614));
+        assert_eq!(m.drive_state(), Some(DriveState::Human));
+        assert_eq!(m.auto_options().unwrap(), ["Left", "Right"]);
+        assert_eq!(m.faults().count(), 0, "the schemas match");
+        assert!(m.is_live());
+    }
+
+    #[test]
+    fn seeking_gives_the_model_of_that_moment() {
+        let r = replay(90);
+        let mut at = r.start_us;
+        let mut played = r.model_at(at);
+        let mut checked = 0;
+        while at < r.end_us {
+            let to = at + 16_667;
+            r.advance(&mut played, at, to);
+            at = to;
+            if (at - r.start_us) % 1_000_000 < 16_667 {
+                assert!(same(&played, &r.model_at(at)), "at {}", at - r.start_us);
+                checked += 1;
+            }
+        }
+        assert!(checked >= 85);
+
+        let early = r.model_at(r.start_us + 41_000_000);
+        assert_eq!(early.link(), Link::Stale, "inside the gap in motion");
+        assert_eq!(early.path_shown(), PathShown::Nothing);
+        let after_gap = r.model_at(r.start_us + 41_500_000);
+        assert!(after_gap.is_live());
+        let back = r.model_at(r.start_us + 5_000_000);
+        assert_eq!(back.drive_state(), Some(DriveState::Parked), "nothing from later leaks back");
+        assert!(back.path().is_none());
+        assert!((back.motion().unwrap().value.x - 0.48).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_three_minute_log_seeks_fast() {
+        let r = replay(180);
+        assert!(r.records() > 10_000);
+        let started = Instant::now();
+        let n = 200;
+        for i in 0..n {
+            let at = r.start_us + (i * 7_919_000) % r.duration_us();
+            std::hint::black_box(r.model_at(at));
+        }
+        let each = started.elapsed() / n as u32;
+        assert!(each.as_millis() < 20, "{each:?} per seek");
+    }
+
+    #[test]
+    fn drive_spans_cover_the_run() {
+        let r = replay(60);
+        let states: Vec<DriveState> = r.spans().iter().map(|s| s.state).collect();
+        use DriveState::*;
+        assert_eq!(states, [Parked, Human, Fsd, Parked, Human, Fsd]);
+        assert_eq!(r.spans()[0].from_us, T0 + 200_000);
+        assert_eq!(r.spans().last().unwrap().to_us, r.end_us);
+        for pair in r.spans().windows(2) {
+            assert_eq!(pair[0].to_us, pair[1].from_us);
+        }
+    }
+
+    #[test]
+    fn a_truncated_log_replays_what_it_has() {
+        let bytes = run_log(30);
+        let whole = Replay::from_log(&WpiLog::parse(bytes.clone()).unwrap());
+        let cut = Replay::from_log(&WpiLog::parse(bytes[..bytes.len() * 2 / 3 + 3].to_vec()).unwrap());
+        assert!(cut.truncated && !whole.truncated);
+        assert!(cut.end_us < whole.end_us && cut.records() < whole.records());
+        assert!(same(&cut.model_at(cut.end_us - 1), &whole.model_at(cut.end_us - 1)));
+    }
+
+    fn sample_path() -> Option<std::path::PathBuf> {
+        let path = std::env::var_os("PWRUP_SAMPLE_WPILOG").map(std::path::PathBuf::from).unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.specs/pwrdrive/sample_seed1.wpilog")
+        });
+        if path.exists() {
+            Some(path)
+        } else {
+            eprintln!("skipped: no sample log at {} (set PWRUP_SAMPLE_WPILOG)", path.display());
+            None
+        }
+    }
+
+    #[test]
+    fn the_simulators_sample_log() {
+        let Some(path) = sample_path() else { return };
+        let log = WpiLog::read(&path).unwrap();
+        assert!(!log.truncated);
+        assert_eq!(log.skipped, 0);
+        let count = |name: &str| log.find(name).map_or(0, |e| log.records_of(e).count());
+        for (name, n) in [
+            ("NT:/dash/hello", 1),
+            ("NT:/dash/state", 4),
+            ("NT:/dash/clock", 87),
+            ("NT:/dash/motion", 4416),
+            ("NT:/dash/path", 860),
+            ("NT:/dash/auto/options", 1),
+            ("NT:/dash/auto/selected", 1),
+            ("NT:/dash/ack", 0),
+            ("NT:/.schema/struct:DashMotion", 1),
+        ] {
+            assert_eq!(count(name), n, "{name}");
+        }
+        for e in 0..log.entries.len() {
+            let ts: Vec<i64> = log.records_of(e).map(|r| r.timestamp_us).collect();
+            assert!(ts.windows(2).all(|w| w[0] <= w[1]), "{} goes back in time", log.entries[e].name);
+        }
+        let first = |name: &str| log.value(log.records_of(log.find(name).unwrap()).next().unwrap()).unwrap();
+        let NtValue::Raw(b) = first("NT:/dash/motion") else { panic!() };
+        let m = DashMotion::decode(&b).unwrap();
+        assert!(m.localized && (0.0..17.6).contains(&m.x) && (0.0..8.1).contains(&m.y));
+        let NtValue::Raw(b) = first("NT:/dash/path") else { panic!() };
+        assert_eq!(wire::decode_path(&b).unwrap().len(), 16);
+        let NtValue::Raw(b) = first("NT:/dash/state") else { panic!() };
+        assert_eq!(DashState::decode(&b).unwrap().drive, Drive::Known(DriveState::Parked));
+        for s in &wire::STRUCTS {
+            let NtValue::Raw(b) = first(&format!("NT:/.schema/struct:{}", s.name)) else { panic!() };
+            assert!(wire::same_schema(std::str::from_utf8(&b).unwrap(), s.schema), "{}", s.name);
+        }
+
+        let r = Replay::from_log(&log);
+        assert!((r.duration_us() as f64 / 1e6 - 94.0).abs() < 0.5, "{}", r.duration_us());
+        use DriveState::*;
+        let states: Vec<DriveState> = r.spans().iter().map(|s| s.state).collect();
+        assert_eq!(states, [Parked, Human, Fsd, Human]);
+        let mid_fsd = r.spans()[2].from_us + 20_000_000;
+        let m = r.model_at(mid_fsd);
+        assert_eq!(m.drive_state(), Some(Fsd));
+        assert!(m.is_live() && m.has_fsd());
+        assert!(matches!(m.path_shown(), PathShown::Rolling(p) if p.len() == 16));
+        assert_eq!(m.faults().count(), 0);
+        let started = Instant::now();
+        for i in 0..50 {
+            std::hint::black_box(r.model_at(r.start_us + i * 1_877_000));
+        }
+        assert!(started.elapsed().as_millis() < 500, "{:?} for 50 seeks", started.elapsed());
+
+        let bytes = std::fs::read(&path).unwrap();
+        for cut in [bytes.len() / 3, bytes.len() / 2 + 7, bytes.len() - 1] {
+            let log = WpiLog::parse(bytes[..cut].to_vec()).unwrap();
+            assert!(log.truncated, "cut at {cut}");
+            let short = Replay::from_log(&log);
+            assert!(short.end_us <= r.end_us);
+            let at = short.end_us - 1;
+            assert!(same(&short.model_at(at), &r.model_at(at)), "cut at {cut}");
+        }
+    }
+}
