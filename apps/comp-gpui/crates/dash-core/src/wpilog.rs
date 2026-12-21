@@ -38,7 +38,12 @@ impl std::fmt::Display for ReadError {
         match self {
             ReadError::NotAWpilog => f.write_str("not a WPILib data log"),
             ReadError::UnsupportedVersion(v) => {
-                write!(f, "data log version {}.{} is not supported", v >> 8, v & 0xff)
+                write!(
+                    f,
+                    "data log version {}.{} is not supported",
+                    v >> 8,
+                    v & 0xff
+                )
             }
         }
     }
@@ -76,7 +81,12 @@ impl Cursor<'_> {
 
     fn uint(&mut self, n: usize) -> Option<u64> {
         let r = self.take(n)?;
-        Some(self.b[r].iter().rev().fold(0u64, |v, &b| (v << 8) | u64::from(b)))
+        Some(
+            self.b[r]
+                .iter()
+                .rev()
+                .fold(0u64, |v, &b| (v << 8) | u64::from(b)),
+        )
     }
 
     fn u32(&mut self) -> Option<u32> {
@@ -140,7 +150,12 @@ impl WpiLog {
         Ok(log)
     }
 
-    fn control(&mut self, bytes: &[u8], payload: Range<usize>, open: &mut HashMap<u32, usize>) -> Option<()> {
+    fn control(
+        &mut self,
+        bytes: &[u8],
+        payload: Range<usize>,
+        open: &mut HashMap<u32, usize>,
+    ) -> Option<()> {
         let mut c = Cursor {
             b: &bytes[..payload.end],
             at: payload.start,
@@ -297,10 +312,13 @@ impl Writer {
             len(payload.len() as u64, 4),
             len(timestamp_us as u64, 8),
         );
-        self.out.push(((il - 1) | ((sl - 1) << 2) | ((tl - 1) << 4)) as u8);
+        self.out
+            .push(((il - 1) | ((sl - 1) << 2) | ((tl - 1) << 4)) as u8);
         self.out.extend_from_slice(&id.to_le_bytes()[..il]);
-        self.out.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..sl]);
-        self.out.extend_from_slice(&(timestamp_us as u64).to_le_bytes()[..tl]);
+        self.out
+            .extend_from_slice(&(payload.len() as u32).to_le_bytes()[..sl]);
+        self.out
+            .extend_from_slice(&(timestamp_us as u64).to_le_bytes()[..tl]);
         self.out.extend_from_slice(payload);
     }
 
@@ -348,18 +366,37 @@ mod tests {
         assert_eq!(log.header, "hdr");
         assert_eq!(log.version, 0x0100);
         assert!(!log.truncated);
-        assert_eq!(log.skipped, 2, "an unknown id and a record after its finish");
-        let names: Vec<(&str, &str)> = log.entries.iter().map(|e| (e.name.as_str(), e.type_str.as_str())).collect();
+        assert_eq!(
+            log.skipped, 2,
+            "an unknown id and a record after its finish"
+        );
+        let names: Vec<(&str, &str)> = log
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.type_str.as_str()))
+            .collect();
         assert_eq!(
             names,
-            [("NT:/dash/hello", "int64[]"), ("NT:/dash/auto/options", "string[]"), ("flag", "boolean"), ("flag", "double")]
+            [
+                ("NT:/dash/hello", "int64[]"),
+                ("NT:/dash/auto/options", "string[]"),
+                ("flag", "boolean"),
+                ("flag", "double")
+            ]
         );
-        let values: Vec<(i64, NtValue)> = log.records.iter().map(|r| (r.timestamp_us, log.value(r).unwrap())).collect();
+        let values: Vec<(i64, NtValue)> = log
+            .records
+            .iter()
+            .map(|r| (r.timestamp_us, log.value(r).unwrap()))
+            .collect();
         assert_eq!(
             values,
             [
                 (1_000, NtValue::IntArray(vec![1, 0, 2026, 0, 77, 1])),
-                (70_000, NtValue::StringArray(vec!["Left".into(), "Right".into()])),
+                (
+                    70_000,
+                    NtValue::StringArray(vec!["Left".into(), "Right".into()])
+                ),
                 (0x1_0000_0000, NtValue::Bool(true)),
                 (0x1_0000_0004, NtValue::Double(2.5)),
             ]
@@ -406,19 +443,31 @@ mod tests {
 
     #[test]
     fn refuses_other_files() {
-        assert_eq!(WpiLog::parse(b"not a log at all".to_vec()).unwrap_err(), ReadError::NotAWpilog);
+        assert_eq!(
+            WpiLog::parse(b"not a log at all".to_vec()).unwrap_err(),
+            ReadError::NotAWpilog
+        );
         let mut b = small();
         b[7] = 2;
-        assert_eq!(WpiLog::parse(b).unwrap_err(), ReadError::UnsupportedVersion(0x0200));
+        assert_eq!(
+            WpiLog::parse(b).unwrap_err(),
+            ReadError::UnsupportedVersion(0x0200)
+        );
     }
 
     #[test]
     fn values_of_each_type() {
-        assert_eq!(decode("float", &1.5f32.to_le_bytes()), Some(NtValue::Double(1.5)));
+        assert_eq!(
+            decode("float", &1.5f32.to_le_bytes()),
+            Some(NtValue::Double(1.5))
+        );
         assert_eq!(decode("int64", &[1, 0, 0]), None);
         assert_eq!(decode("int64[]", &[0; 12]), None);
         assert_eq!(decode("string[]", &[2, 0, 0, 0, 1, 0, 0, 0, b'a']), None);
-        assert_eq!(decode("struct:DashState", &[3, 1]), Some(NtValue::Raw(vec![3, 1])));
+        assert_eq!(
+            decode("struct:DashState", &[3, 1]),
+            Some(NtValue::Raw(vec![3, 1]))
+        );
         assert_eq!(decode("json", b"{}"), Some(NtValue::String("{}".into())));
         assert_eq!(nt_type("int64[]"), "int[]");
         assert_eq!(nt_type("struct:DashMotion"), "struct:DashMotion");

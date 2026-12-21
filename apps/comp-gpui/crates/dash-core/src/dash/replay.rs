@@ -92,7 +92,9 @@ impl Replay {
             .iter()
             .filter_map(|r| {
                 let topic = of_entry[r.entry]?;
-                let value = log.value(r).unwrap_or_else(|| NtValue::Raw(log.payload(r).to_vec()));
+                let value = log
+                    .value(r)
+                    .unwrap_or_else(|| NtValue::Raw(log.payload(r).to_vec()));
                 Some(Recorded {
                     at_us: r.timestamp_us,
                     topic,
@@ -173,7 +175,10 @@ impl Replay {
 
     /// The model as it was at `at_us`.
     pub fn model_at(&self, at_us: i64) -> DashModel {
-        let k = self.keyframes.partition_point(|(t, _, _)| *t <= at_us).saturating_sub(1);
+        let k = self
+            .keyframes
+            .partition_point(|(t, _, _)| *t <= at_us)
+            .saturating_sub(1);
         let (_, next, model) = &self.keyframes[k];
         let mut m = model.clone();
         self.feed(&mut m, *next, at_us);
@@ -232,10 +237,20 @@ mod tests {
     fn run_log(seconds: i64) -> Vec<u8> {
         let mut w = Writer::new("test seed=0");
         let meta = r#"{"properties":{},"source":"NT"}"#;
-        let conn = w.start("NTConnection", "json", r#"{"schema":"NTConnectionInfo","source":"NT"}"#, T0);
+        let conn = w.start(
+            "NTConnection",
+            "json",
+            r#"{"schema":"NTConnectionInfo","source":"NT"}"#,
+            T0,
+        );
         let mut schema_ids = Vec::new();
         for s in &wire::STRUCTS {
-            let id = w.start(&format!("NT:/.schema/struct:{}", s.name), "structschema", meta, T0);
+            let id = w.start(
+                &format!("NT:/.schema/struct:{}", s.name),
+                "structschema",
+                meta,
+                T0,
+            );
             schema_ids.push((id, s.schema));
         }
         let hello = w.start("NT:/dash/hello", "int64[]", meta, T0);
@@ -250,7 +265,11 @@ mod tests {
             w.record(id, T0 + 10, schema.as_bytes());
         }
         w.record(conn, T0 + 15, br#"{"connected":true}"#);
-        w.record(hello, T0 + 20, &encode_int_array(&[1, 0, 2026, 0, 545_817_614, 1]));
+        w.record(
+            hello,
+            T0 + 20,
+            &encode_int_array(&[1, 0, 2026, 0, 545_817_614, 1]),
+        );
         w.record(boot, T0 + 20, &545_817_614i64.to_le_bytes());
         w.record(options, T0 + 30, &encode_string_array(&["Left", "Right"]));
         let drive_at = |t: i64| match t / 1_000_000 % 30 {
@@ -264,21 +283,41 @@ mod tests {
             let at = T0 + 200_000 + t;
             let drive = drive_at(t);
             if last_drive != Some(drive) {
-                w.record(state, at, &DashState { drive: Drive::Known(drive), is_red: Some(false) }.encode());
+                w.record(
+                    state,
+                    at,
+                    &DashState {
+                        drive: Drive::Known(drive),
+                        is_red: Some(false),
+                    }
+                    .encode(),
+                );
                 last_drive = Some(drive);
             }
             if k % 50 == 0 {
-                let c = DashClock { period: Period::Teleop, running: true, remaining_s: (300 - t / 1_000_000) as u16 };
+                let c = DashClock {
+                    period: Period::Teleop,
+                    running: true,
+                    remaining_s: (300 - t / 1_000_000) as u16,
+                };
                 w.record(clock, at, &c.encode());
             }
             let gap = (40_000_000..41_200_000).contains(&t);
             if !gap {
                 let x = t as f32 / 1e6 * 0.1;
-                let m = DashMotion { x, y: 2.0, vx: 0.1, localized: true, ..Default::default() };
+                let m = DashMotion {
+                    x,
+                    y: 2.0,
+                    vx: 0.1,
+                    localized: true,
+                    ..Default::default()
+                };
                 w.record(motion, at, &m.encode());
             }
             if k % 5 == 0 && drive != DriveState::Parked {
-                let points: Vec<[f32; 2]> = (0..16).map(|i| [t as f32 / 1e6 + i as f32 * 0.1, 2.0]).collect();
+                let points: Vec<[f32; 2]> = (0..16)
+                    .map(|i| [t as f32 / 1e6 + i as f32 * 0.1, 2.0])
+                    .collect();
                 w.record(path, at, &encode_path(&points));
                 w.record(raw, at, &encode_path(&points));
             }
@@ -297,10 +336,16 @@ mod tests {
     #[test]
     fn only_dash_topics_are_kept_with_nt_types() {
         let r = replay(60);
-        let topics: Vec<(&str, &str)> = r.topics.iter().map(|t| (t.name.as_str(), t.type_str.as_str())).collect();
+        let topics: Vec<(&str, &str)> = r
+            .topics
+            .iter()
+            .map(|t| (t.name.as_str(), t.type_str.as_str()))
+            .collect();
         assert!(topics.contains(&("/dash/hello", "int[]")));
         assert!(topics.contains(&("/.schema/struct:DashMotion", "structschema")));
-        assert!(!topics.iter().any(|(n, _)| n.contains("path_raw") || n.contains("boot_id") || n.contains("NTConnection")));
+        assert!(!topics.iter().any(|(n, _)| n.contains("path_raw")
+            || n.contains("boot_id")
+            || n.contains("NTConnection")));
         let m = r.model_at(r.start_us + 10_000_000);
         assert_eq!(m.hello().map(|h| h.boot_id), Some(545_817_614));
         assert_eq!(m.drive_state(), Some(DriveState::Human));
@@ -332,7 +377,11 @@ mod tests {
         let after_gap = r.model_at(r.start_us + 41_500_000);
         assert!(after_gap.is_live());
         let back = r.model_at(r.start_us + 5_000_000);
-        assert_eq!(back.drive_state(), Some(DriveState::Parked), "nothing from later leaks back");
+        assert_eq!(
+            back.drive_state(),
+            Some(DriveState::Parked),
+            "nothing from later leaks back"
+        );
         assert!(back.path().is_none());
         assert!((back.motion().unwrap().value.x - 0.48).abs() < 0.01);
     }
@@ -368,20 +417,30 @@ mod tests {
     fn a_truncated_log_replays_what_it_has() {
         let bytes = run_log(30);
         let whole = Replay::from_log(&WpiLog::parse(bytes.clone()).unwrap());
-        let cut = Replay::from_log(&WpiLog::parse(bytes[..bytes.len() * 2 / 3 + 3].to_vec()).unwrap());
+        let cut =
+            Replay::from_log(&WpiLog::parse(bytes[..bytes.len() * 2 / 3 + 3].to_vec()).unwrap());
         assert!(cut.truncated && !whole.truncated);
         assert!(cut.end_us < whole.end_us && cut.records() < whole.records());
-        assert!(same(&cut.model_at(cut.end_us - 1), &whole.model_at(cut.end_us - 1)));
+        assert!(same(
+            &cut.model_at(cut.end_us - 1),
+            &whole.model_at(cut.end_us - 1)
+        ));
     }
 
     fn sample_path() -> Option<std::path::PathBuf> {
-        let path = std::env::var_os("PWRUP_SAMPLE_WPILOG").map(std::path::PathBuf::from).unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.specs/pwrdrive/sample_seed1.wpilog")
-        });
+        let path = std::env::var_os("PWRUP_SAMPLE_WPILOG")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../../.specs/pwrdrive/sample_seed1.wpilog")
+            });
         if path.exists() {
             Some(path)
         } else {
-            eprintln!("skipped: no sample log at {} (set PWRUP_SAMPLE_WPILOG)", path.display());
+            eprintln!(
+                "skipped: no sample log at {} (set PWRUP_SAMPLE_WPILOG)",
+                path.display()
+            );
             None
         }
     }
@@ -408,23 +467,49 @@ mod tests {
         }
         for e in 0..log.entries.len() {
             let ts: Vec<i64> = log.records_of(e).map(|r| r.timestamp_us).collect();
-            assert!(ts.windows(2).all(|w| w[0] <= w[1]), "{} goes back in time", log.entries[e].name);
+            assert!(
+                ts.windows(2).all(|w| w[0] <= w[1]),
+                "{} goes back in time",
+                log.entries[e].name
+            );
         }
-        let first = |name: &str| log.value(log.records_of(log.find(name).unwrap()).next().unwrap()).unwrap();
-        let NtValue::Raw(b) = first("NT:/dash/motion") else { panic!() };
+        let first = |name: &str| {
+            log.value(log.records_of(log.find(name).unwrap()).next().unwrap())
+                .unwrap()
+        };
+        let NtValue::Raw(b) = first("NT:/dash/motion") else {
+            panic!()
+        };
         let m = DashMotion::decode(&b).unwrap();
         assert!(m.localized && (0.0..17.6).contains(&m.x) && (0.0..8.1).contains(&m.y));
-        let NtValue::Raw(b) = first("NT:/dash/path") else { panic!() };
+        let NtValue::Raw(b) = first("NT:/dash/path") else {
+            panic!()
+        };
         assert_eq!(wire::decode_path(&b).unwrap().len(), 16);
-        let NtValue::Raw(b) = first("NT:/dash/state") else { panic!() };
-        assert_eq!(DashState::decode(&b).unwrap().drive, Drive::Known(DriveState::Parked));
+        let NtValue::Raw(b) = first("NT:/dash/state") else {
+            panic!()
+        };
+        assert_eq!(
+            DashState::decode(&b).unwrap().drive,
+            Drive::Known(DriveState::Parked)
+        );
         for s in &wire::STRUCTS {
-            let NtValue::Raw(b) = first(&format!("NT:/.schema/struct:{}", s.name)) else { panic!() };
-            assert!(wire::same_schema(std::str::from_utf8(&b).unwrap(), s.schema), "{}", s.name);
+            let NtValue::Raw(b) = first(&format!("NT:/.schema/struct:{}", s.name)) else {
+                panic!()
+            };
+            assert!(
+                wire::same_schema(std::str::from_utf8(&b).unwrap(), s.schema),
+                "{}",
+                s.name
+            );
         }
 
         let r = Replay::from_log(&log);
-        assert!((r.duration_us() as f64 / 1e6 - 94.0).abs() < 0.5, "{}", r.duration_us());
+        assert!(
+            (r.duration_us() as f64 / 1e6 - 94.0).abs() < 0.5,
+            "{}",
+            r.duration_us()
+        );
         use DriveState::*;
         let states: Vec<DriveState> = r.spans().iter().map(|s| s.state).collect();
         assert_eq!(states, [Parked, Human, Fsd, Human]);
@@ -438,7 +523,11 @@ mod tests {
         for i in 0..50 {
             std::hint::black_box(r.model_at(r.start_us + i * 1_877_000));
         }
-        assert!(started.elapsed().as_millis() < 500, "{:?} for 50 seeks", started.elapsed());
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "{:?} for 50 seeks",
+            started.elapsed()
+        );
 
         let bytes = std::fs::read(&path).unwrap();
         for cut in [bytes.len() / 3, bytes.len() / 2 + 7, bytes.len() - 1] {
