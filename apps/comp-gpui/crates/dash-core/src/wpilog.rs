@@ -179,6 +179,9 @@ impl WpiLog {
                 });
             }
             CONTROL_FINISH => {
+                if c.at != payload.end {
+                    return None;
+                }
                 open.remove(&id)?;
             }
             CONTROL_SET_METADATA => {
@@ -237,7 +240,7 @@ fn string_array(b: &[u8]) -> Option<Vec<String>> {
     for _ in 0..n {
         out.push(c.string()?);
     }
-    Some(out)
+    (c.at == b.len()).then_some(out)
 }
 
 /// A record's payload as the NT value it was: DataLog's `int64` is NT's `int`, floats widen to
@@ -471,5 +474,155 @@ mod tests {
         assert_eq!(decode("json", b"{}"), Some(NtValue::String("{}".into())));
         assert_eq!(nt_type("int64[]"), "int[]");
         assert_eq!(nt_type("struct:DashMotion"), "struct:DashMotion");
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_specs_example_bytes() {
+        let bytes = [
+            "57 50 49 4c 4f 47 00 01 00 00 00 00",
+            "20 00 1a 40 42 0f 00 01 00 00 00 04 00 00 00 74 65 73 74 05 00 00 00 69 6e 74 36 34 00 00 00 00",
+            "20 01 08 40 42 0f 03 00 00 00 00 00 00 00",
+            "20 00 18 40 42 0f 02 01 00 00 00 0f 00 00 00 7b 22 73 6f 75 72 63 65 22 3a 22 4e 54 22 7d",
+            "20 00 05 40 42 0f 01 01 00 00 00",
+            "20 01 08 40 42 0f 04 00 00 00 00 00 00 00",
+        ]
+        .map(hex)
+        .concat();
+        let log = WpiLog::parse(bytes).unwrap();
+        assert_eq!(log.header, "");
+        assert_eq!(
+            log.entries,
+            [Entry {
+                id: 1,
+                name: "test".into(),
+                type_str: "int64".into(),
+                metadata: r#"{"source":"NT"}"#.into(),
+            }]
+        );
+        let values: Vec<(i64, NtValue)> = log
+            .records
+            .iter()
+            .map(|r| (r.timestamp_us, log.value(r).unwrap()))
+            .collect();
+        assert_eq!(values, [(1_000_000, NtValue::Int(3))]);
+        assert_eq!(log.skipped, 1, "the value after the finish");
+    }
+
+    #[test]
+    fn malformed_like_wpilibs_reader() {
+        assert_eq!(
+            decode("string[]", &[1, 0, 0, 0, 1, 0, 0, 0, b'a', 0]),
+            None,
+            "bytes past the last string"
+        );
+        assert_eq!(decode("string[]", &[]), None);
+        assert_eq!(
+            decode("string[]", &[0, 0, 0, 0]),
+            Some(NtValue::StringArray(vec![]))
+        );
+        assert_eq!(decode("boolean", &[]), None);
+        assert_eq!(decode("raw", &[]), Some(NtValue::Raw(vec![])));
+        assert_eq!(decode("boolean[]", &[]), Some(NtValue::BoolArray(vec![])));
+
+        let mut w = Writer::new("");
+        let id = w.start("x", "boolean", "", 1);
+        w.record(0, 2, &[CONTROL_FINISH, id as u8, 0, 0, 0, 0]);
+        w.record(id, 3, &[1]);
+        let log = WpiLog::parse(w.into_bytes()).unwrap();
+        assert_eq!(log.skipped, 1, "a finish longer than 5 bytes");
+        assert_eq!(log.records.len(), 1);
+    }
+
+    fn canonical(v: &NtValue) -> String {
+        let f = |v: f64| format!("f{:016x}", v.to_bits());
+        let s = |v: &str| format!("s{}", hex_of(v.as_bytes()));
+        let list = |items: Vec<String>| format!("[{}]", items.join(","));
+        match v {
+            NtValue::Bool(b) => b.to_string(),
+            NtValue::Int(i) => i.to_string(),
+            NtValue::Double(d) => f(*d),
+            NtValue::String(v) => s(v),
+            NtValue::Raw(b) => format!("r{}", hex_of(b)),
+            NtValue::BoolArray(v) => list(v.iter().map(bool::to_string).collect()),
+            NtValue::IntArray(v) => list(v.iter().map(i64::to_string).collect()),
+            NtValue::DoubleArray(v) => list(v.iter().map(|&d| f(d)).collect()),
+            NtValue::StringArray(v) => list(v.iter().map(|v| s(v)).collect()),
+        }
+    }
+
+    fn hex_of(b: &[u8]) -> String {
+        b.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn unhex(s: &str) -> String {
+        let b = (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect();
+        String::from_utf8(b).unwrap()
+    }
+
+    /// `tests/fixtures/make_pyntcore_wpilog.py` wrote the log with pyntcore's `DataLogWriter`
+    /// and dumped it with WPILib's own `DataLogReader`.
+    #[test]
+    fn agrees_with_wpilibs_reader_on_a_pyntcore_log() {
+        let log =
+            WpiLog::parse(include_bytes!("../tests/fixtures/pyntcore.wpilog").to_vec()).unwrap();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut values = Vec::new();
+        let mut header = String::new();
+        for line in include_str!("../tests/fixtures/pyntcore.expected").lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            let id = || f[1].parse::<u32>().unwrap();
+            match f[0] {
+                "header" => header = unhex(f[1]),
+                "start" => entries.push(Entry {
+                    id: id(),
+                    name: unhex(f[2]),
+                    type_str: unhex(f[3]),
+                    metadata: unhex(f[4]),
+                }),
+                "meta" => {
+                    let e = entries.iter_mut().rev().find(|e| e.id == id()).unwrap();
+                    e.metadata = unhex(f[2]);
+                }
+                "finish" => {}
+                "value" => values.push((id(), f[2].parse::<i64>().unwrap(), f[3].to_owned())),
+                other => panic!("{other}"),
+            }
+        }
+        assert_eq!(log.header, header);
+        assert!(!log.truncated);
+        assert_eq!(log.skipped, 0);
+        assert_eq!(log.entries, entries);
+        let ours: Vec<(u32, i64, String)> = log
+            .records
+            .iter()
+            .map(|r| {
+                (
+                    log.entry(r).id,
+                    r.timestamp_us,
+                    canonical(&log.value(r).unwrap()),
+                )
+            })
+            .collect();
+        assert_eq!(ours, values);
+        assert!(
+            log.entries
+                .iter()
+                .any(|e| e.name == "NT:/.schema/struct:Translation2d"
+                    && e.type_str == "structschema")
+        );
+        assert!(
+            log.entries
+                .iter()
+                .any(|e| e.type_str == "struct:Translation2d[]")
+        );
     }
 }
