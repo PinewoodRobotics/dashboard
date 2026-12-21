@@ -13,9 +13,10 @@ target/release/comp-gpui                      # the robot of the saved connectio
 target/release/comp-gpui --nt-host=HOST       # another robot or simulator
 target/release/comp-gpui --demo               # no robot: a simulated lap, marked DEMO
 target/release/comp-gpui --fixture=disabled   # one frozen state, names in crates/app/src/mock.rs
+target/release/comp-gpui --replay run.wpilog  # a recorded run, marked REPLAY, see Replay below
 ```
 
-Without `--demo`, `--fixture` or `--nt-down` the dashboard connects to the robot, so pass `--demo`
+Without `--demo`, `--fixture`, `--nt-down` or `--replay` the dashboard connects to the robot, so pass `--demo`
 for any dev or scripted run. `--live` is still accepted and changes nothing.
 
 The heads-up window is the 3D view, with the match clock and warnings over it. `comp-renderer`
@@ -63,6 +64,29 @@ rasterize the same on macOS and Windows. `uv run tools/sf-symbols/export.py` reg
 `crates/app/src/icons/glyphs.rs` from the bundled `SF-Pro-400.ttf` after a code point is added to
 the `sf` module in `crates/app/src/icons.rs`. SF Pro stays bundled as a text font for the
 placeholder screen.
+
+### Replay
+
+`--replay FILE.wpilog` plays a run recorded by ntcore's NT-to-DataLog logger (the robot's or the
+simulator's log) on the same HUD and touchscreen, and never connects to a robot. The `NT:/dash/*`
+and `NT:/.schema/struct:Dash*` entries are fed to the same `DashModel` by their timestamps, each
+being both the value's server time and its arrival, so staleness, the path and the camera moves
+behave as they did live. Other entries are ignored. The touchscreen sends no commands.
+
+- The reader (`crates/dash-core/src/wpilog.rs`) follows allwpilib's `datalog.adoc` 1.0. A file that
+  ends inside a record, as when the robot loses power, plays up to its last whole record.
+- `crates/dash-core/src/dash/replay.rs` keeps a copy of the model every 2 s of the log, so a seek
+  replays at most 2 s of records: well under a millisecond on a 3 minute log, and the same model as
+  playing up to that moment.
+- A slim line on the bottom edge shows the position. A touch on it opens the controls: play or
+  pause, back 5 s, a timeline to tap or drag (who drove is marked under it: blue for AUTO and FSD,
+  grey for a driver, red for disabled or E-stop), and 0.25x to 2x. They close 4 s after the last
+  touch; the strip they use is the bottom 64 px, so a drag anywhere above still turns the view.
+- Chimes play only at 1x while playing forward, never on a seek, a drag, a speed change or a pause
+  (`--mute` still silences them).
+
+`cargo test -p dash-core replay` checks the simulator's sample log when `.specs/pwrdrive/sample_seed1.wpilog`
+exists (or `PWRUP_SAMPLE_WPILOG` names another), and a generated 3 minute log either way.
 
 ## Packaging
 

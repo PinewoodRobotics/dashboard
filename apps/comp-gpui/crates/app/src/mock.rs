@@ -15,6 +15,7 @@ pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 
 use crate::demo::Moment;
 use crate::nt_source::NtLink;
+use crate::replay::ReplayState;
 
 const ANSWER_AFTER: Duration = Duration::from_millis(250);
 const REMEMBERED_NONCES: usize = 16;
@@ -178,6 +179,8 @@ pub struct MockData {
     /// The live connection (`--nt-host` / `--nt-port`): commands go to the robot through it
     /// instead of to [`MockRobot`].
     pub nt_link: Option<NtLink>,
+    /// `--replay`: a recorded run in place of the robot, which takes no commands.
+    pub replay: Option<ReplayState>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +262,7 @@ impl MockData {
             demo,
             demo_at: Moment::after(0.0),
             nt_link: None,
+            replay: None,
         };
         data.apply(scenario);
         data
@@ -383,7 +387,7 @@ impl MockData {
     }
 
     pub fn run_mock_robot(&mut self) {
-        if self.nt_link.is_none() && self.dash.connected() {
+        if self.nt_link.is_none() && self.replay.is_none() && self.dash.connected() {
             let now = self.now_us();
             self.dash.step(now);
             self.robot.run(&mut self.dash, now);

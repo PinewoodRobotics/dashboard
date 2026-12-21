@@ -24,8 +24,9 @@ pub fn install(data: &Entity<MockData>, cx: &mut App) {
     .detach();
 }
 
-fn heard(data: &MockData) -> Option<DriveState> {
-    data.drive.state.filter(|_| data.dash.is_live())
+pub fn heard(data: &MockData) -> Option<DriveState> {
+    let audible = data.replay.as_ref().is_none_or(|r| r.audible);
+    data.drive.state.filter(|_| audible && data.dash.is_live())
 }
 
 fn start_player() -> Option<Sender<Chime>> {

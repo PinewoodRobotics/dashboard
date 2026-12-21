@@ -16,6 +16,7 @@ mod input;
 mod log_file;
 mod mock;
 mod nt_source;
+mod replay;
 mod robot3d;
 mod screen;
 mod settings;
@@ -53,12 +54,14 @@ struct Args {
     settings: Option<PathBuf>,
     auto_fixture: Option<autos::Fixture>,
     mute: bool,
+    replay: Option<PathBuf>,
 }
 
 const USAGE: &str = "usage: comp-gpui [--demo] [--screen=both|hud|touch] [--fixture=NAME] \
 [--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
-[--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute]
-Connects to the robot of the saved settings unless --demo, --fixture or --nt-down is given.";
+[--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute] \
+[--replay FILE.wpilog]
+Connects to the robot of the saved settings unless --demo, --fixture, --nt-down or --replay is given.";
 
 fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
     let mut args = Args {
@@ -77,11 +80,13 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
         settings: None,
         auto_fixture: None,
         mute: false,
+        replay: None,
     };
     let mut nt_down = false;
     let mut demo = false;
     let mut fixture = false;
-    for a in argv {
+    let mut argv = argv.into_iter();
+    while let Some(a) = argv.next() {
         let (k, v) = a
             .split_once('=')
             .map(|(k, v)| (k, Some(v)))
@@ -125,6 +130,11 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
             }
             ("--settings", Some(p)) => args.settings = Some(PathBuf::from(p)),
             ("--mute", None) => args.mute = true,
+            ("--replay", Some(p)) => args.replay = Some(PathBuf::from(p)),
+            ("--replay", None) => {
+                let p = argv.next().ok_or_else(|| anyhow::anyhow!("--replay needs a .wpilog file\n{USAGE}"))?;
+                args.replay = Some(PathBuf::from(p));
+            }
             _ => anyhow::bail!("unknown argument {a}\n{USAGE}"),
         }
     }
@@ -132,6 +142,12 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
         args.scenario = Scenario::NtDisconnected;
     }
     args.live |= args.nt_host.is_some() || args.nt_port.is_some() || !(demo || fixture || nt_down);
+    if args.replay.is_some() {
+        if args.nt_host.is_some() || args.nt_port.is_some() || demo || fixture || nt_down {
+            anyhow::bail!("--replay plays a recorded run and takes no robot, demo or fixture\n{USAGE}");
+        }
+        args.live = false;
+    }
     Ok(args)
 }
 
@@ -160,6 +176,7 @@ fn show_fatal(_: &str) {}
 fn run() -> anyhow::Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
     input::set_mouse_as_touch(args.mouse_as_touch);
+    let recorded = args.replay.as_deref().map(open_replay).transpose()?;
     let renderer = args
         .screens
         .contains(&ScreenKind::Hud)
@@ -201,7 +218,10 @@ fn run() -> anyhow::Result<()> {
                 touch_test::open_all(cx);
             }
 
-            let data = cx.new(|_| MockData::new(args.scenario));
+            let data = cx.new(|_| match &recorded {
+                Some((log, name)) => MockData::replay(log.clone(), name.clone()),
+                None => MockData::new(args.scenario),
+            });
             settings::install(&data, loading, cx);
             if args.live {
                 let (host, port) = (args.nt_host.clone(), args.nt_port);
@@ -214,6 +234,21 @@ fn run() -> anyhow::Result<()> {
                             .await;
                         data.update(cx, |d, cx| {
                             if source.tick(d) {
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            } else if recorded.is_some() {
+                let data = data.clone();
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        data.update(cx, |d, cx| {
+                            if d.replay_tick() {
                                 cx.notify();
                             }
                         });
@@ -267,6 +302,20 @@ fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn open_replay(path: &std::path::Path) -> anyhow::Result<(std::sync::Arc<dash_core::dash::replay::Replay>, String)> {
+    use anyhow::Context as _;
+    let log = dash_core::dash::replay::Replay::open(path)
+        .with_context(|| format!("cannot replay {}", path.display()))?;
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    eprintln!(
+        "comp-gpui: replaying {name}: {:.1} s, {} /dash values{}",
+        log.duration_us() as f64 / 1e6,
+        log.records(),
+        if log.truncated { ", cut off at the end" } else { "" }
+    );
+    Ok((log, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Args, Scenario, parse_args};
@@ -314,6 +363,17 @@ mod tests {
         assert_eq!(args.scenario, Scenario::Demo);
         assert!(!parse("").mute);
         assert!(!parse("--demo").mute);
+    }
+
+    #[test]
+    fn a_replay_never_connects() {
+        let args = parse("--replay run.wpilog --mute");
+        assert!(!args.live && args.mute);
+        assert_eq!(args.replay.as_deref(), Some(std::path::Path::new("run.wpilog")));
+        assert!(!parse("--replay=run.wpilog --live").live);
+        for bad in ["--replay", "--replay run.wpilog --nt-host=127.0.0.1", "--replay=a --demo", "--replay=a --fixture=teleop"] {
+            assert!(parse_args(bad.split_whitespace().map(str::to_owned)).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -10,12 +10,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dash_core::autos::{AutosModel, ExportSource, Freshness, LivePose};
 use dash_core::dash::auto_select::{self as sel, AutoSelect, NONE};
-use dash_core::dash::command::{Answer, Commander};
+use dash_core::dash::command::{Answer, CmdSink, Commander};
 use dash_core::dash::wire::{AckResult, DashClock, DashMotion, DashState, Drive, Period};
 use dash_core::dash::{DashModel, DriveState, Sample};
 use gpui_kit::*;
 
 use crate::mock::{MockData, base_autos};
+
+/// A recorded run takes no commands.
+struct NoRobot;
+
+impl CmdSink for NoRobot {
+    fn send_cmd(&mut self, _: Vec<String>) -> bool {
+        false
+    }
+}
 
 const TICK: Duration = Duration::from_millis(20);
 /// The preview pauses once the Auto tab has not drawn for this long (Godot
@@ -326,6 +335,7 @@ impl AutoService {
             d.dash.step(now);
             let sent = match d.nt_link.clone() {
                 Some(nt) => select.select(&mut *nt.borrow_mut(), &d.dash, choice, now),
+                None if d.replay.is_some() => select.select(&mut NoRobot, &d.dash, choice, now),
                 None => select.select(&mut d.robot, &d.dash, choice, now),
             };
             cx.notify();

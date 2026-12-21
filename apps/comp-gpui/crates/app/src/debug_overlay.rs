@@ -140,7 +140,11 @@ pub fn header_lines(d: &MockData, topic_count: usize) -> [String; 4] {
     } else {
         nt.url.clone()
     };
-    let source = if d.nt_link.is_some() { "" } else { "  (mock data)" };
+    let source = match (&d.nt_link, &d.replay) {
+        (Some(_), _) => "",
+        (None, Some(_)) => "  (replay)",
+        (None, None) => "  (mock data)",
+    };
     [
         "NT4  F3 to close".into(),
         format!("{url}  [{}]  protocol {}", nt.state.name(), dash(&nt.protocol)),

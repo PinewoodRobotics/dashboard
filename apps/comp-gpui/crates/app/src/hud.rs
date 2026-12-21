@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 mod clock;
 mod notice;
+mod replay_bar;
 pub mod scene;
 
 use crate::autos::AutoService;
@@ -149,8 +150,10 @@ impl HudScreen {
 impl Render for HudScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::screen::fit(window, HUD_DESIGN);
+        let replay = self.data.read(cx).replay.clone();
+        let bar = replay.as_ref().map(|r| replay_bar::render(&self.data, r, window, cx));
         let data = self.data.read(cx);
-        if !data.clock.is_frozen() {
+        if !data.clock.is_frozen() || replay.is_some() {
             window.request_animation_frame();
         }
         let state = data.drive.state;
@@ -171,7 +174,7 @@ impl Render for HudScreen {
         let bottom = div()
             .absolute()
             .left_0()
-            .bottom(u(MARGIN))
+            .bottom(u(MARGIN + bar.as_ref().map_or(0.0, |b| b.lift)))
             .w(u(HUD_DESIGN.width))
             .flex()
             .flex_col()
@@ -195,6 +198,11 @@ impl Render for HudScreen {
                     .font_weight(weight(700))
                     .border_color(START_AMBER)
             }))
+            .children(replay.as_ref().map(|r| {
+                chip("history", replay_chip_text(r), ACCENT)
+                    .font_weight(weight(700))
+                    .border_color(ACCENT)
+            }))
             .children((state == Some(DriveState::Test)).then(|| {
                 chip("gamepad-2", "TEST ENABLED", ORANGE)
                     .font_weight(weight(700))
@@ -212,7 +220,8 @@ impl Render for HudScreen {
             .child(clock::render(data.dash.clock_view(), link == Link::Live))
             .child(corner)
             .child(bottom)
-            .children(Warning::of(state, link).map(Warning::render));
+            .children(Warning::of(state, link).map(Warning::render))
+            .children(bar.map(|b| b.element));
 
         let data = self.data.clone();
         let root = root
@@ -226,6 +235,16 @@ impl Render for HudScreen {
             .bg(BLACK)
             .child(scene)
             .child(input::install_root(root, observer))
+    }
+}
+
+fn replay_chip_text(r: &crate::replay::ReplayState) -> String {
+    if !r.playing {
+        "REPLAY  PAUSED".into()
+    } else if r.speed != 1.0 {
+        format!("REPLAY  {}", crate::replay::speed_text(r.speed))
+    } else {
+        "REPLAY".into()
     }
 }
 
