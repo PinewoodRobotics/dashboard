@@ -46,6 +46,10 @@ pub fn display_areas(display: DisplayId) -> Option<(Rect, Rect)> {
     native::display_areas(display)
 }
 
+pub fn display_name(display: DisplayId) -> Option<String> {
+    native::display_name(display)
+}
+
 pub fn raise(window: &Window, cx: &App) {
     let Some(native) = native::Handle::of(window) else {
         return;
@@ -186,6 +190,10 @@ mod native {
             desktop_rect(screen.frame(), top),
             desktop_rect(screen.visibleFrame(), top),
         ))
+    }
+
+    pub fn display_name(display: DisplayId) -> Option<String> {
+        Some(screen(display)?.localizedName().to_string())
     }
 
     fn primary_height() -> Option<f64> {
@@ -360,6 +368,10 @@ mod native {
     pub fn display_areas(display: DisplayId) -> Option<(Rect, Rect)> {
         let info = monitor_info(display)?;
         Some((desktop_rect(info.rcMonitor), desktop_rect(info.rcWork)))
+    }
+
+    pub fn display_name(_: DisplayId) -> Option<String> {
+        None
     }
 
     fn monitor_info(display: DisplayId) -> Option<MONITORINFO> {

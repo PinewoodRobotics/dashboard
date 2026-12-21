@@ -62,6 +62,7 @@ struct WindowInput {
     replaying_touch: bool,
     router: TouchRouter,
     held: Vec<HeldFinger>,
+    layout_origin: Point<Pixels>,
 }
 
 thread_local! {
@@ -125,6 +126,19 @@ fn source(window: &Window) -> Source {
 pub fn to_design(pos: Point<Pixels>, window: &Window) -> Point<f32> {
     let rem = f32::from(window.rem_size()).max(0.0001);
     point(f32::from(pos.x) / rem, f32::from(pos.y) / rem)
+}
+
+pub fn set_layout_origin(window: &Window, origin: Point<Pixels>) {
+    with_window(window, |w| w.layout_origin = origin);
+}
+
+/// [`to_design`] from the corner of a letterboxed layout instead of the window's.
+pub fn to_layout(pos: Point<Pixels>, window: &Window) -> Point<f32> {
+    to_design(pos - layout_origin(window), window)
+}
+
+pub fn layout_origin(window: &Window) -> Point<Pixels> {
+    with_window(window, |w| w.layout_origin)
 }
 
 pub fn pointer(phase: Phase, pos: Point<Pixels>, window: &Window) -> Pointer {

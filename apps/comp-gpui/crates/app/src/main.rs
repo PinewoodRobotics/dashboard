@@ -55,12 +55,13 @@ struct Args {
     auto_fixture: Option<autos::Fixture>,
     mute: bool,
     replay: Option<PathBuf>,
+    hud_display: Option<String>,
 }
 
 const USAGE: &str = "usage: comp-gpui [--demo] [--screen=both|hud|touch] [--fixture=NAME] \
 [--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
 [--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute] \
-[--replay FILE.wpilog]
+[--replay FILE.wpilog] [--hud-display=NUMBER|NAME]
 Connects to the robot of the saved settings unless --demo, --fixture, --nt-down or --replay is given.";
 
 fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
@@ -81,6 +82,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
         auto_fixture: None,
         mute: false,
         replay: None,
+        hud_display: None,
     };
     let mut nt_down = false;
     let mut demo = false;
@@ -130,6 +132,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
             }
             ("--settings", Some(p)) => args.settings = Some(PathBuf::from(p)),
             ("--mute", None) => args.mute = true,
+            ("--hud-display", Some(d)) => args.hud_display = Some(d.to_owned()),
             ("--replay", Some(p)) => args.replay = Some(PathBuf::from(p)),
             ("--replay", None) => {
                 let p = argv.next().ok_or_else(|| anyhow::anyhow!("--replay needs a .wpilog file\n{USAGE}"))?;
@@ -285,6 +288,7 @@ fn run() -> anyhow::Result<()> {
                     screens: args.screens.clone(),
                     force_windowed: args.windowed,
                     design_px: args.design_px,
+                    hud_display: args.hud_display.clone(),
                     touch: args.touch.clone(),
                 },
                 cx,

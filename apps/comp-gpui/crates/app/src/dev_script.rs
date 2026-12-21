@@ -233,8 +233,8 @@ pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &m
                 continue;
             }
             let _ = handle.update(cx, |_, window, cx| {
-                let rem = window.rem_size();
-                let at = |p: Point<f32>| point(rem * p.x, rem * p.y);
+                let (rem, origin) = (window.rem_size(), crate::input::layout_origin(window));
+                let at = |p: Point<f32>| origin + point(rem * p.x, rem * p.y);
                 let event = match step {
                     Step::Down(p) => PlatformInput::MouseDown(MouseDownEvent {
                         button: MouseButton::Left,

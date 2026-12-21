@@ -362,3 +362,58 @@ fn the_touch_test_takes_fingers_on_both_displays() {
     touch(&mut cx, s.hud, 3, Ended, (close.x, close.y));
     assert!(!cx.update(|cx| test.read(cx).open));
 }
+
+#[std::prelude::v1::test]
+fn a_letterboxed_hud_maps_touches_into_its_layout() {
+    let mut cx = app();
+    let data = cx.update(|cx| cx.new(|_| MockData::new(Scenario::PreMatch)));
+    let hud = cx.open_window(size(px(1324.), px(993.)), |_, cx| HudScreen::new(data, cx));
+    cx.update(touch_test::open_all);
+    cx.run_until_parked();
+    let (rem, origin) = hud
+        .update(&mut cx, |_, window, _| {
+            (f32::from(window.rem_size()), super::layout_origin(window))
+        })
+        .unwrap();
+    assert_eq!(
+        (f32::from(origin.x), f32::from(origin.y)),
+        (0., 124.),
+        "bars above and below"
+    );
+    assert!((rem * HUD_DESIGN.width - 1324.).abs() < 0.01);
+    let at = |p: Point<f32>| {
+        (
+            f32::from(origin.x) + rem * p.x,
+            f32::from(origin.y) + rem * p.y,
+        )
+    };
+    let test = cx.update(touch_test::state);
+
+    touch(&mut cx, hud, 1, Started, at(point(960., 540.)));
+    let seen = cx.update(|cx| {
+        test.read(cx)
+            .hud
+            .touches
+            .values()
+            .copied()
+            .collect::<Vec<_>>()
+    });
+    let p = seen[0];
+    assert!(
+        (p.x - 960.).abs() < 0.5 && (p.y - 540.).abs() < 0.5,
+        "{p:?}"
+    );
+    touch(&mut cx, hud, 1, Ended, at(point(960., 540.)));
+
+    let close = touch_test::close_rect(HUD_DESIGN).center();
+    let unmapped = (rem * close.x, rem * close.y);
+    touch(&mut cx, hud, 2, Started, unmapped);
+    touch(&mut cx, hud, 2, Ended, unmapped);
+    assert!(
+        cx.update(|cx| test.read(cx).open),
+        "a tap above the button misses it"
+    );
+    touch(&mut cx, hud, 3, Started, at(close));
+    touch(&mut cx, hud, 3, Ended, at(close));
+    assert!(!cx.update(|cx| test.read(cx).open));
+}

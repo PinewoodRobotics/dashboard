@@ -39,6 +39,13 @@ started again; if it or the models are missing, a small note says so and the res
   for the same three files in `models` beside the executable, or in the app's `Contents/Resources/models`,
   before `models/light`. `PWRUP_MODELS=original`, or no light set, uses comp-godot's merged
   originals; `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
+- **Displays**: each window covers the display of exactly its size, or the one the Visual tab's
+  HUD Display and Touchscreen Display name. `--hud-display=N` (counting from 1) or
+  `--hud-display=NAME` (part of the display's name, e.g. `sidecar` for an iPad) puts the HUD on
+  another display for this run without saving it. On a display or window that is not 16:9 the HUD
+  keeps its 1920x1080 layout, scaled to fit and centred between black bars; the 3D view renders
+  only the 16:9 area, at the display's pixel density, and touches in the bars do nothing. A drag
+  turns the view by the same angle per design pixel at any scale.
 - `--log-3d=SECONDS` prints frame rates, GPU time and frame age of the view, and how many presents
   since launch showed the same 3D frame as the one before (`repeated total`).
 - The still has to be drawn again when the parked camera, the look or the robot changes:

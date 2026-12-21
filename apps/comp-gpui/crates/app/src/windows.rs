@@ -70,6 +70,7 @@ impl Placement {
 
 struct Display {
     id: DisplayId,
+    name: Option<String>,
     bounds: Bounds<Pixels>,
     screen: Screen,
 }
@@ -82,6 +83,7 @@ fn displays(cx: &App) -> Vec<Display> {
             let (frame, work) = cover_screen::display_areas(id)?;
             Some(Display {
                 id,
+                name: cover_screen::display_name(id),
                 bounds,
                 screen: Screen {
                     id: d.uuid().map_or(u64::from(id).into(), |u| u.as_u128()),
@@ -302,6 +304,7 @@ pub struct Tiler {
     data: Entity<MockData>,
     force_windowed: bool,
     design_px: bool,
+    hud_display: Option<String>,
     open: Vec<OpenWindow>,
     display_count: usize,
 }
@@ -319,6 +322,8 @@ pub struct OpenOptions {
     pub screens: Vec<ScreenKind>,
     pub force_windowed: bool,
     pub design_px: bool,
+    /// `--hud-display`: a display number from 1, or part of a display's name.
+    pub hud_display: Option<String>,
     pub touch: TouchStart,
 }
 
@@ -333,6 +338,7 @@ pub fn open_all(
         data: data.clone(),
         force_windowed: opts.force_windowed,
         design_px: opts.design_px,
+        hud_display: opts.hud_display,
         open: Vec::new(),
         display_count: displays.len(),
     };
@@ -528,12 +534,17 @@ impl Tiler {
         cx: &App,
     ) -> Vec<Arranged> {
         let screens: Vec<Screen> = displays.iter().map(|d| d.screen).collect();
-        placement::arrange(
-            &screens,
-            windows,
-            &settings::windows(cx),
-            self.force_windowed,
-        )
+        let mut overrides = settings::windows(cx);
+        if let Some(choice) = &self.hud_display {
+            let names: Vec<Option<&str>> = displays.iter().map(|d| d.name.as_deref()).collect();
+            match pick_display(choice, &names) {
+                Some(i) => overrides.hud_screen = i as i32,
+                None => {
+                    eprintln!("comp-gpui: --hud-display={choice}: no such display in {names:?}")
+                }
+            }
+        }
+        placement::arrange(&screens, windows, &overrides, self.force_windowed)
     }
 
     fn open_screen(
@@ -570,6 +581,16 @@ impl Tiler {
         };
         Ok(opened)
     }
+}
+
+fn pick_display(choice: &str, names: &[Option<&str>]) -> Option<usize> {
+    if let Ok(n) = choice.parse::<usize>() {
+        return (1..=names.len()).contains(&n).then(|| n - 1);
+    }
+    let choice = choice.to_lowercase();
+    names
+        .iter()
+        .position(|name| name.is_some_and(|n| n.to_lowercase().contains(&choice)))
 }
 
 pub fn tiling_text(cx: &App) -> String {
@@ -672,7 +693,7 @@ pub fn retile(touch: TouchStart, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScreenKind, dev_bounds};
+    use super::{ScreenKind, dev_bounds, pick_display};
     use ScreenKind::{Hud, Touch};
     use gpui_kit::{Bounds, point, size};
 
@@ -707,6 +728,27 @@ mod tests {
                 "alone it starts at the edge"
             );
         }
+    }
+
+    #[test]
+    fn the_hud_display_is_picked_by_number_or_name() {
+        let names = [
+            Some("Built-in Retina Display"),
+            Some("WSD-123"),
+            None,
+            Some("Sidecar Display (AirPlay)"),
+        ];
+        assert_eq!(pick_display("1", &names), Some(0));
+        assert_eq!(pick_display("4", &names), Some(3));
+        assert_eq!(pick_display("0", &names), None);
+        assert_eq!(pick_display("5", &names), None);
+        assert_eq!(pick_display("sidecar", &names), Some(3));
+        assert_eq!(
+            pick_display("Display", &names),
+            Some(0),
+            "the first match wins"
+        );
+        assert_eq!(pick_display("ipad", &names), None);
     }
 
     #[test]

@@ -149,7 +149,7 @@ impl HudScreen {
 
 impl Render for HudScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::screen::fit(window, HUD_DESIGN);
+        let layout = crate::screen::letterbox(window, HUD_DESIGN);
         let replay = self.data.read(cx).replay.clone();
         let bar = replay.as_ref().map(|r| replay_bar::render(&self.data, r, window, cx));
         let data = self.data.read(cx);
@@ -229,12 +229,17 @@ impl Render for HudScreen {
             .child(crate::debug_overlay::layer(&data, window, cx));
 
         let observer: input::Observer = Rc::new(|_, _, _| {});
-        div()
-            .relative()
-            .size_full()
-            .bg(BLACK)
-            .child(scene)
-            .child(input::install_root(root, observer))
+        div().relative().size_full().bg(BLACK).child(
+            div()
+                .absolute()
+                .left(layout.origin.x)
+                .top(layout.origin.y)
+                .w(layout.size.width)
+                .h(layout.size.height)
+                .overflow_hidden()
+                .child(scene)
+                .child(input::install_root(root, observer)),
+        )
     }
 }
 

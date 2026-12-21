@@ -14,8 +14,9 @@ use protocol::PointerPhase;
 
 use crate::input::{self, Finger, Phase};
 use crate::robot3d::{self, Robot3d};
-use crate::theme::{BLACK, alpha};
+use crate::theme::{BLACK, HUD_DESIGN, alpha, u};
 
+const HEIGHT: f32 = HUD_DESIGN.height;
 const COVER_S: f32 = 0.35;
 const SHADE_S: f32 = 0.25;
 const SHADE_RESTARTING: f32 = 0.6;
@@ -134,7 +135,6 @@ impl Scene {
             .bg(BLACK)
             .children(self.view.clone().map(|view| layer().child(view)))
             .when(self.cover.0 > 0.0, |d| {
-                let height = window.viewport_size().height;
                 let picture = STILL.clone().filter(|_| self.has_still).map(|still| {
                     let size = still.size(0);
                     let aspect = size.width.0 as f32 / size.height.0 as f32;
@@ -142,7 +142,7 @@ impl Scene {
                         .flex()
                         .justify_center()
                         .opacity(self.cover.eased() * self.picture.eased())
-                        .child(img(still).flex_none().h(height).w(height * aspect))
+                        .child(img(still).flex_none().h(u(HEIGHT)).w(u(HEIGHT * aspect)))
                 });
                 // Black and the picture must not both be translucent: the view would show
                 // through them darker than either.
@@ -155,8 +155,10 @@ impl Scene {
                 d.child(layer().bg(alpha(BLACK, self.shade.0)))
             })
             .children(self.view.clone().map(|view| {
-                input::finger_area("hud-3d", move |finger: &Finger, _, cx| {
-                    view.read(cx).touch(finger.id, pointer_phase(finger.phase), finger.pos);
+                input::finger_area("hud-3d", move |finger: &Finger, window, cx| {
+                    let at = finger.pos / f32::from(window.rem_size()).max(0.0001);
+                    view.read(cx)
+                        .touch(finger.id, pointer_phase(finger.phase), at);
                 })
             }))
     }

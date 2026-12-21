@@ -183,6 +183,13 @@ fn handle(kind: ScreenKind, size: Size<f32>, p: Pointer, window: &Window, cx: &m
     }
 }
 
+fn pointer(phase: Phase, at: Point<Pixels>, window: &Window) -> Pointer {
+    Pointer {
+        pos: input::to_layout(at, window),
+        ..input::pointer(phase, at, window)
+    }
+}
+
 fn handle_touch(kind: ScreenKind, size: Size<f32>, e: &TouchEvent, window: &Window, cx: &mut App) {
     let phase = match e.phase {
         TouchPhase::Started => Phase::Down,
@@ -190,7 +197,7 @@ fn handle_touch(kind: ScreenKind, size: Size<f32>, e: &TouchEvent, window: &Wind
         TouchPhase::Ended => Phase::Up,
         TouchPhase::Cancelled => Phase::Cancel,
     };
-    let mut p = input::pointer(phase, e.position, window);
+    let mut p = pointer(phase, e.position, window);
     p.source = Source::Touch;
     let close = state(cx).update(cx, |t, cx| {
         if !t.open {
@@ -246,19 +253,19 @@ fn listeners(kind: ScreenKind, size: Size<f32>) -> impl IntoElement {
             });
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    let p = input::pointer(Phase::Down, e.position, window);
+                    let p = pointer(Phase::Down, e.position, window);
                     handle(kind, size, p, window, cx);
                 }
             });
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.pressed_button == Some(MouseButton::Left) {
-                    let p = input::pointer(Phase::Move, e.position, window);
+                    let p = pointer(Phase::Move, e.position, window);
                     handle(kind, size, p, window, cx);
                 }
             });
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    let p = input::pointer(Phase::Up, e.position, window);
+                    let p = pointer(Phase::Up, e.position, window);
                     handle(kind, size, p, window, cx);
                 }
             });
