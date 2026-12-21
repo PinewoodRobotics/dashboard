@@ -1,5 +1,5 @@
 use super::geometry::{
-    GRIP_STRIP, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm, visible,
+    GRIP_LOOP, GRIP_STRIP, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm, visible, x_mm,
 };
 use super::*;
 use crate::dash::{DriveState, Link};
@@ -254,6 +254,357 @@ fn estop_takes_over_on_the_same_tick() {
         red(&e.tick(&live(2.0, DriveState::Estop))),
         "connecting to an e-stopped robot"
     );
+
+    for from in [
+        DriveState::Hold,
+        DriveState::Test,
+        DriveState::Auto,
+        DriveState::Fault,
+    ] {
+        for into in [0.1, 2.37] {
+            let mut e = StickLedEngine::new(StickRole::Rotation);
+            let t = settled_in(&mut e, DriveState::Human);
+            run(&mut e, 60.0, t, t + into, |t| live(t, from));
+            assert!(
+                red(&e.tick(&live(t + into, DriveState::Estop))),
+                "from {from:?}, {into} s in"
+            );
+        }
+    }
+}
+
+fn visible_leds() -> impl Iterator<Item = usize> {
+    (0..LED_COUNT).filter(|&i| visible(i))
+}
+
+fn spread_of(f: &StickLeds, level: impl Fn(Rgb) -> f32) -> f32 {
+    let (lo, hi) = visible_leds()
+        .map(|i| level(f[i]))
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    hi - lo
+}
+
+fn settled_then(drive: DriveState, from: f64, to: f64) -> Vec<(f64, StickLeds)> {
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut e, DriveState::Human);
+    run(&mut e, 60.0, t, t + to, |t| live(t, drive))
+        .into_iter()
+        .filter(|(ft, _)| *ft >= t + from)
+        .map(|(ft, f)| (ft - t, f))
+        .collect()
+}
+
+#[test]
+fn estop_stays_red_and_spatial_after_the_entry() {
+    for (t, f) in settled_then(DriveState::Estop, 0.9, 6.0) {
+        for i in visible_leds() {
+            let c = f[i];
+            assert!(
+                c.r > 0.25 && c.r >= c.g && c.r >= c.b && c.r - c.g.max(c.b) > 0.2,
+                "LED {i} red at {t:.2}: {c:?}"
+            );
+        }
+        let spread = spread_of(&f, |c| c.r);
+        assert!(spread > 0.1, "not one flat colour at {t:.2}: {spread}");
+    }
+}
+
+#[test]
+fn estop_shockwave_runs_out_from_the_base() {
+    let frames = settled_then(DriveState::Estop, 0.0, 1.0);
+    let mut hottest: Vec<(f32, f64)> = visible_leds()
+        .map(|i| {
+            let (t, _) = frames
+                .iter()
+                .max_by(|a, b| whiteness(a.1[i]).total_cmp(&whiteness(b.1[i])))
+                .unwrap();
+            assert!(
+                frames.iter().any(|(_, f)| whiteness(f[i]) > 0.3),
+                "LED {i} flashes white-hot"
+            );
+            (distance_from_base_mm(i), *t)
+        })
+        .collect();
+    hottest.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in hottest.windows(2) {
+        assert!(pair[0].1 <= pair[1].1 + 1e-9, "{pair:?}");
+    }
+}
+
+#[test]
+fn estop_heartbeat_collapses_inward() {
+    let beat = tuning::ESTOP_BEAT_START_S + 2.0 * tuning::ESTOP_BEAT_PERIOD_S;
+    let frames = settled_then(DriveState::Estop, beat, beat + tuning::ESTOP_BEAT_PERIOD_S);
+    let lit = |i: usize| frames.iter().find(|(_, f)| f[i].r > 0.95).unwrap().0;
+    assert!(lit(4) < lit(10) && lit(10) < lit(12), "grip, buttons, ring");
+}
+
+#[test]
+fn estop_lights_the_whole_stick_harder_than_fault() {
+    let levels = |drive: DriveState| {
+        let frames = settled_then(drive, 1.0, 5.0);
+        let all: Vec<f32> = frames
+            .iter()
+            .flat_map(|(_, f)| {
+                visible_leds()
+                    .map(|i| f[i].max_channel())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let min = all.iter().copied().fold(f32::MAX, f32::min);
+        (min, all.iter().sum::<f32>() / all.len() as f32)
+    };
+    let ((estop_min, estop_mean), (fault_min, fault_mean)) =
+        (levels(DriveState::Estop), levels(DriveState::Fault));
+    assert!(
+        estop_min > 2.0 * fault_min,
+        "dimmest LED: {estop_min} vs {fault_min}"
+    );
+    assert!(
+        estop_mean > fault_mean,
+        "average: {estop_mean} vs {fault_mean}"
+    );
+}
+
+#[test]
+fn fault_is_amber_and_never_flat() {
+    for (t, f) in settled_then(DriveState::Fault, 0.4, 5.0) {
+        for i in visible_leds() {
+            let c = f[i];
+            assert!(
+                c.r > 0.05 && c.g > 0.2 * c.r && c.g < 0.6 * c.r && c.b < 0.01,
+                "LED {i} amber at {t:.2}: {c:?}"
+            );
+        }
+        let spread = spread_of(&f, |c| c.r);
+        assert!(spread > 0.3, "not one flat colour at {t:.2}: {spread}");
+    }
+}
+
+fn brightest_ring_slot(f: &StickLeds) -> usize {
+    (0..RING.len())
+        .max_by(|&a, &b| {
+            f[RING[a]]
+                .max_channel()
+                .total_cmp(&f[RING[b]].max_channel())
+        })
+        .unwrap()
+}
+
+/// Two evenly spaced heads moving clockwise: the brightest slot only ever steps forward, modulo
+/// the half ring between the heads.
+fn assert_two_heads_turn_clockwise(frames: &[(f64, StickLeds)], min_steps: usize) {
+    let half = RING.len() / 2;
+    let mut prev = brightest_ring_slot(&frames[0].1) % half;
+    let mut steps = 0;
+    for (t, f) in frames {
+        let now = brightest_ring_slot(f) % half;
+        if now != prev {
+            assert_eq!(now, (prev + 1) % half, "steps clockwise at {t:.2}");
+            steps += 1;
+            prev = now;
+        }
+    }
+    assert!(steps >= min_steps, "{steps} steps");
+}
+
+#[test]
+fn fault_beacon_turns_clockwise() {
+    let frames = settled_then(DriveState::Fault, 0.4, 3.0);
+    assert_two_heads_turn_clockwise(&frames, 12);
+}
+
+#[test]
+fn fault_buttons_wig_wag_with_the_grip_scan() {
+    let frames = settled_then(DriveState::Fault, 0.4, 3.0);
+    let sum = |f: &StickLeds, leds: &[usize]| leds.iter().map(|&i| f[i].r).sum::<f32>();
+    let (mut left_lit, mut right_lit) = (0, 0);
+    for (t, f) in &frames {
+        let (l, r) = (sum(f, &LEFT_BUTTONS) / 4.0, sum(f, &RIGHT_BUTTONS) / 4.0);
+        let (grip_left, grip_right) = (sum(f, &GRIP_STRIP[..3]), sum(f, &GRIP_STRIP[3..]));
+        if l > 0.9 {
+            left_lit += 1;
+            assert!(r < 0.3, "one side at a time at {t:.2}: {l} {r}");
+            assert!(grip_left > grip_right, "the scan is on the left at {t:.2}");
+        }
+        if r > 0.9 {
+            right_lit += 1;
+            assert!(l < 0.3, "one side at a time at {t:.2}: {l} {r}");
+            assert!(grip_right > grip_left, "the scan is on the right at {t:.2}");
+        }
+    }
+    assert!(left_lit > 10 && right_lit > 10);
+}
+
+#[test]
+fn hold_dots_orbit_the_ring_clockwise() {
+    let frames = settled_then(DriveState::Hold, 1.0, 7.0);
+    assert_two_heads_turn_clockwise(&frames, 12);
+    for (t, f) in &frames {
+        let spread = spread_of(f, |c| c.b);
+        assert!(spread > 0.3, "dots over a glow at {t:.2}: {spread}");
+        assert!(
+            visible_leds().all(|i| f[i].b > f[i].r && f[i].r > f[i].g),
+            "purple at {t:.2}"
+        );
+    }
+}
+
+#[test]
+fn hold_dot_laps_the_grip_in_order() {
+    let frames = settled_then(DriveState::Hold, 1.0, 1.0 + tuning::HOLD_ORBIT_PERIOD_S);
+    let peak = |i: usize| {
+        frames
+            .iter()
+            .max_by(|a, b| a.1[i].b.total_cmp(&b.1[i].b))
+            .unwrap()
+            .0
+    };
+    let order: Vec<f64> = GRIP_LOOP.iter().map(|&i| peak(i)).collect();
+    let first = order
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap()
+        .0;
+    for n in 1..GRIP_LOOP.len() {
+        let (a, b) = (
+            order[(first + n - 1) % GRIP_LOOP.len()],
+            order[(first + n) % GRIP_LOOP.len()],
+        );
+        assert!(a < b, "{GRIP_LOOP:?} peaks at {order:?}");
+    }
+}
+
+#[test]
+fn test_scanner_sweeps_across_by_x() {
+    let p = tuning::TEST_SCAN_PERIOD_S;
+    let frames = settled_then(DriveState::Test, p, 1.5 * p);
+    let peak = |i: usize| {
+        frames
+            .iter()
+            .max_by(|a, b| a.1[i].b.total_cmp(&b.1[i].b))
+            .unwrap()
+            .0
+    };
+    let rightward = [11, 18, 2, 17, 16, 1, 14, 0, 20, 23];
+    let rising = |leds: &[usize]| leds.windows(2).all(|w| x_mm(w[0]) <= x_mm(w[1]));
+    assert!(rising(&rightward));
+    let times: Vec<f64> = rightward.iter().map(|&i| peak(i)).collect();
+    assert!(
+        times.windows(2).all(|w| w[0] <= w[1]),
+        "peaks in x order: {times:?}"
+    );
+    assert!(times[9] - times[0] > 0.4 * p, "a sweep, not a flash");
+}
+
+#[test]
+fn test_shows_the_stick_at_70_percent() {
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut e, DriveState::Test);
+    let rest = e.tick(&live(t, DriveState::Test));
+    let mut pushed = live(t, DriveState::Test);
+    pushed.controls.axes[0] = 1.0;
+    let f = e.tick(&pushed);
+    assert!(
+        whiteness(f[15]) > whiteness(rest[15]) + 0.2,
+        "push right lights the right side"
+    );
+    let mut human = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut human, DriveState::Human);
+    let mut pushed = live(t, DriveState::Human);
+    pushed.controls.axes[0] = 1.0;
+    assert!(whiteness(human.tick(&pushed)[15]) > whiteness(f[15]));
+}
+
+#[test]
+fn auto_streams_where_fsd_swells() {
+    let measure = |drive: DriveState| {
+        let frames = settled_then(drive, 2.0, 6.0);
+        for (t, f) in &frames {
+            assert!(
+                visible_leds().all(|i| f[i].b > 0.25 && f[i].b > 1.5 * f[i].g && f[i].r < 0.1),
+                "{drive:?} blue at {t:.2}"
+            );
+        }
+        let spread = frames
+            .iter()
+            .map(|(_, f)| spread_of(f, |c| c.b))
+            .fold(0.0, f32::max);
+        let tint = frames
+            .iter()
+            .flat_map(|(_, f)| visible_leds().map(|i| f[i].g / f[i].b))
+            .fold(0.0, f32::max);
+        (spread, tint)
+    };
+    let (auto_spread, auto_tint) = measure(DriveState::Auto);
+    let (fsd_spread, fsd_tint) = measure(DriveState::Fsd);
+    assert!(
+        auto_spread > 1.5 * fsd_spread,
+        "{auto_spread} vs {fsd_spread}"
+    );
+    assert!(
+        auto_tint > fsd_tint + 0.1,
+        "AUTO crests lean cyan: {auto_tint} vs {fsd_tint}"
+    );
+}
+
+#[test]
+fn transitions_move_across_the_stick() {
+    let became = |frames: &[(f64, StickLeds)], i: usize, test: fn(Rgb) -> bool| {
+        frames
+            .iter()
+            .find(|(_, f)| test(f[i]))
+            .unwrap_or_else(|| panic!("LED {i} never changes"))
+            .0
+    };
+    type Looks = fn(Rgb) -> bool;
+    let amber: Looks = |c| c.r > 2.0 * c.g && c.r > 0.05;
+    let green: Looks = |c| c.g > 2.0 * c.r && c.g > 0.05;
+    let purple: Looks = |c| c.b > 2.0 * c.g && c.b > 0.05;
+    let dark: Looks = |c| c.max_channel() < 0.01;
+    let cases = [
+        (DriveState::Human, DriveState::Fault, amber, 12, 4),
+        (DriveState::Human, DriveState::Hold, purple, 12, 4),
+        (DriveState::Human, DriveState::Test, purple, 11, 23),
+        (DriveState::Fault, DriveState::Human, green, 12, 4),
+        (DriveState::Estop, DriveState::Human, green, 12, 4),
+        (DriveState::Hold, DriveState::Parked, dark, 4, 12),
+    ];
+    for (from, to, test, first, last) in cases {
+        let mut e = StickLedEngine::new(StickRole::Driving);
+        let t = settled_in(&mut e, from);
+        let frames = run(&mut e, 120.0, t, t + 1.5, |t| live(t, to));
+        let (a, b) = (became(&frames, first, test), became(&frames, last, test));
+        assert!(
+            a + 0.05 < b,
+            "{from:?} to {to:?}: LED {first} at {a}, LED {last} at {b}"
+        );
+    }
+}
+
+#[test]
+fn a_flapping_state_keeps_animating() {
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut e, DriveState::Human);
+    let flap = |t: f64| {
+        let n = (t * 20.0) as i64;
+        live(
+            t,
+            [DriveState::Fault, DriveState::Hold, DriveState::Test][(n % 3) as usize],
+        )
+    };
+    let frames = run(&mut e, 60.0, t, t + 3.0, flap);
+    assert!(
+        frames
+            .iter()
+            .all(|(_, f)| f.iter().all(|c| c.max_channel() <= 1.0))
+    );
+    run(&mut e, 60.0, t + 3.0, t + 5.0, |t| {
+        live(t, DriveState::Hold)
+    });
+    let f = e.tick(&live(t + 5.0, DriveState::Hold));
+    assert!(visible_leds().all(|i| f[i].b > f[i].g), "settles into HOLD");
 }
 
 fn ring_whiteness(f: &StickLeds) -> Vec<(usize, f32)> {
@@ -487,30 +838,6 @@ fn disabling_fades_to_black() {
 }
 
 #[test]
-fn state_palette() {
-    let settled = |drive: DriveState, at: f64| {
-        let mut e = StickLedEngine::new(StickRole::Driving);
-        last(&run(&mut e, 60.0, 0.0, at, |t| live(t, drive)))
-    };
-    let hold = settled(DriveState::Hold, 4.0);
-    assert!(
-        hold[12].b > hold[12].r && hold[12].r > hold[12].g && hold[12].b < 0.4,
-        "dim purple"
-    );
-    let test = settled(DriveState::Test, 4.0);
-    assert!(test[12].b > test[12].g && test[12].b < 0.4);
-    let fault: Vec<f32> = (0..12)
-        .map(|n| settled(DriveState::Fault, 4.0 + n as f64 * 0.1)[12].r)
-        .collect();
-    let (lo, hi) = fault
-        .iter()
-        .fold((1.0f32, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    assert!(hi > 0.8 && lo < 0.2, "amber pulses: {fault:?}");
-    let auto = settled(DriveState::Auto, 4.0);
-    assert!(auto[12].b > 0.6 && auto[12].r < 0.05);
-}
-
-#[test]
 fn a_short_pause_in_robot_data_keeps_the_look() {
     let mut e = StickLedEngine::new(StickRole::Driving);
     let t = settled_in(&mut e, DriveState::Human);
@@ -527,6 +854,8 @@ fn a_short_pause_in_robot_data_keeps_the_look() {
     assert_eq!(e.phase(), StickPhase::Waiting);
 }
 
+const STORY_S: f64 = 34.0;
+
 fn story(t: f64) -> StickInput {
     let at = |a: f64, b: f64| (a..b).contains(&t);
     let drive = match t {
@@ -537,7 +866,16 @@ fn story(t: f64) -> StickInput {
         t if t < 13.5 => DriveState::Fault,
         t if t < 14.5 => DriveState::Estop,
         t if t < 18.0 => DriveState::Human,
-        _ => DriveState::Parked,
+        t if t < 19.5 => DriveState::Parked,
+        t if t < 21.5 => DriveState::Hold,
+        t if t < 23.3 => DriveState::Test,
+        t if t < 25.0 => DriveState::Auto,
+        t if t < 26.6 => DriveState::Fsd,
+        t if t < 28.7 => DriveState::Fault,
+        t if t < 30.9 => DriveState::Estop,
+        t if t < 31.2 => DriveState::Hold,
+        t if t < 31.5 => DriveState::Test,
+        _ => DriveState::Auto,
     };
     let link = if t < 2.0 || at(15.0, 16.0) {
         Link::NoLink
@@ -564,7 +902,7 @@ fn story(t: f64) -> StickInput {
 #[test]
 fn the_same_at_30_60_and_120_hz() {
     for role in [StickRole::Driving, StickRole::Rotation] {
-        let frames = |hz: f64| run(&mut StickLedEngine::new(role), hz, 0.0, 20.0, story);
+        let frames = |hz: f64| run(&mut StickLedEngine::new(role), hz, 0.0, STORY_S, story);
         let slow = frames(30.0);
         for hz in [60.0, 120.0] {
             let fast = frames(hz);
@@ -585,7 +923,7 @@ fn the_same_at_30_60_and_120_hz() {
 #[test]
 fn hidden_leds_never_light() {
     for role in [StickRole::Driving, StickRole::Rotation] {
-        for (_, f) in run(&mut StickLedEngine::new(role), 60.0, 0.0, 20.0, story) {
+        for (_, f) in run(&mut StickLedEngine::new(role), 60.0, 0.0, STORY_S, story) {
             assert_eq!(f[5], Rgb::BLACK);
             assert_eq!(f[6], Rgb::BLACK);
             assert!(

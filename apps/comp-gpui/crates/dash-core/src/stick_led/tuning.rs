@@ -26,6 +26,10 @@ pub fn amber() -> Rgb {
     Rgb::from_srgb_hex(AMBER)
 }
 
+pub fn auto_crest() -> Rgb {
+    Rgb::from_srgb_hex(AUTO_CREST)
+}
+
 pub fn red() -> Rgb {
     Rgb::from_srgb_hex(RED)
 }
@@ -50,10 +54,12 @@ pub const BOOT_GREEN_HOLD_S: f64 = 0.3;
 pub const BOOT_FADE_OUT_S: f64 = 1.1;
 pub const BOOT_SETTLE_S: f64 = 0.6;
 
-pub const CROSSFADE_S: f64 = 0.5;
 pub const DISABLE_FADE_S: f64 = 0.9;
-pub const FAULT_IN_S: f64 = 0.2;
-pub const ESTOP_RELEASE_S: f64 = 0.8;
+/// The disable fade drains inward over this soft an edge, so it still reads as a fade.
+pub const DISABLE_EDGE_MM: f32 = 200.0;
+pub const FAULT_IN_S: f64 = 0.3;
+pub const TEST_IN_S: f64 = 0.6;
+pub const TEST_IN_EDGE_MM: f32 = 40.0;
 pub const LEAVE_AI_OUT_S: f64 = 0.4;
 pub const LEAVE_AI_DARK_S: f64 = 0.12;
 pub const LEAVE_AI_IN_S: f64 = 0.5;
@@ -61,17 +67,66 @@ pub const LEAVE_AI_IN_S: f64 = 0.5;
 pub const STALE_GRACE_S: f64 = 1.0;
 
 pub const HUMAN_LEVEL: f32 = 1.0;
-pub const AI_LEVEL: f32 = 1.0;
-pub const AI_RIPPLE_DEPTH: f32 = 0.18;
-pub const AI_RIPPLE_PERIOD_S: f64 = 2.4;
-pub const AI_RIPPLE_WAVELENGTH_MM: f32 = 260.0;
-pub const HOLD_LEVEL: f32 = 0.42;
-pub const HOLD_BREATH_DEPTH: f32 = 0.35;
-pub const HOLD_BREATH_PERIOD_S: f64 = 4.0;
-pub const TEST_LEVEL: f32 = 0.42;
-pub const FAULT_LOW: f32 = 0.22;
-pub const FAULT_PULSE_PERIOD_S: f64 = 1.1;
-pub const ESTOP_LEVEL: f32 = 1.0;
+
+pub const FSD_LEVEL: f32 = 1.0;
+pub const FSD_RIPPLE_DEPTH: f32 = 0.18;
+pub const FSD_RIPPLE_PERIOD_S: f64 = 2.4;
+pub const FSD_RIPPLE_WAVELENGTH_MM: f32 = 260.0;
+
+/// AUTO streams sharp crests out from the base over a deeper blue, where FSD only swells.
+pub const AUTO_LEVEL: f32 = 0.62;
+pub const AUTO_CREST_PERIOD_S: f64 = 0.8;
+pub const AUTO_CREST_WAVELENGTH_MM: f32 = 150.0;
+pub const AUTO_CREST_SHARPNESS: i32 = 4;
+pub const AUTO_CREST: u32 = 0x4CC8FF;
+
+pub const HOLD_FLOOR: f32 = 0.3;
+pub const HOLD_ORBIT_PERIOD_S: f64 = 3.0;
+pub const HOLD_DOTS: usize = 2;
+pub const HOLD_DOT_LEDS: f32 = 1.1;
+pub const HOLD_TRAIL_LEDS: f32 = 2.6;
+pub const HOLD_TRAIL_LEVEL: f32 = 0.6;
+pub const HOLD_DOT_WHITE: f32 = 0.3;
+pub const HOLD_LOOP_DOT_MM: f32 = 30.0;
+pub const HOLD_LOOP_TRAIL_MM: f32 = 80.0;
+
+pub const TEST_FLOOR: f32 = 0.28;
+pub const TEST_SCAN_PERIOD_S: f64 = 2.2;
+pub const TEST_SCAN_MM: f32 = 30.0;
+pub const TEST_SCAN_TRAIL_MM: f32 = 70.0;
+pub const TEST_SCAN_TRAIL_LEVEL: f32 = 0.55;
+
+pub const FAULT_FLOOR: f32 = 0.38;
+pub const FAULT_BEACON_PERIOD_S: f64 = 0.9;
+pub const FAULT_BEACON_ARMS: usize = 2;
+pub const FAULT_BEACON_LEDS: f32 = 1.7;
+/// The buttons wig-wag left and right in step with the grip scanner, which reaches the left end of
+/// the strip as the left column lights.
+pub const FAULT_WIGWAG_PERIOD_S: f64 = 1.2;
+pub const FAULT_WIGWAG_SHARPNESS: f32 = 2.5;
+pub const FAULT_SCAN_MM: f32 = 45.0;
+
+pub const ESTOP_FLOOR: f32 = 0.58;
+pub const ESTOP_CORE: f32 = 0.68;
+pub const ESTOP_SHOCK_MM_PER_S: f32 = 420.0;
+pub const ESTOP_SHOCK_MM: f32 = 45.0;
+pub const ESTOP_SHOCK_WHITE: f32 = 0.75;
+/// Behind the shockwave the full red relaxes into the heartbeat over this distance.
+pub const ESTOP_SHOCK_SETTLE_MM: f32 = 110.0;
+pub const ESTOP_BEAT_START_S: f64 = 0.75;
+pub const ESTOP_BEAT_PERIOD_S: f64 = 0.85;
+pub const ESTOP_BEAT_GAP_S: f64 = 0.22;
+pub const ESTOP_BEAT_SECOND: f32 = 0.7;
+pub const ESTOP_BEAT_MM_PER_S: f32 = 620.0;
+pub const ESTOP_BEAT_MM: f32 = 70.0;
+/// Each beat runs a little white-hot, hotter as it lands on the ring.
+pub const ESTOP_BEAT_WHITE: f32 = 0.2;
+pub const ESTOP_BEAT_CORE_WHITE: f32 = 0.35;
+/// As each first beat lands, two sweeps split from the far side of the ring and meet in front of
+/// the driver.
+pub const ESTOP_SWEEP_S: f64 = 0.4;
+pub const ESTOP_SWEEP_LEDS: f32 = 1.3;
+pub const ESTOP_SWEEP_WHITE: f32 = 0.3;
 
 pub const HIGHLIGHT_MAX: f32 = 0.92;
 pub const RING_LOBE_LEDS: f32 = 1.25;

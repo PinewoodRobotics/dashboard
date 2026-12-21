@@ -4,6 +4,7 @@
 pub mod color;
 mod engine;
 pub mod geometry;
+mod looks;
 pub mod tuning;
 
 pub use color::{Rgb, device_level, device_rgb, device_shown};

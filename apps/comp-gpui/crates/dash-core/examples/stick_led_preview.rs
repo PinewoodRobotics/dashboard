@@ -20,7 +20,7 @@ use tiny_skia::{
 };
 
 const FPS: f64 = 60.0;
-const END_S: f64 = 37.6;
+const END_S: f64 = 68.4;
 
 /// Where each LED's light shows in led-map.png, from `.specs/flightstick/led-map.json`.
 const PHOTO_PX: [Option<[f32; 2]>; LED_COUNT] = [
@@ -64,7 +64,7 @@ const PHOTO_DARKEN: f32 = 0.10;
 /// The next button's light guide picks up about half of a lit button's light.
 const BUTTON_BLEED: f32 = 0.55;
 
-const SHEET: [(f64, &str); 16] = [
+const SHEET: [(f64, &str); 28] = [
     (1.8, "spinner, no robot"),
     (3.62, "connect: spinner brightens"),
     (4.05, "white spreads"),
@@ -75,12 +75,24 @@ const SHEET: [(f64, &str); 16] = [
     (15.05, "FSD: white grows"),
     (15.55, "FSD: blue grows"),
     (17.4, "FSD: travel + turning"),
-    (22.0, "leaving FSD: black"),
-    (23.4, "back to green"),
-    (25.1, "FAULT"),
-    (26.3, "ESTOP"),
-    (29.5, "link lost: spinner"),
-    (31.55, "reconnect"),
+    (22.0, "leaving FSD: collapse to black"),
+    (22.9, "back to green"),
+    (24.3, "HOLD: spreads in"),
+    (26.0, "HOLD: orbiting dots"),
+    (29.1, "TEST: wipe across"),
+    (30.0, "TEST: scanner + stick"),
+    (34.2, "disable: drains inward"),
+    (37.8, "AUTO: streaming crests"),
+    (42.8, "FSD: gentle swell"),
+    (45.3, "leaving FSD: collapse"),
+    (46.75, "FAULT: floods out"),
+    (48.4, "FAULT: beacon + wig-wag"),
+    (51.6, "ESTOP: first tick, all red"),
+    (51.85, "ESTOP: shockwave"),
+    (54.7, "ESTOP: heartbeat"),
+    (56.95, "ESTOP released: green spreads"),
+    (59.8, "link lost: spinner"),
+    (62.15, "reconnect"),
 ];
 
 struct Scene {
@@ -88,7 +100,7 @@ struct Scene {
     caption: &'static str,
 }
 
-const SCENES: [Scene; 9] = [
+const SCENES: [Scene; 15] = [
     Scene {
         from: 0.0,
         caption: "1  Dashboard launched, no robot yet: loading spinner",
@@ -111,19 +123,43 @@ const SCENES: [Scene; 9] = [
     },
     Scene {
         from: 21.6,
-        caption: "6  FSD released: fade to black, then green",
+        caption: "6  FSD released: collapse to black, then green",
     },
     Scene {
         from: 24.0,
-        caption: "7  FAULT, then ESTOP (immediate)",
+        caption: "7  HOLD: two dots orbit the ring, one laps the grip",
     },
     Scene {
-        from: 27.6,
-        caption: "8  Link lost: spinner; reconnecting replays the sequence into the current state",
+        from: 28.8,
+        caption: "8  TEST: scanner sweeps left and right; stick and buttons show at 70%",
     },
     Scene {
-        from: 34.6,
-        caption: "9  Disabled: fade to black",
+        from: 33.8,
+        caption: "9  Disabled: drains in to the base",
+    },
+    Scene {
+        from: 35.4,
+        caption: "10  AUTO (match autonomous): crests stream out from the base",
+    },
+    Scene {
+        from: 40.4,
+        caption: "11  FSD (driver-requested) for comparison: a gentle swell",
+    },
+    Scene {
+        from: 46.6,
+        caption: "12  FAULT: ring beacon, grip scanner, buttons wig-wag",
+    },
+    Scene {
+        from: 51.6,
+        caption: "13  ESTOP: all red at once, shockwave out, heartbeat collapsing in",
+    },
+    Scene {
+        from: 58.2,
+        caption: "14  Link lost: spinner; reconnecting replays the sequence into the current state",
+    },
+    Scene {
+        from: 65.4,
+        caption: "15  Disabled: fade to black",
     },
 ];
 
@@ -134,15 +170,21 @@ fn drive_at(t: f64) -> Option<DriveState> {
         t if t < 14.6 => DriveState::Human,
         t if t < 21.6 => DriveState::Fsd,
         t if t < 24.0 => DriveState::Human,
-        t if t < 25.8 => DriveState::Fault,
-        t if t < 31.0 => DriveState::Estop,
-        t if t < 34.6 => DriveState::Human,
+        t if t < 28.8 => DriveState::Hold,
+        t if t < 33.8 => DriveState::Test,
+        t if t < 35.4 => DriveState::Parked,
+        t if t < 40.4 => DriveState::Auto,
+        t if t < 45.0 => DriveState::Fsd,
+        t if t < 46.6 => DriveState::Human,
+        t if t < 51.6 => DriveState::Fault,
+        t if t < 56.6 => DriveState::Estop,
+        t if t < 65.4 => DriveState::Human,
         _ => DriveState::Parked,
     })
 }
 
 fn link_at(t: f64) -> Link {
-    if t < 3.2 || (27.6..31.0).contains(&t) {
+    if t < 3.2 || (58.2..61.6).contains(&t) {
         Link::NoLink
     } else {
         Link::Live
@@ -199,6 +241,12 @@ fn controls(role: StickRole, t: f64) -> StickControls {
                 (12.3, 0.35, 0.35),
                 (12.6, 0.7, 0.7),
                 (12.8, 0.0, 0.0),
+                (29.6, 0.0, 0.0),
+                (30.0, 1.0, 0.0),
+                (30.4, 1.0, 0.0),
+                (30.8, 0.0, -1.0),
+                (31.2, 0.0, -1.0),
+                (31.6, 0.0, 0.0),
             ],
             vec![],
             vec![
@@ -207,6 +255,9 @@ fn controls(role: StickRole, t: f64) -> StickControls {
                 (13.75, 0.3, 8),
                 (14.15, 0.15, 20),
                 (17.0, 0.15, 3),
+                (32.1, 0.15, 1),
+                (32.6, 0.15, 6),
+                (33.1, 0.3, 18),
             ],
         ),
         StickRole::Rotation => (
@@ -218,6 +269,10 @@ fn controls(role: StickRole, t: f64) -> StickControls {
                 (10.6, 0.0, 1.0),
                 (11.0, 0.0, 1.0),
                 (11.4, 0.0, 0.0),
+                (31.4, 0.0, 0.0),
+                (31.8, -1.0, 0.0),
+                (32.2, -1.0, 0.0),
+                (32.6, 0.0, 0.0),
             ],
             vec![
                 (11.6, 0.0),
@@ -226,6 +281,10 @@ fn controls(role: StickRole, t: f64) -> StickControls {
                 (12.4, -1.0),
                 (12.6, -1.0),
                 (12.8, 0.0),
+                (29.6, 0.0),
+                (29.9, 1.0),
+                (30.4, 1.0),
+                (30.8, 0.0),
             ],
             vec![
                 (13.0, 0.35, 18),
@@ -233,6 +292,7 @@ fn controls(role: StickRole, t: f64) -> StickControls {
                 (13.9, 0.15, 19),
                 (14.2, 0.2, 16),
                 (18.0, 0.2, 18),
+                (33.0, 0.35, 18),
             ],
         ),
     };
@@ -264,7 +324,19 @@ impl Drive {
     }
 
     fn speed(t: f64) -> f32 {
-        keyed(&[(15.4, 0.0), (16.4, 3.0), (20.4, 3.0), (21.3, 0.0)], t) as f32
+        keyed(
+            &[
+                (15.4, 0.0),
+                (16.4, 3.0),
+                (20.4, 3.0),
+                (21.3, 0.0),
+                (35.8, 0.0),
+                (36.6, 2.6),
+                (44.0, 2.6),
+                (44.8, 0.0),
+            ],
+            t,
+        ) as f32
     }
 
     /// Direction of travel as the driver sees it, counter-clockwise from their right.
@@ -277,6 +349,13 @@ impl Drive {
                 (18.6, 20.0),
                 (19.6, 160.0),
                 (20.4, 200.0),
+                (35.4, 90.0),
+                (37.4, 90.0),
+                (38.6, 340.0),
+                (40.0, 340.0),
+                (41.4, 450.0),
+                (43.0, 450.0),
+                (44.0, 560.0),
             ],
             t,
         )
@@ -294,6 +373,14 @@ impl Drive {
                 (19.5, 1.2),
                 (20.6, 1.2),
                 (21.2, 0.0),
+                (36.0, 0.0),
+                (36.6, -2.0),
+                (38.4, -2.0),
+                (38.9, 1.8),
+                (41.0, 1.8),
+                (41.5, -2.4),
+                (43.6, -2.4),
+                (44.4, 0.0),
             ],
             t,
         ) as f32
