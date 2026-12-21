@@ -219,7 +219,7 @@ jobs:
           x64=$(cd dist && ls -- *-windows-x64.zip)
           arm64=$(cd dist && ls -- *-windows-arm64.zip)
           cat > notes.md <<EOF
-          Builds of apps/comp-gpui from ${GITHUB_REF_NAME} at ${short}, replaced on every push to that branch. Opened normally, the dashboard connects to the robot of its saved connection settings; pass \`--demo\` for a simulated lap with no robot.
+          Builds of apps/comp-gpui from ${GITHUB_REF_NAME} at ${short}, replaced on every push to that branch. Opened normally, the dashboard connects to the robot of its saved connection settings; pass \`--demo\` for a simulated lap with no robot, or \`--replay <file.wpilog>\` to play back a recorded robot log on the HUD (it never connects to a robot).
 
           | File | For |
           |---|---|
@@ -233,7 +233,9 @@ jobs:
 
           **Windows:** extract the whole zip (Extract All) and run comp-gpui.exe in the PWRUP Dashboard folder. SmartScreen may say "Windows protected your PC": click More info, then Run anyway.
 
-          **Windows builds are untested on real hardware** until the team confirms they work: they are built and packaged in CI, and earlier builds only ran in an ARM64 VM with software rendering.
+          **Windows ARM64 is confirmed** on the team's Snapdragon competition laptop: touch, 3D and performance all worked.
+
+          **Windows x64 is untested on real hardware:** it is built and packaged in CI but has not yet run on an Intel or AMD PC.
 
           The 3D models come from the [${MODELS_TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${MODELS_TAG}) release.
           EOF
