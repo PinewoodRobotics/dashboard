@@ -101,6 +101,7 @@ pub struct StickLedEngine {
     omega: f32,
     heading: Option<f32>,
     motion_target: MotionTarget,
+    look: Look,
 }
 
 impl StickLedEngine {
@@ -116,6 +117,7 @@ impl StickLedEngine {
             omega: 0.0,
             heading: None,
             motion_target: MotionTarget::default(),
+            look: Look::Off,
         }
     }
 
@@ -138,8 +140,18 @@ impl StickLedEngine {
         self.track_buttons(now, input.controls.buttons);
         self.track_motion(dt, input);
         let up = self.link_up(now, input.link);
-        self.advance(now, up, Look::of(input.drive), input);
+        self.look = Look::of(input.drive);
+        self.advance(now, up, self.look, input);
         self.compose(now, input)
+    }
+
+    /// The settled look of the state the last tick reached, with nothing moving: no animation,
+    /// no stick, button or motion highlights and no transition. A change of state is a cut.
+    pub fn still(&self) -> StickLeds {
+        match self.phase {
+            Phase::Start | Phase::Waiting(_) => looks::waiting_still(),
+            Phase::Boot(_) | Phase::Showing(_) => self.look.still(),
+        }
     }
 
     fn link_up(&mut self, now: f64, link: Link) -> bool {
@@ -467,6 +479,21 @@ impl Look {
             Look::Test => looks::test(age),
             Look::Fault => looks::fault(age),
             Look::Estop => looks::estop(age),
+        }
+    }
+
+    fn still(self) -> StickLeds {
+        match self {
+            Look::Off => dark(),
+            Look::Hold => looks::filled(k::purple().at_level(k::HOLD_FLOOR)),
+            Look::Human => looks::human(),
+            Look::Auto => looks::filled(k::ai_blue().at_level(k::AUTO_LEVEL)),
+            Look::Fsd => looks::filled(
+                k::ai_blue().at_level(k::FSD_LEVEL * (1.0 - 0.5 * k::FSD_RIPPLE_DEPTH)),
+            ),
+            Look::Test => looks::filled(k::purple().at_level(k::TEST_FLOOR)),
+            Look::Fault => looks::filled(k::amber().at_level(k::FAULT_FLOOR)),
+            Look::Estop => looks::estop_still(),
         }
     }
 

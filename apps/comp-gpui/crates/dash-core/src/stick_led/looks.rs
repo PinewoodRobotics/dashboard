@@ -59,6 +59,25 @@ pub fn auto(age: f64) -> StickLeds {
     })
 }
 
+pub fn waiting_still() -> StickLeds {
+    let mut f = dark();
+    for i in RING {
+        f[i] = Rgb::WHITE.at_level(k::STILL_WAITING_LEVEL);
+    }
+    f
+}
+
+pub fn estop_still() -> StickLeds {
+    let red = k::red();
+    array::from_fn(|i| {
+        red.at_level(if RING.contains(&i) {
+            k::ESTOP_CORE
+        } else {
+            k::ESTOP_FLOOR
+        })
+    })
+}
+
 /// Dots orbit the ring clockwise with trails, and one laps the grip, over a soft glow.
 pub fn hold(age: f64) -> StickLeds {
     let purple = k::purple();

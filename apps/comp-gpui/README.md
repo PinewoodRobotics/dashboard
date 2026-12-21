@@ -46,6 +46,17 @@ started again; if it or the models are missing, a small note says so and the res
   keeps its 1920x1080 layout, scaled to fit and centred between black bars; the 3D view renders
   only the 16:9 area, at the display's pixel density, and touches in the bars do nothing. A drag
   turns the view by the same angle per design pixel at any scale.
+- **Flightstick LEDs**: one thread (`crates/app/src/sticks.rs`) finds every 10f5:7055 stick in
+  PC mode, opens it shared with the Driver Station, and writes nothing until the F2 status pages
+  (interface_version 3 or later) have been seen. It runs one `stick_led` engine per stick: the
+  stick whose USB serial is `sticks.rotation_serial` in the settings is the rotation stick, any
+  other drives. While the robot is not enabled the animation goes out at 30 Hz; while it is
+  enabled only the still look of the state, on a change and every 500 ms, so the LED traffic
+  costs the driving input almost nothing. Frames carry a 2 s TTL and LED_RELEASE goes out on
+  quit, so the stock lights return either way. `--no-stick-leds` or the Visual app's Flightstick
+  LEDs switch turns it off. `--stick-viewer[=SECONDS]` prints the axes and pressed buttons of
+  every stick without writing to it. The protocol and its byte-32 guard are in
+  `crates/dash-core/src/flightstick`.
 - `--log-3d=SECONDS` prints frame rates, GPU time and frame age of the view, and how many presents
   since launch showed the same 3D frame as the one before (`repeated total`).
 - The still has to be drawn again when the parked camera, the look or the robot changes:

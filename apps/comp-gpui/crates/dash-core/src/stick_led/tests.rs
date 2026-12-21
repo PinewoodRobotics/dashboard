@@ -1005,3 +1005,81 @@ fn driver_relative_matches_the_hud_driver_view() {
     assert!(near(driver_relative(0.0, 1.0, Some(true)), [1.0, 0.0]));
     assert!(near(driver_relative(1.0, 0.0, None), [0.0, 1.0]));
 }
+
+#[test]
+fn still_mode_ignores_the_stick_buttons_and_motion() {
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut e, DriveState::Human);
+    let rest = e.still();
+    assert!(filled_with(&rest, tuning::GREEN));
+    let mut i = live(t, DriveState::Human);
+    i.controls.axes = [1.0, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    i.controls.buttons = 0xFFFF_FFFF;
+    i.motion = Some(RobotMotion {
+        vx: 3.0,
+        vy: 1.0,
+        heading: 0.5,
+        omega: 2.0,
+    });
+    let animated = e.tick(&i);
+    assert_ne!(animated, rest, "the animated frame shows the input");
+    assert_eq!(e.still(), rest);
+}
+
+#[test]
+fn still_mode_holds_every_look_steady() {
+    for drive in DriveState::ALL {
+        for role in [StickRole::Driving, StickRole::Rotation] {
+            let mut e = StickLedEngine::new(role);
+            let t = settled_in(&mut e, drive);
+            let first = e.still();
+            for step in 1..40 {
+                let mut i = live(t + f64::from(step) * 0.05, drive);
+                i.motion = Some(RobotMotion {
+                    vx: 2.0,
+                    vy: 0.0,
+                    heading: f32::from(step as u8) * 0.2,
+                    omega: 1.5,
+                });
+                e.tick(&i);
+                assert_eq!(e.still(), first, "{drive:?} {role:?} moved at step {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn still_mode_cuts_to_the_new_state_on_the_same_tick() {
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut e, DriveState::Human);
+    e.tick(&live(t, DriveState::Fsd));
+    let fsd = e.still();
+    assert!(
+        fsd.iter().all(|c| c.b > c.g && c.b > c.r && c.b > 0.5),
+        "{fsd:?}"
+    );
+    e.tick(&live(t + 0.01, DriveState::Estop));
+    assert!(
+        e.still()
+            .iter()
+            .all(|c| c.r > 0.2 && c.g < 0.01 && c.b < 0.01)
+    );
+    e.tick(&live(t + 0.02, DriveState::Parked));
+    assert!(all_dark(&e.still()));
+}
+
+#[test]
+fn still_mode_shows_the_look_during_the_boot_and_a_dim_ring_while_waiting() {
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    e.tick(&input(0.0, Link::NoLink, None));
+    let waiting = e.still();
+    assert!(RING.iter().all(|&i| whiteness(waiting[i]) > 0.05));
+    assert!(
+        (0..LED_COUNT)
+            .filter(|i| !RING.contains(i))
+            .all(|i| waiting[i] == Rgb::BLACK)
+    );
+    e.tick(&live(2.0, DriveState::Human));
+    assert_eq!(e.phase(), StickPhase::Booting);
+    assert!(filled_with(&e.still(), tuning::GREEN));
+}

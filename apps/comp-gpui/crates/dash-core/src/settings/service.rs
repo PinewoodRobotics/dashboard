@@ -195,7 +195,7 @@ mod tests {
         let s2 = service(&dir, "settings.json");
         assert_eq!(s2.data.visual.render_scale, 0.5);
         let raw: Value = serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap()).unwrap();
-        assert_eq!(raw["visual"], json!({"render_scale": 0.5, "backdrop_blur": true}));
+        assert_eq!(raw["visual"], json!({"render_scale": 0.5, "backdrop_blur": true, "stick_leds": true}));
     }
 
     #[test]

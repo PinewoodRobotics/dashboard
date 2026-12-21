@@ -20,6 +20,7 @@ mod replay;
 mod robot3d;
 mod screen;
 mod settings;
+mod sticks;
 mod theme;
 mod touch;
 mod touch_mapping;
@@ -56,12 +57,14 @@ struct Args {
     mute: bool,
     replay: Option<PathBuf>,
     hud_display: Option<String>,
+    stick_leds: bool,
+    stick_viewer: Option<Option<f64>>,
 }
 
 const USAGE: &str = "usage: comp-gpui [--demo] [--screen=both|hud|touch] [--fixture=NAME] \
 [--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
 [--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute] \
-[--replay FILE.wpilog] [--hud-display=NUMBER|NAME]
+[--replay FILE.wpilog] [--hud-display=NUMBER|NAME] [--no-stick-leds] [--stick-viewer[=SECONDS]]
 Connects to the robot of the saved settings unless --demo, --fixture, --nt-down or --replay is given.";
 
 fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
@@ -82,6 +85,8 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
         auto_fixture: None,
         mute: false,
         replay: None,
+        stick_leds: true,
+        stick_viewer: None,
         hud_display: None,
     };
     let mut nt_down = false;
@@ -133,6 +138,13 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
             ("--settings", Some(p)) => args.settings = Some(PathBuf::from(p)),
             ("--mute", None) => args.mute = true,
             ("--hud-display", Some(d)) => args.hud_display = Some(d.to_owned()),
+            ("--no-stick-leds", None) => args.stick_leds = false,
+            ("--stick-viewer", None) => args.stick_viewer = Some(None),
+            ("--stick-viewer", Some(s)) => {
+                args.stick_viewer = Some(Some(
+                    s.parse().map_err(|_| anyhow::anyhow!("bad --stick-viewer {s}"))?,
+                ))
+            }
             ("--replay", Some(p)) => args.replay = Some(PathBuf::from(p)),
             ("--replay", None) => {
                 let p = argv.next().ok_or_else(|| anyhow::anyhow!("--replay needs a .wpilog file\n{USAGE}"))?;
@@ -178,6 +190,9 @@ fn show_fatal(_: &str) {}
 
 fn run() -> anyhow::Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
+    if let Some(seconds) = args.stick_viewer {
+        return sticks::run_input_viewer(seconds);
+    }
     input::set_mouse_as_touch(args.mouse_as_touch);
     let recorded = args.replay.as_deref().map(open_replay).transpose()?;
     let renderer = args
@@ -277,6 +292,11 @@ fn run() -> anyhow::Result<()> {
 
             if !args.mute {
                 chime::install(&data, cx);
+            }
+            if args.stick_leds {
+                sticks::install(&data, cx);
+            } else {
+                eprintln!("comp-gpui: sticks: LEDs off (--no-stick-leds)");
             }
             autos::init(data.clone(), args.auto_fixture.clone(), cx);
             if let Some(renderer) = renderer {
@@ -378,6 +398,16 @@ mod tests {
         for bad in ["--replay", "--replay run.wpilog --nt-host=127.0.0.1", "--replay=a --demo", "--replay=a --fixture=teleop"] {
             assert!(parse_args(bad.split_whitespace().map(str::to_owned)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn stick_flags() {
+        assert!(parse("").stick_leds);
+        assert!(!parse("--demo --no-stick-leds").stick_leds);
+        assert_eq!(parse("").stick_viewer, None);
+        assert_eq!(parse("--stick-viewer").stick_viewer, Some(None));
+        assert_eq!(parse("--stick-viewer=5").stick_viewer, Some(Some(5.0)));
+        assert!(parse_args(["--stick-viewer=x".to_owned()]).is_err());
     }
 
     #[test]

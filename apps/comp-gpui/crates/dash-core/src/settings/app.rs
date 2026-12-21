@@ -18,6 +18,7 @@ pub const RENDER_SCALES: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
 pub struct VisualSettings {
     pub backdrop_blur: bool,
     pub render_scale: f32,
+    pub stick_leds: bool,
 }
 
 impl Default for VisualSettings {
@@ -25,6 +26,7 @@ impl Default for VisualSettings {
         Self {
             backdrop_blur: true,
             render_scale: 1.0,
+            stick_leds: true,
         }
     }
 }
@@ -53,6 +55,10 @@ impl VisualSettings {
                 .and_then(Value::as_bool)
                 .unwrap_or(d.backdrop_blur),
             render_scale: normalize_render_scale(raw.get("render_scale")),
+            stick_leds: raw
+                .get("stick_leds")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.stick_leds),
         }
     }
 
@@ -64,6 +70,7 @@ impl VisualSettings {
         let mut m = Map::new();
         m.insert("render_scale".into(), f32_value(self.render_scale));
         m.insert("backdrop_blur".into(), self.backdrop_blur.into());
+        m.insert("stick_leds".into(), self.stick_leds.into());
         Value::Object(m)
     }
 }
@@ -114,6 +121,43 @@ impl WindowsSettings {
         let mut m = Map::new();
         m.insert("hud_screen".into(), self.hud_screen.into());
         m.insert("touch_screen".into(), self.touch_screen.into());
+        Value::Object(m)
+    }
+}
+
+/// Which flightstick is which, by USB serial number: the dashboard cannot see the Driver
+/// Station's port order. A stick listed nowhere is a driving stick.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StickSettings {
+    pub rotation_serial: String,
+    pub driving_serial: String,
+}
+
+impl StickSettings {
+    pub fn normalize(raw: Option<&Value>) -> Self {
+        let Some(raw) = obj(raw) else {
+            return Self::default();
+        };
+        let serial = |k: &str| {
+            raw.get(k)
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default()
+        };
+        Self {
+            rotation_serial: serial("rotation_serial"),
+            driving_serial: serial("driving_serial"),
+        }
+    }
+
+    pub fn is_rotation(&self, serial: &str) -> bool {
+        !serial.is_empty() && serial == self.rotation_serial && serial != self.driving_serial
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("rotation_serial".into(), self.rotation_serial.clone().into());
+        m.insert("driving_serial".into(), self.driving_serial.clone().into());
         Value::Object(m)
     }
 }
@@ -193,11 +237,12 @@ pub struct AppSettings {
     pub visual: VisualSettings,
     pub layout: LayoutSettings,
     pub windows: WindowsSettings,
+    pub sticks: StickSettings,
     /// Every other top-level key, in file order (`migrations` among them).
     pub extra: Map<String, Value>,
 }
 
-const SECTIONS: [&str; 3] = ["visual", "layout", "windows"];
+const SECTIONS: [&str; 4] = ["visual", "layout", "windows", "sticks"];
 /// Sections of removed features, dropped on load so they cannot linger.
 const RETIRED: [&str; 2] = ["map", "controls"];
 const MIGRATIONS: &str = "migrations";
@@ -211,6 +256,7 @@ impl AppSettings {
             visual: VisualSettings::normalize(raw.get("visual")),
             layout: LayoutSettings::normalize(raw.get("layout")),
             windows: WindowsSettings::normalize(raw.get("windows")),
+            sticks: StickSettings::normalize(raw.get("sticks")),
             extra: raw
                 .iter()
                 .filter(|(k, _)| {
@@ -226,6 +272,7 @@ impl AppSettings {
         m.insert("visual".into(), self.visual.to_json());
         m.insert("layout".into(), self.layout.to_json());
         m.insert("windows".into(), self.windows.to_json());
+        m.insert("sticks".into(), self.sticks.to_json());
         for (k, v) in &self.extra {
             m.insert(k.clone(), v.clone());
         }
@@ -309,10 +356,10 @@ mod tests {
 
     #[test]
     fn visual_normalization() {
-        assert_eq!(VisualSettings::normalize(None), VisualSettings { backdrop_blur: true, render_scale: 1.0 });
+        assert_eq!(VisualSettings::normalize(None), VisualSettings { backdrop_blur: true, render_scale: 1.0, stick_leds: true });
         assert_eq!(
-            n(VisualSettings::normalize, json!({"render_scale": 0.5, "msaa": 4, "backdrop_blur": false})),
-            VisualSettings { backdrop_blur: false, render_scale: 0.5 }
+            n(VisualSettings::normalize, json!({"render_scale": 0.5, "msaa": 4, "backdrop_blur": false, "stick_leds": false})),
+            VisualSettings { backdrop_blur: false, render_scale: 0.5, stick_leds: false }
         );
         assert_eq!(
             n(VisualSettings::normalize, json!({"render_scale": 0.6, "backdrop_blur": "no"})),
@@ -368,6 +415,18 @@ mod tests {
     }
 
     #[test]
+    fn sticks_map_serials_to_roles() {
+        let s = n(StickSettings::normalize, json!({"rotation_serial": " A1 ", "driving_serial": "B2"}));
+        assert_eq!(s, StickSettings { rotation_serial: "A1".into(), driving_serial: "B2".into() });
+        assert!(s.is_rotation("A1"));
+        assert!(!s.is_rotation("B2") && !s.is_rotation("C3") && !s.is_rotation(""));
+        let both = n(StickSettings::normalize, json!({"rotation_serial": "A1", "driving_serial": "A1"}));
+        assert!(!both.is_rotation("A1"), "a serial on both lists drives");
+        assert_eq!(n(StickSettings::normalize, json!({"rotation_serial": 5})), StickSettings::default());
+        assert_eq!(StickSettings::normalize(Some(&s.to_json())), s);
+    }
+
+    #[test]
     fn windows_section_normalizes() {
         assert_eq!(WindowsSettings::normalize(None), WindowsSettings { hud_screen: -1, touch_screen: -1 });
         assert_eq!(n(WindowsSettings::normalize, json!({"hud_screen": 1, "touch_screen": 0})), WindowsSettings { hud_screen: 1, touch_screen: 0 });
@@ -383,7 +442,7 @@ mod tests {
         assert!(s.has_migration("m1") && !s.has_migration("m2"));
         let out = s.to_json();
         let keys: Vec<&String> = out.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["visual", "layout", "windows", "zzz", "migrations"]);
+        assert_eq!(keys, ["visual", "layout", "windows", "sticks", "zzz", "migrations"]);
         assert_eq!(out["zzz"], json!({"a": 1}));
         assert_eq!(AppSettings::normalize(Some(&out)), s, "round trip");
         assert_eq!(AppSettings::normalize(Some(&json!([1]))), AppSettings::default());

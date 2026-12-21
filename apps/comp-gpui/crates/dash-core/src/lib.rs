@@ -3,6 +3,7 @@ pub mod chime;
 pub mod dash;
 pub mod dnd;
 pub mod field;
+pub mod flightstick;
 pub mod nt;
 pub mod path_ahead;
 pub mod playback;

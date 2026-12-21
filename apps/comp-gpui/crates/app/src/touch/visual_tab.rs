@@ -19,6 +19,11 @@ const SCALE_HINTS: [(f32, &str); 4] = [
     (0.87, "1: native resolution, full quality"),
 ];
 
+const STICK_LED_OPTIONS: [(bool, &str, &str); 2] = [
+    (true, "On", "On: the lights follow the robot"),
+    (false, "Off", "Off: the sticks keep their own lights"),
+];
+
 const SCREEN_OPTIONS: [(i32, &str, &str); 4] = [
     (-1, "Auto", "Auto: the display with the exact size"),
     (0, "1", "Display 1"),
@@ -41,6 +46,7 @@ struct DraftState {
 
 fn same(a: &Draft, b: &Draft) -> bool {
     a.windows == b.windows
+        && a.visual.stick_leds == b.visual.stick_leds
         && (a.visual.render_scale - b.visual.render_scale).abs() < 1e-4
 }
 
@@ -165,6 +171,7 @@ pub fn render(
         let (v, w) = (&saved.visual, &saved.windows);
         follow(&mut d.visual.backdrop_blur, &b.visual.backdrop_blur, &v.backdrop_blur);
         follow(&mut d.visual.render_scale, &b.visual.render_scale, &v.render_scale);
+        follow(&mut d.visual.stick_leds, &b.visual.stick_leds, &v.stick_leds);
         follow(&mut d.windows.hud_screen, &b.windows.hud_screen, &w.hud_screen);
         follow(&mut d.windows.touch_screen, &b.windows.touch_screen, &w.touch_screen);
         s.base = saved.clone();
@@ -204,6 +211,7 @@ pub fn render(
     let scale_edit = edit(&state, |d, v: f32| d.visual.render_scale = v);
     let hud_edit = edit(&state, |d, v: i32| d.windows.hud_screen = v);
     let touch_edit = edit(&state, |d, v: i32| d.windows.touch_screen = v);
+    let stick_leds_edit = edit(&state, |d, v: bool| d.visual.stick_leds = v);
 
     let rendering = vec![
         Slider::new(("visual-scale", key), draft.visual.render_scale)
@@ -294,6 +302,23 @@ pub fn render(
         );
     }
 
+    let flightsticks = vec![
+        Selector::new(
+            ("visual-stick-leds", key),
+            STICK_LED_OPTIONS
+                .iter()
+                .map(|(_, text, hint)| SelectorOption::text(*text).hint(*hint))
+                .collect(),
+            STICK_LED_OPTIONS
+                .iter()
+                .position(|(v, _, _)| *v == draft.visual.stick_leds)
+                .unwrap_or(0),
+        )
+        .label("Flightstick LEDs".to_owned())
+        .on_change(move |i, _, cx| stick_leds_edit(STICK_LED_OPTIONS[i].0, cx))
+        .into_any_element(),
+    ];
+
     let diagnostics = vec![
         Button::new(("visual-touch-test", key), "Touch Test", ButtonStyle::Outline)
             .on_tap(|_, cx| crate::touch_test::open_all(cx))
@@ -308,6 +333,7 @@ pub fn render(
         vec![
             ("Rendering", rendering),
             ("Displays", displays),
+            ("Flightsticks", flightsticks),
             ("Diagnostics", diagnostics),
         ],
     )

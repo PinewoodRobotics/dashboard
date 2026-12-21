@@ -190,6 +190,17 @@ pub fn observe<T: 'static>(
     cx.observe_global::<Settings>(f)
 }
 
+/// Calls `f` after every change to the settings, outside any view.
+pub fn observe_app(cx: &mut App, mut f: impl FnMut(&mut App) + 'static) -> Subscription {
+    cx.observe_global::<Settings>(move |cx| f(cx))
+}
+
+pub fn sticks(cx: &App) -> dash_core::settings::app::StickSettings {
+    cx.try_global::<Settings>()
+        .map(|s| s.client.app.sticks.clone())
+        .unwrap_or_default()
+}
+
 /// Writes the shared file; `done` gets the reason when the write failed.
 pub fn save_connection(
     next: &ConnectionSettings,

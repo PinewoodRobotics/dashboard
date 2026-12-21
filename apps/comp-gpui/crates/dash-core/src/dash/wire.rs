@@ -147,6 +147,15 @@ impl DriveState {
             DriveState::Estop => "ESTOP",
         }
     }
+
+    /// The "Robot enabled" column of the contract's drive table: the robot's own word, since the
+    /// contract carries no separate enabled flag.
+    pub fn is_enabled(self) -> bool {
+        matches!(
+            self,
+            DriveState::Human | DriveState::Auto | DriveState::Fsd | DriveState::Test
+        )
+    }
 }
 
 /// `drive` as sent: 0 means the robot forgot to set it, 9 and up a newer minor's value.

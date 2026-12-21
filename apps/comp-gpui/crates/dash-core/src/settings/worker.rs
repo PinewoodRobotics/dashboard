@@ -23,6 +23,7 @@ const TICK: Duration = Duration::from_millis(250);
 pub enum Edit {
     BackdropBlur(bool),
     RenderScale(f32),
+    StickLeds(bool),
     HudScreen(i32),
     TouchScreen(i32),
     Layout(LayoutSettings),
@@ -33,6 +34,7 @@ impl Edit {
         match self {
             Edit::BackdropBlur(v) => d.visual.backdrop_blur = *v,
             Edit::RenderScale(v) => d.visual.render_scale = *v,
+            Edit::StickLeds(v) => d.visual.stick_leds = *v,
             Edit::HudScreen(v) => d.windows.hud_screen = *v,
             Edit::TouchScreen(v) => d.windows.touch_screen = *v,
             Edit::Layout(v) => d.layout = v.normalized(),
@@ -166,6 +168,7 @@ impl SettingsClient {
         let edits = [
             (v.backdrop_blur != old.backdrop_blur, Edit::BackdropBlur(v.backdrop_blur)),
             (v.render_scale != old.render_scale, Edit::RenderScale(v.render_scale)),
+            (v.stick_leds != old.stick_leds, Edit::StickLeds(v.stick_leds)),
         ];
         self.edit_changed(edits)
     }
@@ -179,7 +182,7 @@ impl SettingsClient {
         self.edit_changed(edits)
     }
 
-    fn edit_changed(&mut self, edits: [(bool, Edit); 2]) -> Changed {
+    fn edit_changed<const N: usize>(&mut self, edits: [(bool, Edit); N]) -> Changed {
         let edits = edits.into_iter().filter(|(changed, _)| *changed);
         self.edit(edits.map(|(_, e)| e).collect())
     }
@@ -190,6 +193,7 @@ impl SettingsClient {
         self.edit(vec![
             Edit::BackdropBlur(d.backdrop_blur),
             Edit::RenderScale(d.render_scale),
+            Edit::StickLeds(d.stick_leds),
         ])
     }
 
