@@ -15,6 +15,11 @@ pub const HELLO_WAIT_US: i64 = 2_000_000;
 pub const PATH_MAX_AGE_US: i64 = 500_000;
 pub const EXTRAPOLATE_MAX_US: i64 = 100_000;
 const CLOCK_TICK_US: i64 = 1_000_000;
+/// How late after its timestamp a tick may arrive before the live timer holds. NT delivers values
+/// up to about 100 ms after they are set, so a cap of exactly one tick would hold every second.
+const CLOCK_LATE_US: i64 = 250_000;
+const CLOCK_BLEND_US: i64 = 250_000;
+const CLOCK_BLEND_MAX_S: f64 = 0.2;
 const ACK_HISTORY: usize = 32;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +96,13 @@ pub struct ClockView {
     pub estimated: bool,
 }
 
+/// How far the shown time was from a new tick's when it arrived, eased out over `CLOCK_BLEND_US`.
+#[derive(Clone, Copy, Debug)]
+struct ClockBlend {
+    from_us: i64,
+    offset_s: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PathShown {
     Nothing,
@@ -136,6 +148,7 @@ pub struct DashModel {
     state: Option<DriveState>,
     is_red: Option<bool>,
     clock: Option<Timed<DashClock>>,
+    clock_blend: Option<ClockBlend>,
     motion: Option<Timed<DashMotion>>,
     motion_arrived_us: Option<i64>,
     path: Option<Timed<Vec<[f32; 2]>>>,
@@ -284,7 +297,7 @@ impl DashModel {
                 }
                 self.is_red = s.is_red;
             }
-            Sample::Clock(c) => self.clock = Some(Timed { value: c, at_us }),
+            Sample::Clock(c) => self.take_clock(c, at_us),
             Sample::Motion(m) => {
                 self.motion = Some(Timed { value: m, at_us });
                 self.motion_arrived_us = Some(self.now_us);
@@ -304,6 +317,23 @@ impl DashModel {
                     self.acks.pop_front();
                 }
             }
+        }
+    }
+
+    fn take_clock(&mut self, clock: DashClock, at_us: i64) {
+        let before = self.clock_view();
+        self.clock = Some(Timed { value: clock, at_us });
+        self.clock_blend = None;
+        let (Some(b), Some(a)) = (before, self.clock_view()) else {
+            return;
+        };
+        let offset_s = b.left_s - a.left_s;
+        let smooth = b.running && a.running && !b.estimated && !a.estimated && b.period == a.period;
+        if smooth && offset_s.abs() <= CLOCK_BLEND_MAX_S {
+            self.clock_blend = Some(ClockBlend {
+                from_us: self.now_us,
+                offset_s,
+            });
         }
     }
 
@@ -394,8 +424,9 @@ impl DashModel {
         self.clock.as_ref()
     }
 
-    /// `None` without a clock. While live the time is smooth between the 1 Hz ticks and never
-    /// runs more than a tick ahead of the last one; without the link it runs on as an estimate.
+    /// `None` without a clock. While live the time is smooth between the 1 Hz ticks, eases into each
+    /// new one and never runs more than a tick and `CLOCK_LATE_US` ahead of the last one; without
+    /// the link it runs on as an estimate.
     pub fn clock_view(&self) -> Option<ClockView> {
         let c = self.clock.as_ref().filter(|c| c.value.has_clock())?;
         let remaining = f64::from(c.value.remaining_s);
@@ -406,7 +437,11 @@ impl DashModel {
         } else if estimated {
             remaining - elapsed as f64 / 1e6
         } else {
-            remaining - elapsed.min(CLOCK_TICK_US) as f64 / 1e6
+            let blend = self.clock_blend.map_or(0.0, |b| {
+                let left = 1.0 - (self.now_us - b.from_us).max(0) as f64 / CLOCK_BLEND_US as f64;
+                b.offset_s * left.max(0.0)
+            });
+            remaining - elapsed.min(CLOCK_TICK_US + CLOCK_LATE_US) as f64 / 1e6 + blend
         };
         Some(ClockView {
             period: c.value.period,
@@ -717,12 +752,15 @@ mod tests {
         r.later(300);
         r.motion();
         r.later(400);
-        assert_eq!(r.m.clock_view().unwrap().left_s, 99.0, "never more than a tick ahead");
+        assert!((r.m.clock_view().unwrap().left_s - 98.9).abs() < 1e-9, "no hold for a late tick");
+        r.motion();
+        r.later(300);
+        assert_eq!(r.m.clock_view().unwrap().left_s, 98.75, "a lost tick does");
         r.m.set_connected(false);
         r.later(4000);
         let v = r.m.clock_view().unwrap();
         assert!(v.estimated);
-        assert!((v.left_s - 94.9).abs() < 1e-9);
+        assert!((v.left_s - 94.6).abs() < 1e-9);
 
         let mut r = Robot::connected(0);
         r.put(wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![2, 0, 3, 0]));
@@ -730,6 +768,74 @@ mod tests {
         assert_eq!(r.m.clock_view().unwrap().left_s, 3.0, "stopped");
         r.put(wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![0, 0, 0xFF, 0xFF]));
         assert_eq!(r.m.clock_view(), None, "no clock, no timer");
+    }
+
+    fn clock_tick(remaining: u16) -> NtValue {
+        let [lo, hi] = remaining.to_le_bytes();
+        NtValue::Raw(vec![2, 1, lo, hi])
+    }
+
+    #[test]
+    fn the_live_clock_runs_down_every_frame_through_late_and_jittery_ticks() {
+        for frame_us in [8_333, 16_667] {
+            let mut r = Robot::connected(0);
+            let mut seed = 0x2545_F491_4F6C_DD1Du64;
+            let mut rand_us = |max: i64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % max as u64) as i64
+            };
+            let start = r.now;
+            let ticks: Vec<(i64, i64, u16)> = (0..20)
+                .map(|k| {
+                    let stamp = start + k * 1_000_000 + rand_us(20_000);
+                    (stamp, stamp + 5_000 + rand_us(115_000), 120 - k as u16)
+                })
+                .collect();
+            let mut next = 0;
+            let mut shown: Option<f64> = None;
+            let mut now = start;
+            while now < start + 19_500_000 {
+                now += frame_us;
+                r.now = now;
+                r.m.step(now);
+                r.motion();
+                while next < ticks.len() && ticks[next].1 <= now {
+                    let (stamp, _, left) = ticks[next];
+                    r.m.ingest(wire::CLOCK, "struct:DashClock", &clock_tick(left), stamp);
+                    next += 1;
+                }
+                let Some(v) = r.m.clock_view() else { continue };
+                assert!(v.running && !v.estimated);
+                let truth = 120.0 - (now - start) as f64 / 1e6;
+                assert!((v.left_s - truth).abs() < 0.05, "{} s off at {now}", v.left_s - truth);
+                if let Some(before) = shown {
+                    let step = before - v.left_s;
+                    let frame = frame_us as f64 / 1e6;
+                    assert!(step > 0.0, "held or went back by {step} at {now}");
+                    assert!((step - frame).abs() <= frame, "jumped {step} s in one frame at {now}");
+                }
+                shown = Some(v.left_s);
+            }
+        }
+    }
+
+    #[test]
+    fn the_clock_follows_a_far_tick_or_one_after_a_dropout_at_once() {
+        let mut r = Robot::connected(0);
+        r.motion();
+        r.put(wire::CLOCK, "struct:DashClock", clock_tick(100));
+        r.later(400);
+        r.motion();
+        r.put(wire::CLOCK, "struct:DashClock", clock_tick(60));
+        assert_eq!(r.m.clock_view().unwrap().left_s, 60.0);
+
+        r.later(3000);
+        assert!(r.m.clock_view().unwrap().estimated);
+        r.motion();
+        r.put(wire::CLOCK, "struct:DashClock", clock_tick(57));
+        assert_eq!(r.m.clock_view().unwrap().left_s, 57.0, "no easing out of an estimate");
     }
 
     #[test]
