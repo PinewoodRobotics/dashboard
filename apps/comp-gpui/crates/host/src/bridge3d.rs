@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use gpui_kit::*;
-use protocol::{DriveState, Scene, ToHost, ToProducer};
+use protocol::{DriveState, Robots, Scene, ToHost, ToProducer};
 
 use crate::godot::{GodotConfig, GodotEvent, GodotSupervisor, Renderer};
 use crate::view3d::View3d;
@@ -21,6 +21,7 @@ pub struct Bridge3d {
     status: Vec<String>,
     drive: DriveState,
     planned_path: (Vec<[f32; 2]>, bool),
+    robots: Robots,
 }
 
 /// A renderer that is on its way up while there is no GPUI app yet to own its [`Bridge3d`].
@@ -77,6 +78,7 @@ impl Bridge3d {
                 status: Vec::new(),
                 drive: DriveState::UNKNOWN,
                 planned_path: (Vec::new(), false),
+                robots: Robots::none(),
             }
         })
     }
@@ -139,6 +141,20 @@ impl Bridge3d {
         });
     }
 
+    /// The other robots on the field. See [`ToProducer::Robots`].
+    pub fn set_robots(&mut self, robots: Robots) {
+        if self.robots != robots {
+            self.robots = robots;
+            self.send_robots();
+        }
+    }
+
+    fn send_robots(&self) {
+        self.supervisor
+            .link()
+            .send(&ToProducer::Robots(self.robots.clone()));
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid.or_else(|| self.supervisor.pid())
     }
@@ -177,6 +193,7 @@ impl Bridge3d {
                 self.pid = Some(pid);
                 self.status.clear();
                 self.send_planned_path();
+                self.send_robots();
                 self.supervisor.link().send(&ToProducer::Drive(self.drive));
                 self.views.retain(|_, view| view.upgrade().is_some());
                 for view in self.views.values() {

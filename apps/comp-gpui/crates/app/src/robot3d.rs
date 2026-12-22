@@ -1,22 +1,28 @@
 //! The 3D view's renderer process for this app, and what it is told: who drives, where the robot
-//! is and the path ahead. The views themselves are `host::view3d::View3d`s in the HUD.
+//! is, the path ahead and the other robots. The views themselves are `host::view3d::View3d`s in
+//! the HUD.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use dash_core::dash::{DriveState, PathShown};
+use dash_core::dash::model::ROBOTS_EXTRAPOLATE_MAX_US;
+use dash_core::dash::{ContactKind, DriveState, PathShown, RobotsView};
 use dash_core::path_ahead::RouteAhead;
 use dash_core::playback::Alliance;
 use gpui_kit::*;
 use host::bridge3d::{Bridge3d, Launched};
 use host::godot::GodotConfig;
 use host::view3d::View3d;
-use protocol::{DriveMode, FieldPose, Scene};
+use protocol::{
+    Bumpers, DriveMode, FieldPose, OtherRobot, ROBOTS_VERSION, RobotContact, Robots, Scene,
+};
 
 use crate::autos::AutoService;
 use crate::mock::MockData;
 
 const FPS: u32 = 120;
+/// The model fades the other robots out by its clock, which runs whether or not data arrives.
+const ROBOTS_EVERY: Duration = Duration::from_millis(16);
 /// Loading takes about a second. After this long there is something to say about it.
 const SLOW: Duration = Duration::from_secs(10);
 /// The supervisor tries again by itself; a view that comes back at the first try is not worth a
@@ -45,7 +51,10 @@ pub fn launch() -> Option<Renderer> {
     let launched = Launched::start(config)
         .inspect_err(|e| eprintln!("comp-gpui: no 3D view: {e:#}"))
         .ok()?;
-    Some(Renderer { launched, has_models })
+    Some(Renderer {
+        launched,
+        has_models,
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -97,6 +106,8 @@ pub struct Robot3d {
     path: PathSource,
     route: Option<AutoRoute>,
     mode: Option<DriveMode>,
+    /// The server time of the `/dash/robots` value last sent, and its wall-clock time.
+    robots_value: Option<(i64, u64)>,
     started: Instant,
 }
 
@@ -112,8 +123,19 @@ pub fn install(
 ) {
     let bridge = Bridge3d::adopt(renderer.launched, cx);
     let robot = cx.new(|cx| {
-        cx.observe(&data, |this: &mut Robot3d, _, cx| this.send(cx)).detach();
-        cx.observe(&autos, |this: &mut Robot3d, _, cx| this.send(cx)).detach();
+        cx.observe(&data, |this: &mut Robot3d, _, cx| this.send(cx))
+            .detach();
+        cx.observe(&autos, |this: &mut Robot3d, _, cx| this.send(cx))
+            .detach();
+        cx.spawn(async move |this: WeakEntity<Robot3d>, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(ROBOTS_EVERY).await;
+                if this.update(cx, |this, cx| this.send_robots(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut this = Robot3d {
             bridge,
             has_models: renderer.has_models,
@@ -122,6 +144,7 @@ pub fn install(
             path: PathSource::Nothing,
             route: None,
             mode: None,
+            robots_value: None,
             started: Instant::now(),
         };
         this.send(cx);
@@ -229,7 +252,9 @@ impl Robot3d {
                 let robot = drive.pose.filter(|_| drive.pose_is_live);
                 let window = robot.map_or(&[][..], |pose| {
                     let elapsed = route.since.elapsed().as_secs_f64();
-                    route.ahead.window(&route.points, route.dt, [pose.x, pose.y], elapsed)
+                    route
+                        .ahead
+                        .window(&route.points, route.dt, [pose.x, pose.y], elapsed)
                 });
                 (window.to_vec(), true)
             }),
@@ -241,6 +266,69 @@ impl Robot3d {
             }
             bridge.set_drive(state);
         });
+        self.send_robots(cx);
+    }
+
+    fn send_robots(&mut self, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        let dash = &data.dash;
+        let view = dash.robots();
+        let value = dash.robots_value().map(|r| (r.server_us, r.at_us));
+        let at_us = match (value, self.robots_value) {
+            (Some((server_us, _)), Some((sent, wall))) if server_us == sent => wall,
+            (Some((server_us, at_us)), _) => {
+                let age_us = (dash.now_us() - at_us).max(0) as u64;
+                let wall = protocol::now_us().saturating_sub(age_us);
+                self.robots_value = Some((server_us, wall));
+                wall
+            }
+            (None, _) => 0,
+        };
+        let robots = robots_message(&view, at_us, data.drive.state);
+        self.bridge
+            .update(cx, |bridge, _| bridge.set_robots(robots));
+    }
+}
+
+/// The other robots as the `/dash` model says to draw them, at the positions of their value
+/// (`at_us`, wall clock), for the renderer to carry forward. Contact is cued only while software
+/// drives (section 9.3).
+fn robots_message(view: &RobotsView, at_us: u64, state: Option<DriveState>) -> Robots {
+    if view.robots.is_empty() || view.opacity <= 0.0 {
+        return Robots::none();
+    }
+    let software_drives = matches!(state, Some(DriveState::Auto | DriveState::Fsd));
+    let robots = view
+        .robots
+        .iter()
+        .map(|robot| OtherRobot {
+            id: robot.id,
+            bumpers: match robot.alliance {
+                dash_core::dash::Alliance::Red => Bumpers::Red,
+                dash_core::dash::Alliance::Blue => Bumpers::Blue,
+                dash_core::dash::Alliance::Unknown | dash_core::dash::Alliance::Other(_) => {
+                    Bumpers::Unknown
+                }
+            },
+            position: robot.wire.position_m(),
+            velocity: robot.velocity_mps,
+            heading: robot.heading_rad,
+            sigma_m: robot.sigma_m as f32,
+            confidence: robot.confidence.map(|c| c as f32),
+            coasting: robot.coasting,
+            contact: match robot.contact.filter(|_| software_drives) {
+                Some(ContactKind::Robot) => Some(RobotContact::Robot),
+                Some(ContactKind::Partner) => Some(RobotContact::Partner),
+                _ => None,
+            },
+        })
+        .collect();
+    Robots {
+        version: ROBOTS_VERSION,
+        at_us,
+        extrapolate_s: ROBOTS_EXTRAPOLATE_MAX_US as f32 / 1e6,
+        opacity: view.opacity,
+        robots,
     }
 }
 
@@ -281,7 +369,7 @@ mod tests {
     use dash_core::dash::{DriveState, PathShown};
     use protocol::DriveMode;
 
-    use super::{PathSource, path_source, view_mode};
+    use super::{PathSource, path_source, robots_message, view_mode};
     use dash_core::playback::Alliance;
 
     #[test]
@@ -307,10 +395,22 @@ mod tests {
     #[test]
     fn the_model_decides_the_path_and_a_preview_overrides_it() {
         let ahead = PathSource::AutoAhead("Left".into(), Alliance::Red);
-        assert_eq!(path_source(None, PathShown::AutoAhead, Some(true), "Left"), ahead);
-        assert_eq!(path_source(None, PathShown::AutoAhead, None, "Left"), PathSource::Nothing);
-        assert_eq!(path_source(None, PathShown::AutoAhead, Some(true), ""), PathSource::Nothing);
-        assert_eq!(path_source(None, PathShown::Nothing, Some(true), "Left"), PathSource::Nothing);
+        assert_eq!(
+            path_source(None, PathShown::AutoAhead, Some(true), "Left"),
+            ahead
+        );
+        assert_eq!(
+            path_source(None, PathShown::AutoAhead, None, "Left"),
+            PathSource::Nothing
+        );
+        assert_eq!(
+            path_source(None, PathShown::AutoAhead, Some(true), ""),
+            PathSource::Nothing
+        );
+        assert_eq!(
+            path_source(None, PathShown::Nothing, Some(true), "Left"),
+            PathSource::Nothing
+        );
         let points = vec![[1.0, 2.0], [1.5, 2.0]];
         assert_eq!(
             path_source(None, PathShown::Rolling(points.clone()), Some(true), "Left"),
@@ -319,7 +419,86 @@ mod tests {
 
         let preview = Some(("Right", Alliance::Blue));
         let route = PathSource::Route("Right".into(), Alliance::Blue);
-        assert_eq!(path_source(preview, PathShown::Rolling(points), Some(true), "Left"), route);
+        assert_eq!(
+            path_source(preview, PathShown::Rolling(points), Some(true), "Left"),
+            route
+        );
         assert_eq!(path_source(preview, PathShown::Nothing, None, ""), route);
+    }
+
+    fn tracked(
+        wire: dash_core::dash::wire::DashRobot,
+        contact: Option<dash_core::dash::ContactKind>,
+    ) -> dash_core::dash::TrackedRobot {
+        let [x, y] = wire.position_m();
+        dash_core::dash::TrackedRobot {
+            id: wire.id,
+            alliance: wire.alliance,
+            position_m: [x + 0.1, y],
+            velocity_mps: wire.velocity_mps(),
+            heading_rad: wire.heading_rad(),
+            sigma_m: wire.sigma_m(),
+            confidence: wire.confidence(),
+            age_s: wire.age_s(),
+            coasting: wire.age_s() > 0.5,
+            contact,
+            wire,
+        }
+    }
+
+    #[test]
+    fn robots_go_to_the_renderer_as_their_value_says() {
+        use dash_core::dash::wire::DashRobot;
+        use dash_core::dash::{Alliance as Bumper, ContactKind, RobotsView};
+        use protocol::{Bumpers, ROBOTS_VERSION, RobotContact, Robots};
+
+        let wire = |id, alliance, heading_2deg| DashRobot {
+            id,
+            alliance,
+            x_cm: 512,
+            y_cm: -30,
+            vx_dmps: 10,
+            vy_dmps: -128,
+            heading_2deg,
+            sigma_5cm: 3,
+            conf_pct: 40,
+            age_ds: 7,
+        };
+        let view = RobotsView {
+            robots: vec![
+                tracked(wire(3, Bumper::Red, -128), Some(ContactKind::Robot)),
+                tracked(wire(4, Bumper::Other(7), 45), None),
+            ],
+            opacity: 0.75,
+        };
+        let sent = robots_message(&view, 1_000_000, Some(DriveState::Fsd));
+        assert_eq!(sent.version, ROBOTS_VERSION);
+        assert_eq!((sent.at_us, sent.opacity), (1_000_000, 0.75));
+        assert!((sent.extrapolate_s - 0.3).abs() < 1e-6);
+        let [a, b] = [sent.robots[0], sent.robots[1]];
+        assert_eq!(a.position, [5.12, -0.3], "the value's, not carried forward");
+        assert_eq!(a.velocity, None, "-128 on one component");
+        assert_eq!((a.bumpers, b.bumpers), (Bumpers::Red, Bumpers::Unknown));
+        assert_eq!(a.heading, None);
+        assert!((b.heading.unwrap() - 90f64.to_radians()).abs() < 1e-9);
+        assert!((a.sigma_m - 0.15).abs() < 1e-6 && (a.confidence.unwrap() - 0.4).abs() < 1e-6);
+        assert!(a.coasting);
+        assert_eq!((a.contact, b.contact), (Some(RobotContact::Robot), None));
+
+        for state in [Some(DriveState::Human), Some(DriveState::Hold), None] {
+            let sent = robots_message(&view, 1_000_000, state);
+            assert_eq!(sent.robots[0].contact, None, "{state:?}");
+        }
+        let auto = robots_message(&view, 1_000_000, Some(DriveState::Auto));
+        assert_eq!(auto.robots[0].contact, Some(RobotContact::Robot));
+
+        let gone = RobotsView {
+            robots: Vec::new(),
+            opacity: 1.0,
+        };
+        assert_eq!(
+            robots_message(&gone, 5, Some(DriveState::Fsd)),
+            Robots::none()
+        );
     }
 }
