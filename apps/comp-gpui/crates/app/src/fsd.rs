@@ -1,13 +1,13 @@
-//! The `fsd.*` commands of this dashboard, one [`FsdCommands`] shared by the HUD's tap-to-go and
-//! the touchscreen's stance slider, sent like `auto.select` to the live link or the mock robot.
+//! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for the HUD's tap-to-go and the
+//! stance, sent like `auto.select` to the live link or the mock robot.
 
 use std::time::Duration;
 
+use dash_core::dash::DashModel;
 use dash_core::dash::command::{CmdSink, Commander};
 use dash_core::dash::fsd::{
     CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
 };
-use dash_core::dash::{DashModel, FsdView};
 use dash_core::field::frame;
 use gpui_kit::*;
 
@@ -136,11 +136,13 @@ impl FsdService {
             Err(e) => TapResult::NotSent(e),
         }
     }
+}
 
-    pub fn view(&self, cx: &App) -> Option<FsdView> {
-        self.data.read(cx).dash.fsd()
-    }
-
+#[expect(
+    dead_code,
+    reason = "the stance plumbing stays, nothing on the dashboard sets it"
+)]
+impl FsdService {
     pub fn stance_enabled(&self, cx: &App) -> bool {
         let d = self.data.read(cx);
         d.dash.fsd().is_some_and(|f| f.live)
