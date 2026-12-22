@@ -3,6 +3,8 @@
 //! retry is a new command. ntcore drops a value equal to its topic's last one, so an identical
 //! resend would never reach the robot.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::model::DashModel;
@@ -39,15 +41,17 @@ pub enum Answer {
     RobotRestarted,
 }
 
+/// The dashboard's one nonce sequence. Clones share it, so `auto.select` and `fsd.*` built from
+/// clones of one `Commander` never reuse a nonce in this run.
 #[derive(Clone, Debug)]
 pub struct Commander {
-    next: i64,
+    next: Arc<AtomicI64>,
 }
 
 impl Commander {
     pub fn new(seed: u64) -> Self {
         Self {
-            next: 1 + (seed % NONCE_MAX as u64) as i64,
+            next: Arc::new(AtomicI64::new(1 + (seed % NONCE_MAX as u64) as i64)),
         }
     }
 
@@ -59,9 +63,14 @@ impl Commander {
     }
 
     fn take_nonce(&mut self) -> i64 {
-        let n = self.next;
-        self.next = if n >= NONCE_MAX { 1 } else { n + 1 };
-        n
+        let mut n = self.next.load(Ordering::Relaxed);
+        loop {
+            let next = if n >= NONCE_MAX { 1 } else { n + 1 };
+            match self.next.compare_exchange_weak(n, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return n,
+                Err(current) => n = current,
+            }
+        }
     }
 
     pub fn send(
@@ -166,6 +175,13 @@ mod tests {
             let n = Commander::from_time().take_nonce();
             assert!((1..=NONCE_MAX).contains(&n));
         }
+    }
+
+    #[test]
+    fn clones_share_one_nonce_sequence() {
+        let mut a = Commander::new(9);
+        let mut b = a.clone();
+        assert_eq!([a.take_nonce(), b.take_nonce(), a.take_nonce()], [10, 11, 12]);
     }
 
     #[test]

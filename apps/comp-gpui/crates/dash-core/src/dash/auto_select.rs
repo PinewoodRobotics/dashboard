@@ -125,6 +125,11 @@ impl AutoSelect {
         }
     }
 
+    /// Its nonce sequence, to build an [`super::fsd::FsdCommands`] that shares it.
+    pub fn commander(&self) -> &Commander {
+        &self.commander
+    }
+
     pub fn set_library(&mut self, names: Vec<String>) {
         self.names = names;
     }
