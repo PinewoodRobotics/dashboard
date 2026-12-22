@@ -140,7 +140,10 @@ impl NtSource {
         let offset = nt.offset_us();
         for v in pumped.values.iter().filter(|v| is_dash_topic(&v.name)) {
             let at = model_now - (nt_now - value_time(v.server_ts, offset, nt_now));
-            data.dash.ingest(&v.name, &v.type_str, &v.value, at);
+            data.dash.ingest_at(&v.name, &v.type_str, &v.value, at, v.server_ts);
+        }
+        for topic in pumped.unpublished.iter().filter(|t| is_dash_topic(t)) {
+            data.dash.unpublish(topic);
         }
         changed |= data.refresh_drive();
         changed |= write_diagnostics(data, nt.diagnostics());

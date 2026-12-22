@@ -319,7 +319,7 @@ mod tests {
         assert!(rows.windows(2).all(|w| w[0].name < w[1].name));
         assert!(rows.iter().all(|r| r.name.starts_with("/dash/")));
         let hello = rows.iter().find(|r| r.name == wire::HELLO).unwrap();
-        assert_eq!(hello.value.as_deref(), Some("[1, 0, 2027, 0, 123456789, 1]"));
+        assert_eq!(hello.value.as_deref(), Some("[1, 1, 2027, 0, 123456789, 1]"));
         let state = rows.iter().find(|r| r.name == wire::STATE).unwrap();
         assert_eq!(state.value.as_deref(), Some("HUMAN blue"));
         assert_eq!(quoted_list(&["a".into(), "b".into()]), "[\"a\", \"b\"]");

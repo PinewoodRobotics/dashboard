@@ -28,6 +28,8 @@ pub struct Entry {
 #[derive(Debug, Default)]
 pub struct Pumped {
     pub values: Vec<TopicValue>,
+    /// Topics the server unannounced: their publisher went away.
+    pub unpublished: Vec<String>,
     /// Some(ready) when READY was entered or left.
     pub connection: Option<bool>,
     /// The client thread has exited.
@@ -36,7 +38,7 @@ pub struct Pumped {
 
 impl Pumped {
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.connection.is_none()
+        self.values.is_empty() && self.unpublished.is_empty() && self.connection.is_none()
     }
 }
 
@@ -135,6 +137,7 @@ impl NtService {
                             out.values.push(v);
                         }
                     }
+                    Event::Client(ClientEvent::Unannounced { name, .. }) => out.unpublished.push(name),
                     Event::Client(_) => {}
                 }
             }
@@ -246,6 +249,7 @@ mod tests {
         nt: NtService,
         transports: Rc<RefCell<Vec<FakeTransport>>>,
         seen: Vec<TopicValue>,
+        unpublished: Vec<String>,
         connection: Vec<bool>,
     }
 
@@ -274,6 +278,7 @@ mod tests {
                 nt,
                 transports,
                 seen: Vec::new(),
+                unpublished: Vec::new(),
                 connection: Vec::new(),
             }
         }
@@ -289,6 +294,7 @@ mod tests {
             self.ev_tx.send(self.driver.step()).unwrap();
             let p = self.nt.pump(self.clock.now_us());
             self.seen.extend(p.values);
+            self.unpublished.extend(p.unpublished);
             self.connection.extend(p.connection);
         }
 
@@ -331,6 +337,15 @@ mod tests {
         assert!(!h.nt.is_ready());
         assert!(!h.nt.is_live("/m/x"), "stale after disconnect");
         assert_eq!(h.nt.get("/m/x"), Some(&NtValue::Double(3.0)), "last value kept while disconnected");
+    }
+
+    #[test]
+    fn an_unannounced_topic_is_reported() {
+        let mut h = H::new();
+        h.connect();
+        h.t().push_messages(json!([{"method": "unannounce", "params": {"name": "/m/x", "id": 2}}]));
+        h.poll();
+        assert_eq!(h.unpublished, ["/m/x"]);
     }
 
     #[test]

@@ -43,7 +43,10 @@ fn refused(result: AckResult) -> &'static str {
         AckResult::BadArguments => "Refused: the robot does not have this auto",
         AckResult::UnknownCommand => "Refused: the robot cannot select autos",
         AckResult::WrongBootId => "Refused: the robot had restarted. Tap Retry",
-        AckResult::Applied | AckResult::Other(_) => "Refused by the robot",
+        AckResult::Applied
+        | AckResult::Malformed
+        | AckResult::EngageRefused
+        | AckResult::Other(_) => "Refused by the robot",
     }
 }
 
