@@ -32,8 +32,8 @@ const ROBOT_SATURATION: f32 = 0.25;
 const ROBOT_DARKEST: f32 = 0.1;
 const ROBOT_LIGHTEST: f32 = 0.93;
 const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
-/// The green of the PWRUP logo on the dock, `theme::ACCENT` of the app.
-pub const BUMPER: [u8; 3] = [0x70, 0xcd, 0x35];
+/// The brand green, `theme::BRAND_GREEN` of the app.
+pub const BUMPER: [u8; 3] = [0x55, 0xe6, 0x00];
 
 enum Paint {
     Red,
