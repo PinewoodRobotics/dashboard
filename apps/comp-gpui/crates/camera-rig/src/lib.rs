@@ -17,7 +17,7 @@ use dash_core::field::{CameraMode, MinimapCamera, PoseSmoother, Vec3, frame, wra
 
 use motion::{ChaseHeading, Decay, response_for};
 pub use peek::{FingerId, PeekInput};
-use peek::{Limits, Peek, Turn};
+use peek::{Peek, Turn};
 pub use settings::{Framing, RigSettings};
 
 const MAX_FRAME_S: f64 = 0.25;
@@ -351,7 +351,7 @@ impl CameraRig {
             let progress = f64::from(i) / f64::from(steps);
             self.step(dt / f64::from(steps), progress, dt);
         }
-        self.peek.step(elapsed, self.peek_limits(), &self.settings);
+        self.peek.step(elapsed, self.peek_pitch(), &self.settings);
         // New state counts from this frame's time, not from the start of the
         // frame, so that the motion does not depend on the frame length.
         if let Some(leap) = teleport {
@@ -546,7 +546,7 @@ impl CameraRig {
             // Faster than this, the offset would swing past zero.
             offset.rate += rate.clamp(-fastest, fastest);
         };
-        add(AZIMUTH, turn.yaw, rate.yaw);
+        add(AZIMUTH, wrap(turn.yaw, -PI, PI), rate.yaw);
         add(POLAR, turn.pitch, rate.pitch);
         for channel in [DISTANCE, LOOK_AHEAD] {
             let away = base[channel] * (turn.zoom - 1.0);
@@ -554,16 +554,10 @@ impl CameraRig {
         }
     }
 
-    fn peek_limits(&self) -> Limits {
+    fn peek_pitch(&self) -> [f64; 2] {
         let home = self.unpeeked().polar;
         let [lowest, highest] = self.settings.peek_polar;
-        Limits {
-            yaw: match self.view {
-                View::Human { .. } => self.settings.human_peek_yaw,
-                View::Ai | View::Parked => f64::INFINITY,
-            },
-            pitch: [(lowest - home).min(0.0), (highest - home).max(0.0)],
-        }
+        [(lowest - home).min(0.0), (highest - home).max(0.0)]
     }
 
     /// Keeps the view and its velocity unchanged now that the goal is no longer `old_goal`.

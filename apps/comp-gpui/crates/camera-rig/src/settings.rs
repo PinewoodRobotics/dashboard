@@ -54,9 +54,6 @@ pub struct RigSettings {
     /// How far a dragged pixel turns the view. The touchscreen's 515 px high
     /// robot view turned half a circle over its height.
     pub peek_rad_per_px: f64,
-    /// How far a person driving can turn the view to either side. Past 90 deg
-    /// the sticks would feel reversed.
-    pub human_peek_yaw: f64,
     /// Lowest and highest polar angle a drag can reach.
     pub peek_polar: [f64; 2],
     /// Nearest and farthest zoom, as a factor on the framing's distance.
@@ -121,7 +118,6 @@ impl Default for RigSettings {
             spin_smoothing_s: 0.1,
 
             peek_rad_per_px: PI / 515.0,
-            human_peek_yaw: 60f64.to_radians(),
             peek_polar: [0.1, FRAC_PI_2 - 0.05],
             // The minimap's 2 to 11.05 m around its 6.525 m follow camera.
             driving_zoom: [2.0 / 6.525, 11.05 / 6.525],

@@ -291,24 +291,112 @@ fn the_motion_is_the_same_at_any_frame_and_touch_rate() {
 }
 
 #[test]
-fn a_person_driving_can_look_60_degrees_aside_and_the_others_all_the_way_round() {
-    for dx in [-2000.0, 2000.0] {
+fn every_view_turns_all_the_way_round_any_number_of_times() {
+    for dx in [-3090.0, 3090.0] {
         for mode in MODES {
             let i = input(mode, pose(8.0, 4.0, 0.6));
-            let mut sim = Sim::new(60.0, i);
-            let mut turned = 0.0;
+            let mut sim = Sim::new(1000.0, i);
             sim.down(1, 0.0, 0.0);
-            for n in 1..=240 {
-                sim.slide(1, dx * f64::from(n.min(60)) / 60.0, 0.0);
-                let before = sim.view;
-                let after = sim.frame(i);
-                turned += turn(&before, &after).to_degrees();
+            let mut views = vec![sim.view];
+            for n in 1..=4000 {
+                sim.slide(1, dx * f64::from(n.min(3000)) / 3000.0, 0.0);
+                views.push(sim.frame(i));
             }
-            let want = if mode == Mode::Human { 60.0 } else { 699.0 };
-            assert!((turned.abs() - want).abs() < 0.2, "{mode:?}: {turned}");
+            let turned: f64 = views.windows(2).map(|w| turn(&w[0], &w[1])).sum();
+            assert!(
+                (turned.abs().to_degrees() - 1080.0).abs() < 0.2,
+                "{mode:?}: {}",
+                turned.to_degrees()
+            );
+            for w in views.windows(2) {
+                assert!(angle_between(&w[0], &w[1]) < 0.02, "{mode:?}: a jump");
+                assert!(w[0].position.distance_to(w[1].position) < 0.05, "{mode:?}");
+                assert!(w[1].position.y > w[1].target.y, "{mode:?}: under the floor");
+            }
             sim.up(1);
             sim.hold(1.61, i);
             assert_same_view(&sim.view, &settled(i), 1e-9, 1e-9, "returned");
+        }
+    }
+}
+
+/// Finger 1 turns the view by `degrees`, held until the glide is over.
+fn turn_by(sim: &mut Sim, degrees: f64, i: RigInput) -> f64 {
+    let px = degrees.to_radians() / RigSettings::default().peek_rad_per_px;
+    sim.down(1, 0.0, 0.0);
+    let mut views = vec![sim.view];
+    for n in 1..=2000 {
+        sim.slide(1, -px * f64::from(n.min(500)) / 500.0, 0.0);
+        views.push(sim.frame(i));
+    }
+    views.windows(2).map(|w| turn(&w[0], &w[1])).sum()
+}
+
+#[test]
+fn a_drag_of_350_degrees_returns_10_degrees_the_short_way() {
+    for degrees in [350.0, -350.0, 530.0, 710.0] {
+        for mode in MODES {
+            let i = input(mode, pose(8.0, 4.0, 0.6));
+            let mut sim = Sim::new(1000.0, i);
+            let dragged = turn_by(&mut sim, degrees, i);
+            assert!(
+                (dragged.to_degrees() - degrees).abs() < 0.5,
+                "{mode:?} {degrees}"
+            );
+            sim.up(1);
+            let mut views = vec![sim.view];
+            views.extend(sim.hold(1.7, i));
+            let back: f64 = views.windows(2).map(|w| turn(&w[0], &w[1])).sum();
+            let short = -wrap(dragged, -PI, PI);
+            assert!(
+                (back - short).abs() < 1e-3,
+                "{mode:?} {degrees}: back {} not {}",
+                back.to_degrees(),
+                short.to_degrees()
+            );
+            for w in views.windows(2) {
+                assert!(angle_between(&w[0], &w[1]) < 0.02, "{mode:?}: a jump");
+            }
+            assert_same_view(views.last().unwrap(), &settled(i), 1e-9, 1e-9, "home");
+        }
+    }
+}
+
+#[test]
+fn a_change_of_driver_after_a_long_turn_goes_the_short_way() {
+    let p = pose(8.0, 4.0, 2.5);
+    for from in MODES {
+        for to in MODES.into_iter().filter(|to| *to != from) {
+            for lifted_s in [None, Some(0.0), Some(0.05), Some(0.99)] {
+                let what = format!("{from:?} to {to:?}, lifted {lifted_s:?}");
+                let path = |degrees: f64| {
+                    let mut sim = Sim::new(1000.0, input(from, p));
+                    turn_by(&mut sim, degrees, input(from, p));
+                    let mut views = vec![];
+                    if let Some(s) = lifted_s {
+                        sim.up(1);
+                        views.extend(sim.hold(s, input(from, p)));
+                    }
+                    views.extend(sim.hold(3.0, input(to, p)));
+                    assert_smooth(&views, &what);
+                    assert_same_view(
+                        views.last().unwrap(),
+                        &settled(input(to, p)),
+                        1e-3,
+                        1e-3,
+                        &what,
+                    );
+                    views
+                        .windows(2)
+                        .map(|w| angle_between(&w[0], &w[1]))
+                        .sum::<f64>()
+                };
+                let (long, short) = (path(350.0), path(-10.0));
+                assert!(
+                    (long - short).abs() < 0.01,
+                    "{what}: {long} rad against {short}"
+                );
+            }
         }
     }
 }

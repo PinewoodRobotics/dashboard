@@ -41,14 +41,6 @@ struct Finger {
     at: [f64; 2],
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
-    /// Either side of home.
-    pub yaw: f64,
-    /// Offsets from home.
-    pub pitch: [f64; 2],
-}
-
 /// How far the view is from home; `zoom` multiplies the distance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turn {
@@ -212,7 +204,8 @@ impl Peek {
     }
 
     /// `dt` is the real time since the last step, however long that was.
-    pub fn step(&mut self, dt: f64, limits: Limits, s: &RigSettings) {
+    /// `pitch` is the lowest and highest offset from home.
+    pub fn step(&mut self, dt: f64, pitch: [f64; 2], s: &RigSettings) {
         // While the view was hidden, the input may have come at the very end.
         let dt = if std::mem::take(&mut self.touched) {
             dt.min(MAX_FRAME_S)
@@ -226,8 +219,7 @@ impl Peek {
         }
 
         self.glide(dt);
-        self.turn.yaw = self.turn.yaw.clamp(-limits.yaw, limits.yaw);
-        self.turn.pitch = self.turn.pitch.clamp(limits.pitch[0], limits.pitch[1]);
+        self.turn.pitch = self.turn.pitch.clamp(pitch[0], pitch[1]);
 
         if !self.fingers.is_empty() || (self.turn == Turn::HOME && self.pool == [0.0; 2]) {
             return;
