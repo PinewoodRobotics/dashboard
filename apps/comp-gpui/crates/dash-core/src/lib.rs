@@ -10,4 +10,5 @@ pub mod playback;
 pub mod settings;
 pub mod stick_led;
 pub mod ui_state;
+pub mod update;
 pub mod wpilog;

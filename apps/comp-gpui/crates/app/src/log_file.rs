@@ -7,8 +7,10 @@ use std::path::PathBuf;
 const NAME: &str = "comp-gpui.log";
 const PREVIOUS: &str = "comp-gpui.previous.log";
 
-pub fn capture_if_detached() -> Option<PathBuf> {
-    if !sys::stderr_detached() {
+/// `force` captures even with a stderr: an updated copy is restarted with stderr on the null
+/// device.
+pub fn capture_if_detached(force: bool) -> Option<PathBuf> {
+    if !force && !sys::stderr_detached() {
         return None;
     }
     let dir = sys::log_dir()?;

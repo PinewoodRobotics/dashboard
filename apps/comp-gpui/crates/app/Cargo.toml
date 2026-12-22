@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+build-info = { path = "../build-info" }
 dash-core = { path = "../dash-core" }
 drive-sim = { path = "../drive-sim" }
 futures = "0.3"

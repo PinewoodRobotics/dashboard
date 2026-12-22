@@ -182,6 +182,11 @@ fn update(cx: &mut App, f: impl FnOnce(&mut SettingsClient) -> Changed) {
     });
 }
 
+/// Writes unsaved changes now. False if that took longer than quitting may wait.
+pub fn flush(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_none_or(|s| s.client.flush(QUIT_WAIT))
+}
+
 /// Calls `f` after every change to the settings.
 pub fn observe<T: 'static>(
     cx: &mut Context<T>,

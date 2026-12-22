@@ -25,6 +25,7 @@ mod theme;
 mod touch;
 mod touch_mapping;
 mod touch_test;
+mod updates;
 mod widgets;
 mod windows;
 
@@ -152,6 +153,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
             }
             ("--settings", Some(p)) => args.settings = Some(PathBuf::from(p)),
             ("--mute", None) => args.mute = true,
+            ("--finish-update", Some(_)) => {}
             ("--hud-display", Some(d)) => args.hud_display = Some(d.to_owned()),
             ("--no-stick-leds", None) => args.stick_leds = false,
             ("--stick-viewer", None) => args.stick_viewer = Some(None),
@@ -182,7 +184,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let log = log_file::capture_if_detached();
+    let log = log_file::capture_if_detached(updates::relaunched());
     #[cfg(windows)]
     host::win_log::install_stderr_logger();
     let result = run();
@@ -204,6 +206,9 @@ fn show_fatal(text: &str) {
 fn show_fatal(_: &str) {}
 
 fn run() -> anyhow::Result<()> {
+    if updates::startup() {
+        return Ok(());
+    }
     let args = parse_args(std::env::args().skip(1))?;
     if let Some(seconds) = args.stick_viewer {
         return sticks::run_input_viewer(seconds);
@@ -256,6 +261,7 @@ fn run() -> anyhow::Result<()> {
                 None => MockData::new(args.scenario),
             });
             settings::install(&data, loading, cx);
+            updates::install(cx);
             if args.live {
                 let (host, port) = (args.nt_host.clone(), args.nt_port);
                 let mut source = data.update(cx, |d, _| nt_source::NtSource::start(d, host, port));
@@ -441,5 +447,11 @@ mod tests {
     fn a_host_or_port_connects() {
         assert!(parse("--demo --nt-host=10.0.0.2").live);
         assert!(parse("--fixture=disabled --nt-port=5811").live);
+    }
+
+    #[test]
+    fn an_updated_restart_keeps_its_flags() {
+        let args = parse("--demo --mute --finish-update=4242");
+        assert!(!args.live && args.mute);
     }
 }

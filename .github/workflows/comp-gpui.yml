@@ -212,6 +212,23 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Write the update manifest
+        run: |
+          platforms='{}'
+          for zip in dist/*.zip; do
+            name=$(basename "$zip")
+            platform=$(sed -E 's/^pwrup-dashboard-.+-((macos|windows)-[a-z0-9_]+)\.zip$/\1/' <<<"$name")
+            [ "$platform" != "$name" ] || { echo "cannot tell the platform of $name"; exit 1; }
+            platforms=$(jq --arg p "$platform" --arg n "$name" --argjson s "$(stat -c %s "$zip")" \
+              --arg h "$(sha256sum "$zip" | cut -d' ' -f1)" \
+              '. + {($p): {asset: $n, size: $s, sha256: $h}}' <<<"$platforms")
+          done
+          jq -n --arg sha "$GITHUB_SHA" --arg short "${GITHUB_SHA::7}" --arg branch "$GITHUB_REF_NAME" \
+            --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson platforms "$platforms" \
+            '{schema: 1, sha: $sha, short_sha: $short, built_at: $built_at, branch: $branch, platforms: $platforms}' \
+            > manifest.json
+          cat manifest.json
+
       - name: Write release notes
         run: |
           short="${GITHUB_SHA::7}"
@@ -249,11 +266,13 @@ jobs:
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
             gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --prerelease --latest=false
             gh release upload "$RELEASE_TAG" dist/*.zip --clobber
-            keep=$(cd dist && ls -- *.zip)
+            gh release upload "$RELEASE_TAG" manifest.json --clobber
+            keep=$(cd dist && ls -- *.zip; echo manifest.json)
             gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | while read -r name; do
               grep -qxF "$name" <<<"$keep" || gh release delete-asset "$RELEASE_TAG" "$name" --yes
             done
           else
             gh release create "$RELEASE_TAG" dist/*.zip --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --prerelease --latest=false
+            gh release upload "$RELEASE_TAG" manifest.json --clobber
           fi
           gh release view "$RELEASE_TAG" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
