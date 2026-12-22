@@ -1,6 +1,6 @@
 //! Against PWRDrive's `dash_sim` on this machine: `cargo test -p dash-core --test live_sim --
-//! --ignored --nocapture`. It reads every dash 1.1 topic and sends one `fsd.stance` with the
-//! stance the robot already has, so nothing in the simulation changes.
+//! --ignored --nocapture`. It reads every dash 1.1 topic, accepts a 1.2 hello, and sends one
+//! `fsd.stance` with the stance the robot already has, so nothing in the simulation changes.
 
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,9 @@ impl Live {
         self.model.step(now);
         if let Some(ready) = pumped.connection {
             self.model.set_connected(ready);
+        }
+        if let Some(t) = pumped.subscribed_server_us {
+            self.model.set_subscribed_at(t);
         }
         let offset = self.nt.offset_us();
         for v in pumped
@@ -85,7 +88,8 @@ fn reads_dash_1_1_from_the_running_simulator() {
     let hello = *m.hello().unwrap();
     println!("hello {hello:?}");
     println!("caps {:?}", m.caps());
-    assert_eq!((hello.core_major, hello.core_minor), (1, 1));
+    assert_eq!(hello.core_major, 1);
+    assert!((1..=2).contains(&hello.core_minor), "{}", hello.core_minor);
     assert!(m.caps().fsd_cmd, "the simulator declares FSD_CMD");
 
     live.run_until(Duration::from_secs(3), |m| {

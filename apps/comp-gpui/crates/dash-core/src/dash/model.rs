@@ -5,9 +5,9 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::wire::{
-    self, Ack, Alliance, Caps, ContactKind, DashClock, DashFsd, DashMotion, DashPathMeta,
-    DashRobot, DashState, Drive, DriveState, EndCue, EndReason, FsdStatus, FsdTarget, Hello,
-    Period, Safety, StructTopic, Trip,
+    self, Ack, AckResult, Alliance, Caps, ContactKind, DashClock, DashFsd, DashFsdRefusal,
+    DashMotion, DashPathMeta, DashRobot, DashState, Drive, DriveState, EndCue, EndReason,
+    FsdStatus, FsdTarget, Hello, Period, RefusalSource, Safety, StructTopic, Trip,
 };
 use crate::autos::Pose;
 use crate::nt::NtValue;
@@ -48,6 +48,7 @@ pub enum Sample {
     PathMeta(DashPathMeta),
     Robots(Vec<DashRobot>),
     Fsd(DashFsd),
+    FsdRefusal(DashFsdRefusal),
     AutoOptions(Vec<String>),
     AutoSelected(String),
     Ack(Ack),
@@ -67,6 +68,7 @@ impl Sample {
             Sample::PathMeta(_) => 8,
             Sample::Robots(_) => 9,
             Sample::Fsd(_) => 10,
+            Sample::FsdRefusal(_) => 11,
         }
     }
 }
@@ -195,6 +197,16 @@ impl FsdEnd {
     }
 }
 
+/// A refused FSD engage the robot reported on this connection after subscribing (section 9.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FsdRefusal {
+    /// Counts new refusals in this dashboard run, so a screen can tell a new one from the last.
+    pub seq: u32,
+    pub at_us: i64,
+    pub reason: AckResult,
+    pub source: RefusalSource,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PendingEnd {
     server_us: i64,
@@ -246,6 +258,8 @@ pub enum Notice {
     DriveUnknown(u8),
     FsdWithoutCapability,
     FsdCmdWithoutFsd,
+    RefusalsWithoutFsd,
+    UnknownRefusalSource(u8),
     PerceptionNotPublishing,
     UnknownFsdStatus(u8),
     UnknownTrip(u8),
@@ -267,6 +281,10 @@ impl Notice {
             Notice::DriveUnknown(n) => format!("Unknown drive state {n}"),
             Notice::FsdWithoutCapability => "Contract fault: FSD without the FSD capability".into(),
             Notice::FsdCmdWithoutFsd => "Contract fault: FSD_CMD without the FSD capability".into(),
+            Notice::RefusalsWithoutFsd => {
+                "Contract fault: REFUSALS without the FSD capability".into()
+            }
+            Notice::UnknownRefusalSource(n) => format!("Unknown refusal source {n}"),
             Notice::PerceptionNotPublishing => "Perception not publishing".into(),
             Notice::UnknownFsdStatus(n) => format!("Unknown FSD status {n}"),
             Notice::UnknownTrip(n) => format!("Unknown trip {n}"),
@@ -313,6 +331,10 @@ pub struct DashModel {
     fsd_check: Option<(i64, i64)>,
     pending_end: Option<PendingEnd>,
     fsd_end: Option<FsdEnd>,
+    subscribed_server_us: Option<i64>,
+    refusal_baseline: Option<u8>,
+    refusal: Option<FsdRefusal>,
+    unknown_refusal_source: Option<u8>,
     auto_options: Option<Vec<String>>,
     auto_options_fresh: bool,
     auto_selected: Option<String>,
@@ -375,6 +397,9 @@ impl DashModel {
         self.fsd_fresh = false;
         self.fsd_check = None;
         self.pending_end = None;
+        self.subscribed_server_us = None;
+        self.refusal_baseline = None;
+        self.unknown_refusal_source = None;
         if connected {
             self.faults.clear();
             self.bad_schemas.clear();
@@ -383,6 +408,13 @@ impl DashModel {
 
     pub fn connected(&self) -> bool {
         self.connected
+    }
+
+    /// The synced server time at which this connection subscribed. Refusals stamped before it
+    /// are history (section 9.6, dashboard rule 3). Without it, values from before the
+    /// connection on the dashboard's clock are.
+    pub fn set_subscribed_at(&mut self, server_us: i64) {
+        self.subscribed_server_us = Some(server_us);
     }
 
     /// One NT value of a `/dash` topic or a `/.schema/struct:Dash*` topic. `at_us` is the value's
@@ -490,6 +522,7 @@ impl DashModel {
             wire::PATH_META => DashPathMeta::decode(b).map(Sample::PathMeta),
             wire::ROBOTS => wire::decode_robots(b).map(Sample::Robots),
             wire::FSD => DashFsd::decode(b).map(Sample::Fsd),
+            wire::FSD_REFUSAL => DashFsdRefusal::decode(b).map(Sample::FsdRefusal),
             _ => wire::decode_path(b).map(Sample::Path),
         };
         sample.or_else(|| self.fault(s.topic))
@@ -511,7 +544,7 @@ impl DashModel {
         }
         if !self.hello_fresh {
             let slot = sample.slot();
-            if !matches!(sample, Sample::Ack(_)) {
+            if !matches!(sample, Sample::Ack(_) | Sample::FsdRefusal(_)) {
                 self.held.retain(|(s, _, _)| s.slot() != slot);
             }
             self.held.push((sample, at_us, server_us));
@@ -546,6 +579,7 @@ impl DashModel {
                 self.robots_unpublished_us = None;
             }
             Sample::Fsd(f) => self.take_fsd(f, at_us, server_us),
+            Sample::FsdRefusal(r) => self.take_refusal(r, at_us, server_us),
             Sample::AutoOptions(o) => {
                 self.auto_options = Some(o);
                 self.auto_options_fresh = true;
@@ -623,6 +657,31 @@ impl DashModel {
             Some(&(_, state)) => self.check_fsd(server_us, state),
             None => self.fsd_check = Some((server_us, self.now_us)),
         }
+    }
+
+    fn take_refusal(&mut self, r: DashFsdRefusal, at_us: i64, server_us: i64) {
+        if !self.caps().refusals {
+            return;
+        }
+        let history = match self.subscribed_server_us {
+            Some(t) => server_us < t,
+            None => at_us < self.connected_at_us,
+        };
+        let seen = self.refusal_baseline == Some(r.seq);
+        self.refusal_baseline = Some(r.seq);
+        if history || seen {
+            return;
+        }
+        self.unknown_refusal_source = match r.source {
+            RefusalSource::Unknown(n) => Some(n),
+            _ => None,
+        };
+        self.refusal = Some(FsdRefusal {
+            seq: self.refusal.map_or(1, |e| e.seq + 1),
+            at_us,
+            reason: r.reason,
+            source: r.source,
+        });
     }
 
     fn check_fsd(&mut self, server_us: i64, state: DriveState) {
@@ -715,6 +774,7 @@ impl DashModel {
             self.robots = None;
             self.fsd = None;
             self.pending_end = None;
+            self.refusal_baseline = None;
             self.states.clear();
         }
         self.hello = Some(hello);
@@ -980,6 +1040,12 @@ impl DashModel {
         self.fsd_end
     }
 
+    /// The last new refused engage. Never one that was already current when this connection
+    /// subscribed, so a reconnect does not replay it.
+    pub fn fsd_refusal(&self) -> Option<FsdRefusal> {
+        self.refusal
+    }
+
     /// Blue under AUTO and FSD, grey under HUMAN from a robot that declares FSD, else nothing.
     /// The renderer colours it from the drive mode it is sent.
     pub fn path_shown(&self) -> PathShown {
@@ -1058,6 +1124,12 @@ impl DashModel {
         let caps = self.caps();
         if caps.fsd_cmd_without_fsd {
             out.push(Notice::FsdCmdWithoutFsd);
+        }
+        if caps.refusals_without_fsd {
+            out.push(Notice::RefusalsWithoutFsd);
+        }
+        if let Some(n) = self.unknown_refusal_source {
+            out.push(Notice::UnknownRefusalSource(n));
         }
         let mut faults = self.faults.clone();
         if self.connected && self.hello().is_some() {
@@ -2119,5 +2191,235 @@ mod tests {
         r.m.set_connected(false);
         assert!(!r.m.auto_live());
         assert_eq!(r.m.auto_options().unwrap(), ["A"]);
+    }
+
+    const REFUSING: i64 = wire::CAP_FSD | wire::CAP_REFUSALS;
+
+    impl Robot {
+        fn refused(&mut self, seq: u8, reason: u8, source: u8, server_us: i64) {
+            self.put_at(
+                wire::FSD_REFUSAL,
+                "struct:DashFsdRefusal",
+                NtValue::Raw(vec![seq, reason, source]),
+                server_us,
+            );
+        }
+
+        fn shown(&self) -> Option<(u32, AckResult, RefusalSource)> {
+            self.m.fsd_refusal().map(|r| (r.seq, r.reason, r.source))
+        }
+
+        fn reconnect(&mut self, boot_id: i64, subscribed_us: i64) {
+            self.m.set_connected(false);
+            self.later(100);
+            self.m.set_connected(true);
+            self.m.set_subscribed_at(subscribed_us);
+            self.put(wire::HELLO, "int[]", hello(boot_id, REFUSING));
+        }
+    }
+
+    #[test]
+    fn a_refusal_decodes_from_the_golden_bytes() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(0);
+        r.put_at(
+            wire::FSD_REFUSAL,
+            "struct:DashFsdRefusal",
+            NtValue::Raw(vec![0x03, 0x06, 0x00]),
+            10,
+        );
+        assert_eq!(
+            r.shown(),
+            Some((1, AckResult::EngageRefused, RefusalSource::Driver))
+        );
+        r.put_at(
+            wire::FSD_REFUSAL,
+            "struct:DashFsdRefusal",
+            NtValue::Raw(vec![0x00, 0x01, 0x01]),
+            20,
+        );
+        assert_eq!(
+            r.shown(),
+            Some((2, AckResult::NotAllowed, RefusalSource::Command))
+        );
+        r.put_at(
+            wire::FSD_REFUSAL,
+            "struct:DashFsdRefusal",
+            NtValue::Raw(vec![1, 6]),
+            30,
+        );
+        assert_eq!(r.shown().map(|s| s.0), Some(2));
+        assert!(r.m.faults().any(|f| f == wire::FSD_REFUSAL));
+    }
+
+    #[test]
+    fn refusals_are_read_only_with_the_capability() {
+        let mut r = Robot::connected(CAP_FSD | wire::CAP_FSD_CMD);
+        r.m.set_subscribed_at(0);
+        r.refused(1, 6, 0, 10);
+        assert_eq!(r.shown(), None, "REFUSALS clear: the topic is ignored");
+        assert_eq!(r.m.notices(), []);
+
+        let mut r = Robot::connected(wire::CAP_REFUSALS);
+        r.m.set_subscribed_at(0);
+        r.refused(1, 6, 0, 10);
+        assert_eq!(r.shown(), None, "REFUSALS without FSD is ignored");
+        assert!(!r.m.caps().refusals);
+        assert!(r.m.notices().contains(&Notice::RefusalsWithoutFsd));
+
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(0);
+        r.refused(1, 6, 0, 10);
+        assert!(r.shown().is_some());
+        assert_eq!(r.m.notices(), [], "a refusal is not a fault");
+    }
+
+    #[test]
+    fn a_1_1_robot_is_unaffected() {
+        let mut m = DashModel::new();
+        m.step(1_000_000);
+        m.set_connected(true);
+        m.set_subscribed_at(0);
+        m.ingest(
+            wire::HELLO,
+            "int[]",
+            &NtValue::IntArray(vec![1, 1, 2027, 0, 7, 15]),
+            1_000_000,
+        );
+        let h = *m.hello().unwrap();
+        assert_eq!((h.core_minor, h.caps), (1, 15));
+        assert!(m.caps().fsd_cmd && m.caps().path_meta && !m.caps().refusals);
+        m.ingest_at(
+            wire::FSD_REFUSAL,
+            "struct:DashFsdRefusal",
+            &NtValue::Raw(vec![1, 6, 0]),
+            1_000_000,
+            10,
+        );
+        assert_eq!(m.fsd_refusal(), None);
+        m.ingest(
+            wire::HELLO,
+            "int[]",
+            &NtValue::IntArray(vec![1, 2, 2027, 0, 7, 31]),
+            1_000_000,
+        );
+        assert_eq!(m.hello().unwrap().core_minor, 2, "a 1.2 hello is accepted");
+        assert!(m.caps().refusals);
+    }
+
+    #[test]
+    fn each_new_seq_is_one_new_refusal_and_wraps_from_255() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(0);
+        r.refused(254, 6, 0, 10);
+        r.refused(255, 6, 0, 20);
+        assert_eq!(r.shown().map(|s| s.0), Some(2));
+        r.refused(0, 1, 0, 30);
+        assert_eq!(
+            r.shown(),
+            Some((3, AckResult::NotAllowed, RefusalSource::Driver)),
+            "255 then 0 is new"
+        );
+        r.refused(0, 1, 0, 40);
+        assert_eq!(
+            r.shown().map(|s| s.0),
+            Some(3),
+            "the baseline seq is not new"
+        );
+        r.refused(1, 6, 0, 50);
+        r.refused(2, 6, 1, 50);
+        assert_eq!(
+            r.shown(),
+            Some((5, AckResult::EngageRefused, RefusalSource::Command)),
+            "two in one loop are two refusals"
+        );
+    }
+
+    #[test]
+    fn values_older_than_the_subscription_are_history() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(1_000);
+        r.refused(4, 6, 1, 500);
+        assert_eq!(r.shown(), None, "the current value NT sends on subscribe");
+        r.refused(4, 6, 1, 1_500);
+        assert_eq!(r.shown(), None, "same seq as the history baseline");
+        r.refused(5, 6, 0, 1_600);
+        assert_eq!(r.shown().map(|s| s.0), Some(1));
+    }
+
+    #[test]
+    fn a_reconnect_never_replays_the_last_refusal() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(1_000);
+        r.refused(4, 6, 0, 2_000);
+        assert_eq!(r.shown().map(|s| s.0), Some(1));
+        r.reconnect(7, 9_000);
+        r.refused(4, 6, 0, 2_000);
+        assert_eq!(
+            r.shown().map(|s| s.0),
+            Some(1),
+            "history on the new connection"
+        );
+        r.refused(5, 6, 0, 9_500);
+        assert_eq!(r.shown().map(|s| s.0), Some(2));
+    }
+
+    #[test]
+    fn without_a_subscribe_time_values_from_before_the_connection_are_history() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.ingest_at(
+            wire::FSD_REFUSAL,
+            "struct:DashFsdRefusal",
+            &NtValue::Raw(vec![4, 6, 0]),
+            r.now - 1,
+            1,
+        );
+        assert_eq!(r.shown(), None);
+        r.refused(5, 6, 0, 2);
+        assert_eq!(r.shown().map(|s| s.0), Some(1));
+    }
+
+    #[test]
+    fn a_robot_restart_clears_the_baseline() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(0);
+        r.refused(1, 6, 0, 10);
+        assert_eq!(r.shown().map(|s| s.0), Some(1));
+        r.put(wire::HELLO, "int[]", hello(8, REFUSING));
+        r.refused(1, 6, 0, 20);
+        assert_eq!(
+            r.shown().map(|s| s.0),
+            Some(2),
+            "a new boot's first refusal repeats the old seq and is still new"
+        );
+
+        r.reconnect(9, 5_000);
+        r.refused(2, 6, 0, 5_100);
+        assert_eq!(r.shown().map(|s| s.0), Some(3));
+        r.reconnect(10, 100);
+        r.refused(2, 6, 0, 200);
+        assert_eq!(
+            r.shown().map(|s| s.0),
+            Some(4),
+            "after a reboot and reconnect the same seq is new"
+        );
+    }
+
+    #[test]
+    fn an_unknown_source_is_kept_with_a_notice() {
+        let mut r = Robot::connected(REFUSING);
+        r.m.set_subscribed_at(0);
+        r.refused(1, 42, 9, 10);
+        assert_eq!(
+            r.shown(),
+            Some((1, AckResult::Other(42), RefusalSource::Unknown(9)))
+        );
+        assert!(r.m.notices().contains(&Notice::UnknownRefusalSource(9)));
+        assert_eq!(
+            Notice::UnknownRefusalSource(9).text(),
+            "Unknown refusal source 9"
+        );
+        r.refused(2, 6, 0, 20);
+        assert_eq!(r.m.notices(), []);
     }
 }

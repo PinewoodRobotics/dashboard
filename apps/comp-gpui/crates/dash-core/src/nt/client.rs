@@ -78,6 +78,11 @@ pub enum ClientEvent {
     Announced { name: Arc<str>, type_str: Arc<str> },
     Unannounced { name: String, id: i64 },
     Properties { name: String, update: Map<String, Json> },
+    /// The server time, on the synced clock, at which the subscriptions were last sent: a value
+    /// stamped before it was already current when the subscription began.
+    Subscribed {
+        server_us: i64,
+    },
     /// One per binary packet, already coerced to each topic's type.
     Values(Vec<TopicValue>),
 }
@@ -196,6 +201,7 @@ pub struct Nt4Client {
     next_rtt_us: i64,
     sync: TimeSync,
     subs: BTreeMap<i64, Sub>,
+    subscribed_local_us: Option<i64>,
     next_subuid: i64,
     pubs: BTreeMap<i64, Pub>,
     next_pubuid: i64,
@@ -233,6 +239,7 @@ impl Nt4Client {
             next_rtt_us: 0,
             sync: TimeSync::default(),
             subs: BTreeMap::new(),
+            subscribed_local_us: None,
             next_subuid: 1,
             pubs: BTreeMap::new(),
             next_pubuid: 1,
@@ -373,6 +380,7 @@ impl Nt4Client {
         self.next_subuid += 1;
         if self.is_open() {
             self.send_text(&[protocol::subscribe_msg(subuid, &topics, &options)]);
+            self.subscribed(self.clock.now_us());
         }
         self.subs.insert(subuid, Sub { topics, options });
         subuid
@@ -581,6 +589,16 @@ impl Nt4Client {
                 .map(|(uid, s)| protocol::subscribe_msg(*uid, &s.topics, &s.options))
                 .collect();
             self.send_text(&msgs);
+            self.subscribed(now);
+        }
+    }
+
+    fn subscribed(&mut self, local_us: i64) {
+        if self.state == State::Ready {
+            let server_us = self.sync.server_now_us(local_us);
+            self.events.push(ClientEvent::Subscribed { server_us });
+        } else {
+            self.subscribed_local_us = Some(local_us);
         }
     }
 
@@ -588,6 +606,9 @@ impl Nt4Client {
         self.stats.attempt = 0;
         self.failures = 0;
         self.set_state(State::Ready);
+        if let Some(local_us) = self.subscribed_local_us.take() {
+            self.subscribed(local_us);
+        }
         if self.pubs.is_empty() {
             return;
         }
@@ -642,6 +663,7 @@ impl Nt4Client {
     fn reset_connection_state(&mut self) {
         let old = std::mem::take(&mut self.topics);
         self.sync.reset();
+        self.subscribed_local_us = None;
         self.selected_protocol.clear();
         for p in self.pubs.values_mut() {
             p.last_ts = 0;
@@ -851,6 +873,7 @@ mod tests {
         transports: Rc<RefCell<Vec<FakeTransport>>>,
         values: Vec<(String, NtValue, i64, String)>,
         states: Vec<State>,
+        subscribed: Vec<i64>,
     }
 
     impl H {
@@ -873,6 +896,7 @@ mod tests {
                 transports,
                 values: Vec::new(),
                 states: Vec::new(),
+                subscribed: Vec::new(),
             }
         }
 
@@ -898,6 +922,7 @@ mod tests {
                         }
                     }
                     ClientEvent::State { state, .. } => self.states.push(state),
+                    ClientEvent::Subscribed { server_us } => self.subscribed.push(server_us),
                     _ => {}
                 }
             }
@@ -974,6 +999,25 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].method, "subscribe");
         assert_eq!(msgs[1].params["topics"], json!(["/a", "/b"]));
+    }
+
+    #[test]
+    fn reports_the_server_time_of_each_subscribe_once_synced() {
+        let mut h = H::new();
+        h.client.subscribe(vec!["/a".into()], SubOptions::default());
+        h.connect_ready();
+        assert_eq!(h.subscribed, [SERVER_T0], "sent at open, reported at READY");
+        h.clock.advance_s(1.0);
+        h.client.subscribe(vec!["/b".into()], SubOptions::default());
+        h.poll();
+        assert_eq!(h.subscribed, [SERVER_T0, SERVER_T0 + 1_002_000]);
+        h.t().server_close();
+        h.poll();
+        assert_eq!(
+            h.subscribed.len(),
+            2,
+            "nothing until the next connection syncs"
+        );
     }
 
     #[test]

@@ -1,8 +1,8 @@
-//! The `dash/1.1` wire format: topic names, NT types, struct layouts and their decoders, the
+//! The `dash/1.2` wire format: topic names, NT types, struct layouts and their decoders, the
 //! hello array and the command and ack arrays (`.specs/robot-telemetry.md`, sections 4, 10, 11).
 
 pub const CORE_MAJOR: i64 = 1;
-pub const CORE_MINOR: i64 = 1;
+pub const CORE_MINOR: i64 = 2;
 
 pub const PREFIX: &str = "/dash/";
 pub const HELLO: &str = "/dash/hello";
@@ -13,6 +13,7 @@ pub const PATH: &str = "/dash/path";
 pub const PATH_META: &str = "/dash/path/meta";
 pub const ROBOTS: &str = "/dash/robots";
 pub const FSD: &str = "/dash/fsd";
+pub const FSD_REFUSAL: &str = "/dash/fsd/refusal";
 pub const AUTO_OPTIONS: &str = "/dash/auto/options";
 pub const AUTO_SELECTED: &str = "/dash/auto/selected";
 pub const ACK: &str = "/dash/ack";
@@ -29,6 +30,7 @@ pub const CAP_FSD: i64 = 1;
 pub const CAP_ROBOTS: i64 = 2;
 pub const CAP_FSD_CMD: i64 = 4;
 pub const CAP_PATH_META: i64 = 8;
+pub const CAP_REFUSALS: i64 = 16;
 pub const NO_CLOCK: u16 = 65535;
 pub const MAX_ROBOTS: usize = 8;
 pub const NO_HEADING_MRAD: i16 = -32768;
@@ -48,7 +50,7 @@ pub struct StructTopic {
     pub schema: &'static str,
 }
 
-pub const STRUCTS: [StructTopic; 7] = [
+pub const STRUCTS: [StructTopic; 8] = [
     StructTopic {
         topic: STATE,
         type_str: "struct:DashState",
@@ -107,6 +109,13 @@ pub const STRUCTS: [StructTopic; 7] = [
                  int16 y_cm;int16 heading_mrad;enum {NONE=0,DRIVER_TAKEOVER=1,GAVE_UP=2,\
                  NO_ROUTE=3,INPUT_LOST=4,REACHED=5,DISABLED=6,SAFETY_GAVE_UP=7,CLEARED=8} uint8 ended",
     },
+    StructTopic {
+        topic: FSD_REFUSAL,
+        type_str: "struct:DashFsdRefusal",
+        name: "DashFsdRefusal",
+        size: 3,
+        schema: "uint8 seq;uint8 reason;uint8 source",
+    },
 ];
 
 pub fn struct_topic(topic: &str) -> Option<&'static StructTopic> {
@@ -156,7 +165,9 @@ impl Hello {
             robots: bit(CAP_ROBOTS),
             fsd_cmd: bit(CAP_FSD_CMD) && bit(CAP_FSD),
             path_meta: bit(CAP_PATH_META),
+            refusals: bit(CAP_REFUSALS) && bit(CAP_FSD),
             fsd_cmd_without_fsd: bit(CAP_FSD_CMD) && !bit(CAP_FSD),
+            refusals_without_fsd: bit(CAP_REFUSALS) && !bit(CAP_FSD),
         }
     }
 }
@@ -173,8 +184,12 @@ pub struct Caps {
     pub fsd_cmd: bool,
     /// Bit 3: every `/dash/path` value comes with a `/dash/path/meta` value.
     pub path_meta: bool,
+    /// Bit 4: the robot publishes `/dash/fsd/refusal`. False when bit 0 is clear.
+    pub refusals: bool,
     /// Bit 2 without bit 0: a contract fault.
     pub fsd_cmd_without_fsd: bool,
+    /// Bit 4 without bit 0: a contract fault.
+    pub refusals_without_fsd: bool,
 }
 
 /// What the robot is doing and who drives it (section 5), with the numbers on the wire.
@@ -1061,6 +1076,57 @@ impl Ack {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalSource {
+    Driver,
+    /// An `fsd.goto` on `/dash/cmd`, which its ack already reports.
+    Command,
+    /// Shown as for [`Self::Driver`], with a notice.
+    Unknown(u8),
+}
+
+impl RefusalSource {
+    pub fn from_wire(b: u8) -> Self {
+        match b {
+            0 => RefusalSource::Driver,
+            1 => RefusalSource::Command,
+            n => RefusalSource::Unknown(n),
+        }
+    }
+
+    pub fn to_wire(self) -> u8 {
+        match self {
+            RefusalSource::Driver => 0,
+            RefusalSource::Command => 1,
+            RefusalSource::Unknown(n) => n,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DashFsdRefusal {
+    pub seq: u8,
+    pub reason: AckResult,
+    pub source: RefusalSource,
+}
+
+impl DashFsdRefusal {
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let &[seq, reason, source] = b else {
+            return None;
+        };
+        Some(Self {
+            seq,
+            reason: AckResult::from_wire(reason.into()),
+            source: RefusalSource::from_wire(source),
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        vec![self.seq, self.reason.to_wire() as u8, self.source.to_wire()]
+    }
+}
+
 /// `[boot_id, nonce, name, arg...]`, numbers in decimal.
 pub fn encode_cmd(boot_id: i64, nonce: i64, name: &str, args: &[String]) -> Vec<String> {
     let mut out = vec![boot_id.to_string(), nonce.to_string(), name.to_owned()];
@@ -1237,6 +1303,7 @@ mod tests {
             "int16 contact_x_cm;int16 contact_y_cm;enum {NONE=0,STRUCTURE=1,ROBOT=2,PARTNER=3} uint8 contact_kind:4;enum {NONE=0,SLOWED=1,STEERED=2,FALLBACK_PLANNER=3,STOPPED=4} uint8 safety:4;uint8 contact_track;uint8 contact_t_20ms;uint8 disagree_cm;uint8 conf_pct",
             "uint8 id;enum {UNKNOWN=0,RED=1,BLUE=2} uint8 alliance;int16 x_cm;int16 y_cm;int8 vx_dmps;int8 vy_dmps;int8 heading_2deg;uint8 sigma_5cm;uint8 conf_pct;uint8 age_ds",
             "enum {NONE=0,DRIVING=1,ARRIVED=2,UNREACHABLE=3} uint8 status:4;enum {NONE=0,ERRAND=1,GOTO_THEN_STOP=2} uint8 trip:4;int8 offense;int16 x_cm;int16 y_cm;int16 heading_mrad;enum {NONE=0,DRIVER_TAKEOVER=1,GAVE_UP=2,NO_ROUTE=3,INPUT_LOST=4,REACHED=5,DISABLED=6,SAFETY_GAVE_UP=7,CLEARED=8} uint8 ended",
+            "uint8 seq;uint8 reason;uint8 source",
         ];
         for (s, exact) in STRUCTS.iter().zip(exact) {
             assert_eq!(
@@ -1245,7 +1312,11 @@ mod tests {
                 s.name
             );
         }
-        assert_eq!(STRUCTS.len(), 7);
+        assert_eq!(STRUCTS.len(), 8);
+        assert_eq!(
+            struct_topic(FSD_REFUSAL).map(|s| (s.type_str, s.size)),
+            Some(("struct:DashFsdRefusal", 3))
+        );
         assert_eq!(struct_topic(ROBOTS).unwrap().type_str, "struct:DashRobot[]");
         assert_eq!(struct_topic(FSD).unwrap().size, 9);
         assert!(!same_schema("float x;float y", "float x;double y"));
@@ -1253,6 +1324,39 @@ mod tests {
             struct_topic(PATH).unwrap().type_str,
             "struct:DashPathPoint[]"
         );
+    }
+
+    #[test]
+    fn refusal_golden_bytes() {
+        let stick = DashFsdRefusal {
+            seq: 3,
+            reason: AckResult::EngageRefused,
+            source: RefusalSource::Driver,
+        };
+        let wrapped = DashFsdRefusal {
+            seq: 0,
+            reason: AckResult::NotAllowed,
+            source: RefusalSource::Command,
+        };
+        for (value, bytes) in [(stick, "03 06 00"), (wrapped, "00 01 01")] {
+            assert_eq!(DashFsdRefusal::decode(&hex(bytes)), Some(value));
+            assert_eq!(value.encode(), hex(bytes));
+        }
+        let odd = DashFsdRefusal::decode(&hex("09 2A 07")).unwrap();
+        assert_eq!(
+            (odd.reason, odd.source),
+            (AckResult::Other(42), RefusalSource::Unknown(7))
+        );
+        assert_eq!(DashFsdRefusal::decode(&hex("03 06")), None);
+        assert_eq!(DashFsdRefusal::decode(&hex("03 06 00 00")), None);
+    }
+
+    #[test]
+    fn hello_of_every_minor_decodes() {
+        for minor in [0, 1, 2] {
+            let h = Hello::decode(&[1, minor, 2027, 0, 123456789, 31]).unwrap();
+            assert_eq!((h.core_major, h.core_minor), (1, minor));
+        }
     }
 
     #[test]
@@ -1277,8 +1381,28 @@ mod tests {
                 robots: true,
                 fsd_cmd: true,
                 path_meta: true,
-                fsd_cmd_without_fsd: false
+                ..Default::default()
             }
+        );
+        assert_eq!(
+            caps(31),
+            Caps {
+                fsd: true,
+                robots: true,
+                fsd_cmd: true,
+                path_meta: true,
+                refusals: true,
+                ..Default::default()
+            }
+        );
+        let refusals_alone = caps(16);
+        assert!(
+            !refusals_alone.refusals && refusals_alone.refusals_without_fsd,
+            "bit 4 is ignored without bit 0"
+        );
+        assert!(
+            caps(17).refusals && !caps(17).fsd_cmd,
+            "independent of bit 2"
         );
         let lone = caps(4);
         assert!(

@@ -32,13 +32,18 @@ pub struct Pumped {
     pub unpublished: Vec<String>,
     /// Some(ready) when READY was entered or left.
     pub connection: Option<bool>,
+    /// The synced server time at which the current connection last subscribed.
+    pub subscribed_server_us: Option<i64>,
     /// The client thread has exited.
     pub closed: bool,
 }
 
 impl Pumped {
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.unpublished.is_empty() && self.connection.is_none()
+        self.values.is_empty()
+            && self.unpublished.is_empty()
+            && self.connection.is_none()
+            && self.subscribed_server_us.is_none()
     }
 }
 
@@ -136,6 +141,9 @@ impl NtService {
                             e.fresh = true;
                             out.values.push(v);
                         }
+                    }
+                    Event::Client(ClientEvent::Subscribed { server_us }) => {
+                        out.subscribed_server_us = Some(server_us)
                     }
                     Event::Client(ClientEvent::Unannounced { name, .. }) => {
                         out.unpublished.push(name)

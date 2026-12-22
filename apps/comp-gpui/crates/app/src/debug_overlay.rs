@@ -351,7 +351,7 @@ mod tests {
         let hello = rows.iter().find(|r| r.name == wire::HELLO).unwrap();
         assert_eq!(
             hello.value.as_deref(),
-            Some("[1, 1, 2027, 0, 123456789, 1]")
+            Some("[1, 2, 2027, 0, 123456789, 1]")
         );
         let state = rows.iter().find(|r| r.name == wire::STATE).unwrap();
         assert_eq!(state.value.as_deref(), Some("HUMAN blue"));

@@ -143,6 +143,9 @@ impl NtSource {
         if let Some(ready) = pumped.connection {
             data.dash.set_connected(ready);
         }
+        if let Some(t) = pumped.subscribed_server_us {
+            data.dash.set_subscribed_at(t);
+        }
         let nt = self.nt.borrow();
         let offset = nt.offset_us();
         for v in pumped.values.iter().filter(|v| is_dash_topic(&v.name)) {
