@@ -1,7 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -24,12 +23,9 @@ impl Default for Http {
 
 impl Http {
     pub fn new() -> Self {
-        // ring, not ureq's default aws-lc-rs, which needs cmake and a C toolchain on every
-        // CI runner; post-quantum key exchange does not matter for a public download.
-        #[allow(deprecated)]
-        let ring = Arc::new(rustls::crypto::ring::default_provider());
         let tls = ureq::tls::TlsConfig::builder()
-            .unversioned_rustls_crypto_provider(ring)
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
         let agent = ureq::Agent::config_builder()
             .tls_config(tls)
