@@ -20,6 +20,12 @@ pub fn mm_ss_cc(t: f64) -> (String, String) {
     )
 }
 
+/// "M:SS"
+pub fn m_ss(t: f64) -> String {
+    let s = centis(t) / 100;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
 /// ("NN", ".dd")
 pub fn nn_dd(t: f64) -> (String, String) {
     let cs = centis(t);
@@ -51,6 +57,14 @@ mod tests {
             "binary rounding does not drop a centisecond"
         );
         assert_eq!(mm_ss_cc(0.29), p("00:00", ".29"));
+    }
+
+    #[test]
+    fn m_ss_floors_and_clamps() {
+        assert_eq!(m_ss(132.34), "2:12");
+        assert_eq!(m_ss(59.999), "0:59");
+        assert_eq!(m_ss(0.0), "0:00");
+        assert_eq!(m_ss(-3.5), "0:00");
     }
 
     #[test]

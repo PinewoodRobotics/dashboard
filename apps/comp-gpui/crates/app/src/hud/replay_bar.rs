@@ -10,14 +10,15 @@ use dash_core::dash::DriveState;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::{AI_BLUE, BAR_RED};
 use crate::anim::Tween;
 use crate::icons::lucide;
 use crate::input::{self, Phase};
 use crate::mock::MockData;
 use crate::replay::{ReplayState, SPEEDS, speed_text, time_text};
 use crate::theme::{
-    ACCENT, BLACK, BLUE, HUD_DESIGN, INTER, MONO, OUTLINE, RED_500, SELECTED_FILL, WHITE, ZINC_300,
-    ZINC_400, alpha, tabular, u, weight,
+    BLACK, BRAND_GREEN, HUD_DESIGN, INTER, MONO, OUTLINE, SELECTED_FILL, WHITE, ZINC_300, ZINC_400,
+    alpha, tabular, u, weight,
 };
 use crate::widgets::{on_tap, press_state, tappable};
 
@@ -29,10 +30,6 @@ const LINE_H: f32 = 6.0;
 const LINE_BOTTOM: f32 = 14.0;
 const PANEL_H: f32 = 124.0;
 const SLIDE: f32 = 24.0;
-
-/// How far the HUD's own bottom row moves up to stay clear of the controls.
-pub const CLOSED_LIFT: f32 = LINE_BOTTOM + LINE_H;
-pub const OPEN_LIFT: f32 = PANEL_H + 16.0;
 
 struct BarState {
     open: bool,
@@ -54,7 +51,6 @@ impl BarState {
 
 pub struct Bar {
     pub element: AnyElement,
-    pub lift: f32,
 }
 
 fn track_fraction(x: f32, track: Bounds<Pixels>, window: &Window) -> f32 {
@@ -66,9 +62,9 @@ fn track_fraction(x: f32, track: Bounds<Pixels>, window: &Window) -> f32 {
 
 fn span_color(state: DriveState) -> Option<Rgba> {
     match state {
-        DriveState::Auto | DriveState::Fsd => Some(BLUE),
+        DriveState::Auto | DriveState::Fsd => Some(AI_BLUE),
         DriveState::Human => Some(alpha(ZINC_300, 0.7)),
-        DriveState::Fault | DriveState::Estop => Some(RED_500),
+        DriveState::Fault | DriveState::Estop => Some(BAR_RED),
         DriveState::Parked | DriveState::Hold | DriveState::Test => None,
     }
 }
@@ -109,7 +105,7 @@ pub fn render(data: &Entity<MockData>, r: &ReplayState, window: &mut Window, cx:
                 .top_0()
                 .bottom_0()
                 .w(relative(r.fraction()))
-                .bg(ACCENT),
+                .bg(BRAND_GREEN),
         );
     let strip = div()
         .id("replay-strip")
@@ -141,10 +137,7 @@ pub fn render(data: &Entity<MockData>, r: &ReplayState, window: &mut Window, cx:
         .when(!open, |d| d.child(strip))
         .children(panel)
         .into_any_element();
-    Bar {
-        element,
-        lift: CLOSED_LIFT + (OPEN_LIFT - CLOSED_LIFT) * shown,
-    }
+    Bar { element }
 }
 
 fn round_button(
@@ -221,7 +214,7 @@ fn panel(
     let play = round_button(
         "replay-play",
         92.,
-        ACCENT,
+        BRAND_GREEN,
         lucide(if r.playing { "pause" } else { "play" }, 44., BLACK),
         window,
         cx,
@@ -286,7 +279,7 @@ fn panel(
                         .top_0()
                         .bottom_0()
                         .w(relative(f))
-                        .bg(ACCENT),
+                        .bg(BRAND_GREEN),
                 ),
         )
         .child(
@@ -310,7 +303,7 @@ fn panel(
                 .rounded_full()
                 .bg(WHITE)
                 .border(u(if dragging { 6. } else { 4. }))
-                .border_color(ACCENT),
+                .border_color(BRAND_GREEN),
         )
         .on_mouse_down(MouseButton::Left, {
             let data = data.clone();
@@ -371,9 +364,9 @@ fn panel(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(u(18.))
+                .rounded(u(6.))
                 .border(u(2.))
-                .border_color(if selected { ACCENT } else { OUTLINE })
+                .border_color(if selected { BRAND_GREEN } else { OUTLINE })
                 .bg(if selected {
                     SELECTED_FILL
                 } else {
@@ -381,7 +374,7 @@ fn panel(
                 })
                 .font_weight(weight(600))
                 .text_size(u(26.))
-                .text_color(if selected { ACCENT } else { ZINC_300 })
+                .text_color(if selected { BRAND_GREEN } else { ZINC_300 })
                 .font_features(tabular())
                 .child(speed_text(speed));
             tappable(
@@ -409,7 +402,7 @@ fn panel(
         .flex_row()
         .items_center()
         .gap(u(18.))
-        .rounded(u(32.))
+        .rounded(u(6.))
         .border(u(2.))
         .border_color(OUTLINE)
         .bg(alpha(BLACK, 0.8))

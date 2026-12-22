@@ -1,17 +1,17 @@
-//! What the driver has to know besides the view: that the robot cannot drive or that what is on
-//! screen is old, large at the top; everything calmer small at the bottom.
+//! The blocking bar, top centre: the robot cannot be driven, or what is on screen is old.
 
 use dash_core::dash::{DriveState, Link};
 use gpui_kit::*;
 
+use super::{BAR_AMBER, BAR_RED, INK, MARGIN, PAD_X, RADIUS, UNIT_H, soft_shadow};
 use crate::icons::lucide;
-use crate::theme::{BLACK, HUD_DESIGN, INTER, OUTLINE, RED_500, WHITE, YELLOW, ZINC_300, alpha, u, weight};
+use crate::theme::{HUD_DESIGN, INTER, WHITE, u, weight};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Warning {
     Estop,
     Disabled,
-    LinkLost(Link),
+    LinkLost,
 }
 
 impl Warning {
@@ -19,7 +19,7 @@ impl Warning {
     pub fn of(state: Option<DriveState>, link: Link) -> Option<Self> {
         let state = state?;
         if link != Link::Live {
-            return Some(Self::LinkLost(link));
+            return Some(Self::LinkLost);
         }
         match state {
             DriveState::Estop => Some(Self::Estop),
@@ -28,96 +28,46 @@ impl Warning {
         }
     }
 
-    fn texts(self) -> (&'static str, &'static str) {
+    fn says(self) -> &'static str {
         match self {
-            Self::Estop => ("E-STOP", "Restart the robot to drive again"),
-            Self::Disabled => ("ROBOT DISABLED", "The match is still running"),
-            Self::LinkLost(Link::NoLink) => ("CONNECTION LOST", "Showing what was last known"),
-            Self::LinkLost(Link::NoData) => ("NO ROBOT DATA", "Showing what was last known"),
-            Self::LinkLost(_) => ("ROBOT DATA STOPPED", "Showing what was last known"),
+            Self::Estop => "E-stopped: restart the robot to drive",
+            Self::Disabled => "Robot is disabled",
+            Self::LinkLost => "Lost the link to the robot",
         }
     }
 
-    pub fn render(self) -> impl IntoElement {
-        let (title, detail) = self.texts();
-        let (icon, fill, text) = match self {
-            Self::Estop => ("octagon-x", RED_500, WHITE),
-            Self::Disabled => ("triangle-alert", RED_500, WHITE),
-            Self::LinkLost(_) => ("unplug", YELLOW, BLACK),
+    pub fn render(self, rem: f32) -> impl IntoElement {
+        let (icon, fill, ink) = match self {
+            Self::Estop => ("octagon-x", BAR_RED, WHITE),
+            Self::Disabled => ("octagon-pause", BAR_RED, WHITE),
+            Self::LinkLost => ("unplug", BAR_AMBER, INK),
         };
         div()
             .absolute()
             .left_0()
-            .top(u(28.))
+            .top(u(MARGIN))
             .w(u(HUD_DESIGN.width))
             .flex()
             .justify_center()
             .child(
                 div()
+                    .h(u(UNIT_H))
+                    .px(u(PAD_X))
                     .flex()
                     .items_center()
-                    .gap(u(22.))
-                    .pl(u(28.))
-                    .pr(u(36.))
-                    .py(u(16.))
-                    .rounded(u(24.))
+                    .gap(u(16.))
+                    .rounded(u(RADIUS))
                     .bg(fill)
-                    .text_color(text)
+                    .shadow(vec![soft_shadow(rem, 6.0, 28.0, 0.45)])
+                    .text_color(ink)
                     .font_family(INTER)
+                    .font_weight(weight(600))
+                    .text_size(u(30.))
                     .whitespace_nowrap()
-                    .child(lucide(icon, 60., text))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .font_weight(weight(700))
-                                    .text_size(u(48.))
-                                    .line_height(u(54.))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .font_weight(weight(500))
-                                    .text_size(u(24.))
-                                    .line_height(u(32.))
-                                    .child(detail),
-                            ),
-                    ),
+                    .child(lucide(icon, 32., ink))
+                    .child(self.says()),
             )
     }
-}
-
-pub fn waiting(link: Link) -> &'static str {
-    match link {
-        Link::NoData => "Connected, waiting for robot data",
-        _ => "Waiting for the robot",
-    }
-}
-
-pub fn chip(icon: &'static str, text: impl Into<SharedString>, color: Rgba) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(u(12.))
-        .h(u(50.))
-        .px(u(20.))
-        .rounded_full()
-        .border(u(2.))
-        .border_color(OUTLINE)
-        .bg(alpha(BLACK, 0.72))
-        .font_family(INTER)
-        .font_weight(weight(500))
-        .text_size(u(24.))
-        .text_color(color)
-        .whitespace_nowrap()
-        .child(lucide(icon, 26., color))
-        .child(text.into())
-}
-
-pub fn calm_chip(icon: &'static str, text: &'static str) -> Div {
-    chip(icon, text, ZINC_300)
 }
 
 #[cfg(test)]
@@ -132,9 +82,29 @@ mod tests {
         use Link as L;
         assert_eq!(Warning::of(None, L::NoLink), None);
         assert_eq!(Warning::of(Some(D::Human), L::Live), None);
-        assert_eq!(Warning::of(Some(D::Hold), L::Live), None, "a pause keeps the field up");
-        assert_eq!(Warning::of(Some(D::Fault), L::Live), Some(Warning::Disabled));
+        assert_eq!(
+            Warning::of(Some(D::Hold), L::Live),
+            None,
+            "a pause keeps the field up"
+        );
+        assert_eq!(
+            Warning::of(Some(D::Fault), L::Live),
+            Some(Warning::Disabled)
+        );
         assert_eq!(Warning::of(Some(D::Estop), L::Live), Some(Warning::Estop));
-        assert_eq!(Warning::of(Some(D::Estop), L::Stale), Some(Warning::LinkLost(L::Stale)));
+        assert_eq!(
+            Warning::of(Some(D::Estop), L::Stale),
+            Some(Warning::LinkLost)
+        );
+    }
+
+    #[test]
+    fn each_bar_is_one_short_sentence() {
+        assert_eq!(
+            Warning::Estop.says(),
+            "E-stopped: restart the robot to drive"
+        );
+        assert_eq!(Warning::Disabled.says(), "Robot is disabled");
+        assert_eq!(Warning::LinkLost.says(), "Lost the link to the robot");
     }
 }

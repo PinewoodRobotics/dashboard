@@ -1,6 +1,6 @@
-//! FSD on the HUD: the top-centre slot (a dim marker while FSD could take over, "FSD" while it
-//! drives), a brief stance meter when the stance changes, one short line for what just happened,
-//! and the tapped target and the robot's pin on the floor.
+//! FSD on the HUD: a brief stance meter when the stance changes, one short line for what just
+//! happened, and the tapped target and the robot's pin on the floor. That FSD drives shows in the
+//! blue path and the camera, not in a badge.
 
 use dash_core::dash::fsd::{CommandStatus, FsdAvailability, FsdCommands, FsdSendError};
 use dash_core::dash::wire::AckResult;
@@ -11,18 +11,10 @@ use dash_core::dash::{
 use gpui_kit::*;
 
 use super::tap::Lens;
+use super::{AI_BLUE, BAR_AMBER as AMBER, GRAY, HAIRLINE, MARGIN, PANEL, RADIUS};
 use crate::fsd::TapResult;
 use crate::icons::lucide;
-use crate::theme::{BLACK, HUD_DESIGN, INTER, WHITE, alpha, hex, u, weight};
-
-pub const AI_BLUE: Rgba = hex(0x1a73ff);
-const GRAY: Rgba = hex(0xa1a1aa);
-const AMBER: Rgba = hex(0xffb224);
-const DIM: Rgba = alpha(WHITE, 0.42);
-const SLOT_TOP: f32 = 40.0;
-const UNIT_H: f32 = 64.0;
-const RADIUS: f32 = 6.0;
-const PAD_X: f32 = 24.0;
+use crate::theme::{BLACK, HUD_DESIGN, INTER, WHITE, alpha, u, weight};
 
 pub const STANCE_SHOW_US: i64 = 1_500_000;
 pub const FADE_US: i64 = 300_000;
@@ -151,23 +143,6 @@ pub fn refusal_note(r: &FsdRefusal) -> Option<String> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Slot {
-    Empty,
-    Available,
-    Engaged,
-}
-
-pub fn slot(drive: Option<DriveState>, available: bool) -> Slot {
-    if drive == Some(DriveState::Fsd) {
-        Slot::Engaged
-    } else if available {
-        Slot::Available
-    } else {
-        Slot::Empty
-    }
-}
-
 #[derive(Clone, Debug)]
 struct Note {
     text: SharedString,
@@ -211,11 +186,9 @@ pub struct FsdHud {
     refusal_seen: Option<Option<u32>>,
 }
 
-/// The robot's state the slot and the pin are drawn from.
+/// The robot's state the meter and the pin are drawn from.
 #[derive(Clone, Copy, Debug)]
 pub struct Shown {
-    pub drive: Option<DriveState>,
-    pub available: bool,
     pub fsd: Option<FsdView>,
 }
 
@@ -308,7 +281,6 @@ impl FsdHud {
     }
 
     pub fn top(&self, shown: Shown, now_us: i64) -> Option<Div> {
-        let slot = slot(shown.drive, shown.available);
         let stance = self.stance.value().filter(|_| shown.fsd.is_some());
         let stance_opacity = self.stance.opacity(now_us);
         let meter = stance
@@ -318,30 +290,20 @@ impl FsdHud {
             .note
             .as_ref()
             .map(|n| note_line(n).opacity(n.opacity(now_us)));
-        if slot == Slot::Empty && meter.is_none() && note.is_none() {
+        if meter.is_none() && note.is_none() {
             return None;
         }
-        let slot = div()
-            .h(u(UNIT_H))
-            .flex()
-            .items_center()
-            .children(match slot {
-                Slot::Empty => None,
-                Slot::Available => Some(available_marker()),
-                Slot::Engaged => Some(engaged_label()),
-            });
         Some(
             div()
                 .absolute()
                 .left_0()
-                .top(u(SLOT_TOP))
+                .top(u(MARGIN))
                 .w(u(HUD_DESIGN.width))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(u(8.))
                 .font_family(INTER)
-                .child(slot)
                 .children(meter)
                 .children(note),
         )
@@ -405,34 +367,6 @@ fn tracked(text: &str, size: f32, w: u16, tracking_em: f32, color: Rgba) -> Div 
         }))
 }
 
-fn engaged_label() -> Div {
-    div()
-        .h(u(UNIT_H))
-        .pl(u(PAD_X + 5.))
-        .pr(u(PAD_X))
-        .flex()
-        .items_center()
-        .rounded(u(RADIUS))
-        .bg(alpha(BLACK, 0.86))
-        .border(u(1.))
-        .border_color(alpha(AI_BLUE, 0.7))
-        .child(tracked("FSD", 40., 700, 0.12, AI_BLUE))
-}
-
-fn available_marker() -> Div {
-    div()
-        .h(u(40.))
-        .pl(u(16. + 2.6))
-        .pr(u(16.))
-        .flex()
-        .items_center()
-        .rounded(u(RADIUS))
-        .bg(alpha(BLACK, 0.6))
-        .border(u(1.))
-        .border_color(alpha(WHITE, 0.2))
-        .child(tracked("FSD", 22., 700, 0.12, DIM))
-}
-
 const METER_W: f32 = 224.0;
 
 fn stance_meter(stance: i8) -> Div {
@@ -478,9 +412,9 @@ fn stance_meter(stance: i8) -> Div {
         .items_center()
         .gap(u(16.))
         .rounded(u(RADIUS))
-        .bg(alpha(BLACK, 0.86))
+        .bg(PANEL)
         .border(u(1.))
-        .border_color(alpha(WHITE, 0.2))
+        .border_color(HAIRLINE)
         .child(side("DEF", stance < 0))
         .child(track)
         .child(side("OFF", stance > 0))
@@ -490,17 +424,17 @@ fn note_line(n: &Note) -> Div {
     let (icon, ink, edge) = if n.urgent {
         ("triangle-alert", AMBER, alpha(AMBER, 0.7))
     } else {
-        ("route", GRAY, alpha(WHITE, 0.2))
+        ("route", GRAY, HAIRLINE)
     };
     div()
         .h(u(48.))
         .pl(u(16.))
-        .pr(u(20.))
+        .pr(u(24.))
         .flex()
         .items_center()
-        .gap(u(12.))
+        .gap(u(16.))
         .rounded(u(RADIUS))
-        .bg(alpha(BLACK, 0.86))
+        .bg(PANEL)
         .border(u(1.))
         .border_color(edge)
         .child(lucide(icon, 24., ink))
@@ -560,10 +494,11 @@ mod tests {
     use dash_core::nt::NtValue;
 
     use super::{
-        FADE_US, FAILED_HOLD_US, FsdHud, NOTE_US, Outcome, STANCE_SHOW_US, Slot, StanceReadout,
-        end_note, not_sent, outcome, refusal_note, slot, unavailable,
+        FADE_US, FAILED_HOLD_US, FsdHud, NOTE_US, Outcome, STANCE_SHOW_US, Shown, StanceReadout,
+        end_note, not_sent, outcome, refusal_note, unavailable,
     };
     use crate::fsd::TapResult;
+    use crate::mock::{MockData, Scenario};
     use dash_core::dash::DashModel;
     use dash_core::dash::fsd::FsdSendError;
 
@@ -647,12 +582,20 @@ mod tests {
     }
 
     #[test]
-    fn the_slot_says_fsd_while_it_drives_and_offers_it_while_it_could() {
-        assert_eq!(slot(Some(DriveState::Fsd), true), Slot::Engaged);
-        assert_eq!(slot(Some(DriveState::Fsd), false), Slot::Engaged);
-        assert_eq!(slot(Some(DriveState::Human), true), Slot::Available);
-        assert_eq!(slot(Some(DriveState::Human), false), Slot::Empty);
-        assert_eq!(slot(None, false), Slot::Empty);
+    fn nothing_sits_at_the_top_while_fsd_drives() {
+        let data = MockData::new(Scenario::Fsd);
+        assert_eq!(data.drive.state, Some(DriveState::Fsd));
+        let mut hud = FsdHud::default();
+        hud.update(&data.dash, None, 0);
+        assert!(
+            hud.top(
+                Shown {
+                    fsd: data.dash.fsd()
+                },
+                0
+            )
+            .is_none()
+        );
     }
 
     #[test]
