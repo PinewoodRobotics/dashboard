@@ -1,7 +1,7 @@
 //! The 3D view that fills the HUD window, and what covers it while it has nothing current to
 //! show: until the first frame a still of the parked robot, seen by the same camera, unless the
-//! models are missing, and after a crash or without robot data a shade over the last frame. A
-//! frame of the renderer cannot be drawn translucent, so covers fade away from over it.
+//! models are missing, and after a crash a shade over the last frame. A frame of the renderer
+//! cannot be drawn translucent, so covers fade away from over it.
 
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
@@ -21,7 +21,6 @@ const HEIGHT: f32 = HUD_DESIGN.height;
 const COVER_S: f32 = 0.35;
 const SHADE_S: f32 = 0.25;
 const SHADE_RESTARTING: f32 = 0.6;
-const SHADE_NO_DATA: f32 = 0.45;
 
 /// Drawn by `examples/parked_still.rs` of the renderer, and wider than any window is.
 static STILL: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
@@ -103,7 +102,6 @@ impl Scene {
     pub fn render(
         &mut self,
         state: Option<DriveState>,
-        has_data: bool,
         window: &mut Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
@@ -120,8 +118,6 @@ impl Scene {
         }
         let shade = if has_frame && !is_live {
             SHADE_RESTARTING
-        } else if state.is_some() && !has_data {
-            SHADE_NO_DATA
         } else {
             0.0
         };
