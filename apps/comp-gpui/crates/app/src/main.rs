@@ -9,6 +9,7 @@ mod cover_screen;
 mod debug_overlay;
 mod dev_script;
 mod edge_swipes;
+mod fsd;
 mod hud;
 mod icons;
 mod input;
@@ -300,6 +301,8 @@ fn run() -> anyhow::Result<()> {
                 eprintln!("comp-gpui: sticks: LEDs off (--no-stick-leds)");
             }
             autos::init(data.clone(), args.auto_fixture.clone(), cx);
+            let commander = autos::service(cx).read(cx).select.commander().clone();
+            fsd::init(data.clone(), commander, cx);
             if let Some(renderer) = renderer {
                 robot3d::install(renderer, data.clone(), autos::service(cx), cx);
             }

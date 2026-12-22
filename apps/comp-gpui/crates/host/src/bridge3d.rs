@@ -120,6 +120,10 @@ impl Bridge3d {
         }
     }
 
+    pub fn drive(&self) -> DriveState {
+        self.drive
+    }
+
     /// Blue-origin meters in driving order; empty for no path. See [`ToProducer::PlannedPath`].
     pub fn set_planned_path(&mut self, points: &[[f32; 2]], rolling: bool) {
         if self.planned_path.0 != points || self.planned_path.1 != rolling {

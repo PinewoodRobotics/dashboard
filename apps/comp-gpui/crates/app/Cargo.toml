@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 build-info = { path = "../build-info" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+camera-rig = { path = "../camera-rig" }
 dash-core = { path = "../dash-core" }
 futures = "0.3"
 gpui-kit = "0.9.1"

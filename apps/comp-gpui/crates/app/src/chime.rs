@@ -5,7 +5,7 @@
 use std::sync::mpsc::{self, Sender};
 
 use dash_core::chime::{Chime, Handover};
-use dash_core::dash::DriveState;
+use dash_core::dash::{DriveState, EndCue, FsdEnd};
 use gpui_kit::*;
 
 use crate::mock::MockData;
@@ -16,12 +16,29 @@ pub fn install(data: &Entity<MockData>, cx: &mut App) {
     };
     let mut handover = Handover::default();
     handover.update(heard(data.read(cx)));
+    let mut end_seen = data.read(cx).dash.fsd_end().map(|e| e.seq);
     cx.observe(data, move |data, cx| {
-        if let Some(chime) = handover.update(heard(data.read(cx))) {
+        let data = data.read(cx);
+        let state = heard(data);
+        let end = data.dash.fsd_end();
+        let new_end = end.filter(|e| Some(e.seq) != end_seen);
+        end_seen = end.map(|e| e.seq);
+        let chime = handover.update(state).or_else(|| {
+            new_end
+                .filter(|_| state.is_some())
+                .and_then(|e| end_chime(&e))
+        });
+        if let Some(chime) = chime {
             let _ = player.send(chime);
         }
     })
     .detach();
+}
+
+/// The handover already falls for every end that gives the robot to the driver. Any other end
+/// that should be heard falls here.
+pub fn end_chime(end: &FsdEnd) -> Option<Chime> {
+    (end.cue() != EndCue::Nothing && end.to != DriveState::Human).then_some(Chime::Disengage)
 }
 
 pub fn heard(data: &MockData) -> Option<DriveState> {
@@ -145,7 +162,10 @@ mod platform {
 mod tests {
     use dash_core::dash::DriveState;
 
-    use super::heard;
+    use dash_core::chime::Chime;
+    use dash_core::dash::{EndReason, FsdEnd};
+
+    use super::{end_chime, heard};
     use crate::mock::{MockData, Scenario};
 
     #[test]
@@ -161,5 +181,31 @@ mod tests {
         let lost = MockData::new(Scenario::NtDisconnected);
         assert_eq!(lost.drive.state, Some(DriveState::Human));
         assert_eq!(heard(&lost), None);
+    }
+
+    #[test]
+    fn an_end_falls_once_whichever_way_it_comes() {
+        let end = |to, reason| FsdEnd {
+            seq: 1,
+            at_us: 0,
+            to,
+            reason,
+        };
+        assert_eq!(
+            end_chime(&end(DriveState::Human, Some(EndReason::NoRoute))),
+            None
+        );
+        assert_eq!(
+            end_chime(&end(DriveState::Hold, Some(EndReason::Disabled))),
+            None
+        );
+        assert_eq!(
+            end_chime(&end(DriveState::Fault, None)),
+            Some(Chime::Disengage)
+        );
+        assert_eq!(
+            end_chime(&end(DriveState::Fault, Some(EndReason::Unknown(40)))),
+            Some(Chime::Disengage)
+        );
     }
 }

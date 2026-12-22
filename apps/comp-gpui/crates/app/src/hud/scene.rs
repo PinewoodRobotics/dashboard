@@ -3,6 +3,7 @@
 //! models are missing, and after a crash or without robot data a shade over the last frame. A
 //! frame of the renderer cannot be drawn translucent, so covers fade away from over it.
 
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -54,7 +55,11 @@ impl Fade {
     }
 }
 
+/// Also told of every finger on the view: its id, phase and design pixels from the top left.
+pub type FingerHook = Rc<dyn Fn(u64, Phase, [f32; 2], &mut App)>;
+
 pub struct Scene {
+    pub on_finger: Option<FingerHook>,
     robot: Option<Entity<Robot3d>>,
     view: Option<Entity<View3d>>,
     has_still: bool,
@@ -68,8 +73,11 @@ impl Scene {
     pub fn new(cx: &mut App) -> Self {
         let robot = robot3d::try_get(cx);
         Self {
+            on_finger: None,
             view: robot.clone().map(|robot| robot3d::open_view(&robot, cx)),
-            has_still: robot.as_ref().is_none_or(|robot| robot.read(cx).has_models()),
+            has_still: robot
+                .as_ref()
+                .is_none_or(|robot| robot.read(cx).has_models()),
             robot,
             cover: Fade(1.0),
             picture: Fade(1.0),
@@ -155,10 +163,19 @@ impl Scene {
                 d.child(layer().bg(alpha(BLACK, self.shade.0)))
             })
             .children(self.view.clone().map(|view| {
+                let hook = self.on_finger.clone();
                 input::finger_area("hud-3d", move |finger: &Finger, window, cx| {
                     let at = finger.pos / f32::from(window.rem_size()).max(0.0001);
                     view.read(cx)
                         .touch(finger.id, pointer_phase(finger.phase), at);
+                    if let Some(hook) = &hook {
+                        hook(
+                            finger.id,
+                            finger.phase,
+                            [f32::from(at.x), f32::from(at.y)],
+                            cx,
+                        );
+                    }
                 })
             }))
     }

@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::Instant;
 
 use dash_core::autos::AutosModel;
 use dash_core::dash::auto_select::{AutoSelect, same_auto};
@@ -7,15 +8,20 @@ use dash_core::playback::{StartPoseCheck, StartPoseLevel};
 use gpui_kit::*;
 
 mod clock;
+mod fsd;
 mod notice;
 mod replay_bar;
 pub mod scene;
+mod tap;
 
 use crate::autos::AutoService;
-use crate::icons::{SF_ASCENT, SF_DESCENT, SF_SPACE, lucide, sf_symbol};
-use crate::input;
+use crate::hud::fsd::{FsdHud, Shown};
 use crate::hud::notice::{Warning, calm_chip, chip};
 use crate::hud::scene::Scene;
+use crate::hud::tap::{FieldCamera, Lens, Taps};
+use crate::icons::{SF_ASCENT, SF_DESCENT, SF_SPACE, lucide, sf_symbol};
+use crate::input;
+use crate::input::Phase;
 use crate::mock::MockData;
 use crate::theme::{
     ACCENT, BLACK, ERROR, HUD_DESIGN, INTER, ORANGE, WHITE, ZINC_300, ZINC_400, alpha, hex,
@@ -129,6 +135,10 @@ pub struct HudScreen {
     data: Entity<MockData>,
     autos: Option<Entity<AutoService>>,
     scene: Scene,
+    epoch: Instant,
+    camera: FieldCamera,
+    taps: Taps<Option<[f64; 2]>>,
+    fsd: FsdHud,
 }
 
 impl HudScreen {
@@ -138,12 +148,54 @@ impl HudScreen {
         if let Some(a) = &autos {
             cx.observe(a, |_, _, cx| cx.notify()).detach();
         }
+        if let Some(fsd) = crate::fsd::try_service(cx) {
+            cx.observe(&fsd, |_, _, cx| cx.notify()).detach();
+        }
         cx.on_release(|this, cx| this.scene.close(cx)).detach();
+        let mut scene = Scene::new(cx);
+        let this = cx.entity().downgrade();
+        scene.on_finger = Some(Rc::new(move |id, phase, at, cx| {
+            let _ = this.update(cx, |this, cx| this.field_finger(id, phase, at, cx));
+        }));
         Self {
             data,
             autos,
-            scene: Scene::new(cx),
+            scene,
+            epoch: Instant::now(),
+            camera: FieldCamera::default(),
+            taps: Taps::default(),
+            fsd: FsdHud::default(),
         }
+    }
+
+    fn now_us(&self) -> i64 {
+        self.epoch.elapsed().as_micros() as i64
+    }
+
+    fn sent_drive(cx: &App) -> protocol::DriveState {
+        crate::robot3d::try_get(cx).map_or(protocol::DriveState::UNKNOWN, |robot| {
+            robot.read(cx).bridge().read(cx).drive()
+        })
+    }
+
+    fn lens(&mut self, cx: &App) -> Option<Lens> {
+        let view = self.camera.advance(Instant::now(), &Self::sent_drive(cx));
+        Lens::of(&view, HUD_DESIGN)
+    }
+
+    fn field_finger(&mut self, id: u64, phase: Phase, at: [f32; 2], cx: &mut Context<Self>) {
+        let lens = self.lens(cx);
+        let now_us = self.now_us();
+        let tap = self
+            .taps
+            .finger(id, phase, at, now_us, || lens.and_then(|l| l.floor_at(at)));
+        self.camera.peek(id, phase, at);
+        let (Some(field), Some(fsd)) = (tap, crate::fsd::try_service(cx)) else {
+            return;
+        };
+        let result = fsd.update(cx, |s, cx| s.tap(field, cx));
+        self.fsd.on_tap(result, now_us);
+        cx.notify();
     }
 }
 
@@ -151,13 +203,31 @@ impl Render for HudScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = crate::screen::letterbox(window, HUD_DESIGN);
         let replay = self.data.read(cx).replay.clone();
-        let bar = replay.as_ref().map(|r| replay_bar::render(&self.data, r, window, cx));
+        let bar = replay
+            .as_ref()
+            .map(|r| replay_bar::render(&self.data, r, window, cx));
         let data = self.data.read(cx);
         if !data.clock.is_frozen() || replay.is_some() {
             window.request_animation_frame();
         }
         let state = data.drive.state;
         let link = data.dash.link();
+        let now_us = self.now_us();
+        let fsd_svc = crate::fsd::try_service(cx).map(|s| s.read(cx));
+        let commands = fsd_svc.map(|s| &s.commands);
+        self.fsd.update(&data.dash, commands, now_us);
+        if self.fsd.animating(now_us) {
+            window.request_animation_frame();
+        }
+        let shown = Shown {
+            drive: state,
+            available: commands.is_some_and(|c| c.available(&data.dash)),
+            fsd: data.dash.fsd(),
+        };
+        let lens = self.lens(cx);
+        let floor = self.fsd.floor(shown, lens, now_us);
+        let warning = Warning::of(state, link);
+        let fsd_top = self.fsd.top(shown, now_us).filter(|_| warning.is_none());
         let scene = self.scene.render(state, link == Link::Live, window, cx);
 
         let label = self.autos.as_ref().and_then(|autos| {
@@ -180,7 +250,11 @@ impl Render for HudScreen {
             .children(waiting)
             .children(trouble);
 
-        let notices = data.dash.notices().into_iter().map(|n| chip("triangle-alert", n.text(), START_AMBER));
+        let notices = data
+            .dash
+            .notices()
+            .into_iter()
+            .map(|n| chip("triangle-alert", n.text(), START_AMBER));
         let corner = div()
             .absolute()
             .right(u(MARGIN))
@@ -208,15 +282,22 @@ impl Render for HudScreen {
             .overflow_hidden()
             .font_family(INTER)
             .text_color(WHITE)
+            .children(floor)
             .child(clock::render(data.dash.clock_view(), link == Link::Live))
             .child(corner)
             .child(bottom)
-            .children(Warning::of(state, link).map(Warning::render))
+            .children(fsd_top)
+            .children(warning.map(Warning::render))
             .children(bar.map(|b| b.element));
 
         let data = self.data.clone();
         let root = root
-            .child(crate::touch_test::layer(ScreenKind::Hud, HUD_DESIGN, window, cx))
+            .child(crate::touch_test::layer(
+                ScreenKind::Hud,
+                HUD_DESIGN,
+                window,
+                cx,
+            ))
             .child(crate::debug_overlay::layer(&data, window, cx));
 
         let observer: input::Observer = Rc::new(|_, _, _| {});
@@ -286,7 +367,9 @@ impl AutoLabel {
     fn of(m: &AutosModel, sel: &AutoSelect, dash: &DashModel) -> Option<AutoLabel> {
         let hud = m.hud();
         let shown = ShownAuto::of(m);
-        let missing = sel.missing_on_robot(dash).filter(|_| m.inputs.pre_match && dash.connected());
+        let missing = sel
+            .missing_on_robot(dash)
+            .filter(|_| m.inputs.pre_match && dash.connected());
         let missing = missing.map(|choice| {
             if shown.is_some() && same_auto(&hud.auto, &choice) {
                 "Not on the robot".to_owned()
@@ -438,7 +521,10 @@ mod tests {
             at,
         );
         m.apply(Sample::Motion(DashMotion::default()), at);
-        m.apply(Sample::AutoOptions(options.iter().map(|s| s.to_string()).collect()), at);
+        m.apply(
+            Sample::AutoOptions(options.iter().map(|s| s.to_string()).collect()),
+            at,
+        );
         m.apply(Sample::AutoSelected(String::new()), at);
         m
     }
@@ -449,7 +535,14 @@ mod tests {
         model.inputs.pre_match = true;
         let mut dash = robot(&["Stay And Shoot"]);
         let mut sel = AutoSelect::new(Commander::new(1));
-        sel.set_library(model.library.names().into_iter().map(String::from).collect());
+        sel.set_library(
+            model
+                .library
+                .names()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
         let mut says = |shown: &str, sel: &AutoSelect, dash: &DashModel| {
             model.inputs.confirmed_auto = shown.into();
             model.refresh();
@@ -463,15 +556,24 @@ mod tests {
         let other = || Some("Stay And Shoot".to_owned());
         let short = || Some("Not on the robot".to_owned());
         let named = || Some("Climber Right to Right is not on the robot".to_owned());
-        assert_eq!(says("Climber Right Right", &sel, &dash), Some((title(), short())));
-        assert_eq!(says("Stay And Shoot", &sel, &dash), Some((other(), named())));
+        assert_eq!(
+            says("Climber Right Right", &sel, &dash),
+            Some((title(), short()))
+        );
+        assert_eq!(
+            says("Stay And Shoot", &sel, &dash),
+            Some((other(), named()))
+        );
         assert_eq!(says("", &sel, &dash), Some((None, named())));
 
         dash.apply(
             Sample::AutoOptions(vec!["Climber Right Right".into()]),
             1_000_000,
         );
-        assert_eq!(says("Climber Right Right", &sel, &dash), Some((title(), None)));
+        assert_eq!(
+            says("Climber Right Right", &sel, &dash),
+            Some((title(), None))
+        );
         dash.apply(Sample::AutoOptions(Vec::new()), 1_000_000);
         dash.set_connected(false);
         assert_eq!(says("", &sel, &dash), None, "no robot to say so");
