@@ -1,33 +1,35 @@
 //! The planned path: a wide, solid ribbon on the carpet, in its exact color because it is neither
-//! lit nor tone mapped. Its mesh is built once per path and stays where it is on the field; only
-//! where it starts moves with the robot. A rolling path bends into the next one; a route fades
-//! out before another fades in, so there is never more than one path to see.
+//! lit nor tone mapped. Its mesh stays where it is on the field; only where it starts moves with
+//! the robot. A rolling path bends into the next one, rebuilt every frame while it does; a route
+//! fades out before another fades in, so there is never more than one path to see. The inside of a
+//! sharp turn is the corner of a wide stroke, and around the tip of a U-turn the ribbon narrows,
+//! so no triangle is ever drawn inside out.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
-use bevy::mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, ColorWrites, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
-    VertexFormat,
 };
 use bevy::shader::{Shader, ShaderRef};
 use dash_core::field::frame;
 
-use crate::centerline::{Centerline, Origin, Point, Pose};
+use crate::centerline::{Centerline, Point, Pose};
 use crate::look::{CARPET_Y, PATH_SORT_BIAS};
 
 const SHADER: Handle<Shader> = uuid_handle!("6f3c1f0e-2f5b-4b55-9a44-0d2c6f1f7a31");
-const ATTRIBUTE_DRIFT: MeshVertexAttribute =
-    MeshVertexAttribute::new("PathDrift", 0x5d1c_0b1a_77e2, VertexFormat::Float32x2);
 
 const WIDTH_M: f64 = 0.7;
 /// Enough that it bends over the edges of a bump.
 const SPANS_ACROSS: usize = 8;
 const LIFT_M: f32 = 0.012;
-/// The inner edge of a turn stops this close to its center, where it would begin to fold over.
-const INNER_EDGE: f64 = 0.98;
+/// Longer than the loop an edge makes on the inside of any turn.
+const LOOP_M: f64 = 2.5;
+/// How quickly an edge narrows toward where it would fold, in meters across per meter along.
+const NARROWING: f64 = 0.6;
+const UNFOLD_PASSES: usize = 6;
 const FADE_M: f64 = 1.4;
 const FADE_SHARE: f64 = 0.35;
 /// The share of its width the ribbon has lost where it has faded out.
@@ -41,8 +43,12 @@ const WIDEN_M: f64 = 0.6;
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
 const APPEAR_S: f64 = 0.125;
-/// A rolling path has bent 95% of the way into the next after three times this.
-const BEND_S: f64 = 0.05;
+/// A rolling path has bent 95% of the way into the next after three times this next to the
+/// robot, and more slowly farther along, where each prediction swings more from the last.
+const BEND_S: f64 = 0.08;
+const BEND_S_PER_M: f64 = 0.08;
+const MOST_BEND_S: f64 = 0.3;
+const BENT: f64 = 1e-3;
 /// Faster than any robot, yet slow enough to see when the robot cuts a corner.
 const RETRACT_M_PER_S: f64 = 10.0;
 const SIGHT_POINT_EVERY_M: f64 = 0.25;
@@ -57,7 +63,6 @@ struct PathUniform {
     cut_off: Vec2,
     widen: f32,
     taper: f32,
-    drift: f32,
     lift: f32,
 }
 
@@ -116,7 +121,6 @@ impl Material for PathMaterial {
         descriptor.vertex.buffers = vec![layout.0.get_layout(&[
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
-            ATTRIBUTE_DRIFT.at_shader_location(2),
         ])?];
         descriptor.vertex.entry_point = Some("vertex".into());
         descriptor.primitive.cull_mode = None;
@@ -151,6 +155,7 @@ pub fn plugin(app: &mut App) {
 
 pub struct PathLine {
     state: PathState,
+    mesh: Handle<Mesh>,
     layers: [Layer; 2],
 }
 
@@ -170,9 +175,7 @@ struct Incoming {
 impl PathLine {
     pub fn new(render_layers: &RenderLayers, world: &mut World) -> Self {
         let placeholder = Centerline::new(&[[0.0, 0.0], [1.0, 0.0]]).expect("two points");
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(mesh(&placeholder, None));
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh(&placeholder));
         let layers = [Pass::Depth, Pass::Surface].map(|pass| {
             let material = world
                 .resource_mut::<Assets<PathMaterial>>()
@@ -195,6 +198,7 @@ impl PathLine {
         });
         Self {
             state: PathState::default(),
+            mesh,
             layers,
         }
     }
@@ -223,10 +227,10 @@ impl PathLine {
 
     fn show(&mut self, look: &camera_rig::PathLine, warm_up: bool, world: &mut World) {
         if let Some(mesh) = self.state.ribbon.mesh.take() {
-            let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
-            for layer in &self.layers {
-                world.entity_mut(layer.entity).insert(Mesh3d(mesh.clone()));
-            }
+            world
+                .resource_mut::<Assets<Mesh>>()
+                .insert(&self.mesh, mesh)
+                .expect("the path's mesh is never removed");
         }
         let ribbon = &self.state.ribbon;
         let opacity = ribbon.opacity(look);
@@ -242,7 +246,6 @@ impl PathLine {
             cut_off: Vec2::from(ribbon.cut_off.map(|share| share as f32)),
             widen: WIDEN_M as f32,
             taper: TAPER as f32,
-            drift: ribbon.drift as f32,
             lift: LIFT_M,
         };
         for layer in &self.layers {
@@ -292,13 +295,18 @@ impl PathState {
     }
 
     fn step(&mut self, dt: f64, robot: Option<Pose>) {
+        self.ribbon.age += dt;
         if let Some(incoming) = self.waiting.take() {
             self.waiting = self.ribbon.take(incoming);
         }
         let leaving = !self.wanted || self.waiting.is_some();
         let step = dt / APPEAR_S;
         self.ribbon.appear(if leaving { -step } else { step });
-        self.ribbon.follow(robot, dt);
+        let Some(drawn) = self.ribbon.drawn_line() else {
+            return;
+        };
+        self.ribbon.follow(&drawn, robot, dt);
+        self.ribbon.rebuild(drawn);
     }
 }
 
@@ -312,9 +320,11 @@ struct Layer {
 struct Ribbon {
     line: Option<Centerline>,
     rolling: bool,
-    /// Where each point of `line` was drawn before it last changed, of which `drift` is left.
+    /// Where each point of `line` was drawn before it last changed.
     origins: Vec<Point>,
-    drift: f64,
+    /// Seconds since `line` changed.
+    age: f64,
+    built: bool,
     mesh: Option<Mesh>,
     travelled: f64,
     start: Option<f64>,
@@ -345,65 +355,67 @@ impl Ribbon {
         if !(self.rolling && incoming.rolling) {
             return Some(incoming);
         }
-        let start = self.start.unwrap_or(0.0);
-        match drawn.origins_of(&incoming.line, start, self.end()) {
-            Some(origins) => {
-                self.set_line(incoming, Some(&origins));
-                None
-            }
-            None => Some(incoming),
+        let (start, travelled) = (self.start, self.travelled);
+        let Some(bend) = drawn.bend_into(&incoming.line, start.unwrap_or(0.0), self.end()) else {
+            return Some(incoming);
+        };
+        let start = start.map(|start| bend.along_new(start));
+        let travelled = bend.along_new(travelled);
+        self.set_line(incoming, Some(bend.origins));
+        if start.is_some() {
+            (self.start, self.travelled) = (start, travelled);
         }
+        None
     }
 
-    fn set_line(&mut self, Incoming { line, rolling }: Incoming, origins: Option<&[Origin]>) {
-        self.mesh = Some(mesh(&line, origins));
-        self.origins = match origins {
-            Some(origins) => origins.iter().map(|origin| origin.point).collect(),
-            None => line.points.clone(),
-        };
+    fn set_line(&mut self, Incoming { line, rolling }: Incoming, origins: Option<Vec<Point>>) {
+        self.origins = origins.unwrap_or_else(|| line.points.clone());
         self.line = Some(line);
         self.rolling = rolling;
-        self.drift = 1.0;
+        self.age = 0.0;
+        self.built = false;
         self.travelled = 0.0;
         self.start = None;
     }
 
-    /// Partway from where the line was drawn before to where it is going.
+    fn is_bent(&self) -> bool {
+        drift(MOST_BEND_S, self.age) == 0.0
+    }
+
+    /// How much of the way from where a point `along` the line was drawn before it has yet to go.
+    fn drift_at(&self, along: f64) -> f64 {
+        drift((BEND_S + BEND_S_PER_M * along).min(MOST_BEND_S), self.age)
+    }
+
+    /// Partway from where the line was drawn before to where it is going, measured along as the
+    /// line is.
     fn drawn_line(&self) -> Option<Centerline> {
         let line = self.line.as_ref()?;
-        if self.drift < 1e-3 {
+        if self.is_bent() {
             return Some(line.clone());
         }
         let points = line
             .points
             .iter()
             .zip(&self.origins)
-            .map(|(point, origin)| [0, 1].map(|i| point[i] + (origin[i] - point[i]) * self.drift))
+            .zip(&line.along)
+            .map(|((point, origin), &along)| {
+                let drift = self.drift_at(along);
+                [0, 1].map(|i| point[i] + (origin[i] - point[i]) * drift)
+            })
             .collect();
-        Some(Centerline::through(points))
+        Some(Centerline::measured(points, line.along.clone()))
     }
 
     fn appear(&mut self, change: f64) {
         self.presence = (self.presence + change).clamp(0.0, 1.0);
     }
 
-    fn follow(&mut self, robot: Option<Pose>, dt: f64) {
-        let Some(line) = &self.line else {
-            return;
-        };
+    fn follow(&mut self, line: &Centerline, robot: Option<Pose>, dt: f64) {
         if let Some(robot) = robot {
             self.travelled = match self.start {
                 Some(_) => line.follow(self.travelled, robot),
                 None => line.find(robot),
-            };
-            let here = line.along.partition_point(|&along| along < self.travelled);
-            let here = here.min(line.points.len() - 1);
-            let (point, origin) = (line.points[here], self.origins[here]);
-            // The same as moving the line to where it is drawn.
-            let robot = Pose {
-                x: robot.x - (origin[0] - point[0]) * self.drift,
-                y: robot.y - (origin[1] - point[1]) * self.drift,
-                ..robot
             };
             let half_width = WIDTH_M / 2.0;
             let wanted = line.starts_at(self.travelled, robot, half_width);
@@ -421,10 +433,16 @@ impl Ribbon {
                 [half_width + right, half_width - left].map(|m| m / WIDTH_M * (1.0 - loose));
             self.start = Some(start);
         }
-        self.drift *= (-dt / BEND_S).exp();
         let is_stub = self.end() - self.start.unwrap_or(0.0) < STUB_M;
         let change = if is_stub { -dt } else { dt } / STUB_FADE_S;
         self.remaining = (self.remaining + change).clamp(0.0, 1.0);
+    }
+
+    fn rebuild(&mut self, drawn: Centerline) {
+        if !self.built {
+            self.mesh = Some(mesh(&drawn));
+            self.built = self.is_bent();
+        }
     }
 
     fn sight_points(&self) -> Vec<Point> {
@@ -441,43 +459,31 @@ impl Ribbon {
     }
 }
 
+fn drift(bend_s: f64, age: f64) -> f64 {
+    let left = (-age / bend_s).exp();
+    if left < BENT { 0.0 } else { left }
+}
+
 fn fade(start: f64, end: f64) -> f64 {
     (FADE_SHARE * (end - start)).clamp(1e-3, FADE_M)
 }
 
-/// Each vertex drifts to where it was drawn on the line before, if `origins` says where that was.
-fn mesh(line: &Centerline, origins: Option<&[Origin]>) -> Mesh {
-    let vertices = line.points.len() * (SPANS_ACROSS + 1);
+fn mesh(drawn: &Centerline) -> Mesh {
+    let edges = edges(drawn);
+    let vertices = drawn.points.len() * (SPANS_ACROSS + 1);
     let mut positions = Vec::with_capacity(vertices);
     let mut uvs = Vec::with_capacity(vertices);
-    let mut drifts = Vec::with_capacity(vertices);
-    let inside = |curvature: f64, aside: f64| {
-        if curvature * aside > INNER_EDGE {
-            INNER_EDGE / curvature
-        } else {
-            aside
-        }
-    };
-    for (i, &[x, y]) in line.points.iter().enumerate() {
-        let normal = line.left[i];
+    for (i, &point) in drawn.points.iter().enumerate() {
         for j in 0..=SPANS_ACROSS {
             let across = j as f64 / SPANS_ACROSS as f64;
-            let aside = (across - 0.5) * WIDTH_M;
-            let at = |[x, y]: Point, normal: Point, aside: f64| {
-                frame::to_world(x + normal[0] * aside, y + normal[1] * aside)
-            };
-            let vertex = at([x, y], normal, inside(line.curvature[i], aside));
-            let was = origins.map_or(vertex, |origins| {
-                let origin = origins[i];
-                at(origin.point, origin.left, inside(origin.curvature, aside))
-            });
+            let [x, y] = toward(point, edges[i], across);
+            let vertex = frame::to_world(x, y);
             positions.push([vertex.x as f32, 0.0, vertex.z as f32]);
-            uvs.push([line.along[i] as f32, across as f32]);
-            drifts.push([(was.x - vertex.x) as f32, (was.z - vertex.z) as f32]);
+            uvs.push([drawn.along[i] as f32, across as f32]);
         }
     }
     let row = SPANS_ACROSS as u32 + 1;
-    let indices = (0..line.points.len() as u32 - 1)
+    let indices = (0..drawn.points.len() as u32 - 1)
         .flat_map(|i| (0..SPANS_ACROSS as u32).map(move |j| i * row + j))
         .flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row])
         .collect();
@@ -487,8 +493,153 @@ fn mesh(line: &Centerline, origins: Option<&[Origin]>) -> Mesh {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-    .with_inserted_attribute(ATTRIBUTE_DRIFT, drifts)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+/// The point `across` the ribbon, from 0 at its right edge through `middle` to 1 at its left.
+fn toward(middle: Point, [right, left]: [Point; 2], across: f64) -> Point {
+    let share = 2.0 * across - 1.0;
+    let (edge, share) = if share < 0.0 {
+        (right, -share)
+    } else {
+        (left, share)
+    };
+    [0, 1].map(|axis| middle[axis] + (edge[axis] - middle[axis]) * share)
+}
+
+/// The right and the left edge of the ribbon at each point. On the inside of a turn tighter than
+/// half the ribbon is wide, an edge at full width runs a loop backwards; the loop is cut where it
+/// crosses itself, which leaves the sharp inner corner of a wide stroke. Where an edge still turns
+/// triangles inside out, as around the tip of a U-turn, it comes in toward the middle until none
+/// is, narrowing into that and out again gradually.
+fn edges(line: &Centerline) -> Vec<[Point; 2]> {
+    let points = &line.points;
+    let last = points.len() - 1;
+    let mut edges: Vec<[Point; 2]> = points
+        .iter()
+        .zip(&line.left)
+        .map(|(&point, &left)| {
+            [-1.0, 1.0]
+                .map(|side| [0, 1].map(|axis| point[axis] + left[axis] * side * WIDTH_M / 2.0))
+        })
+        .collect();
+    let gaps: Vec<f64> = points
+        .windows(2)
+        .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+        .collect();
+    for side in 0..2 {
+        cut_loops(&mut edges, side, &line.along);
+        let full: Vec<f64> = (0..=last)
+            .map(|i| (edges[i][side][0] - points[i][0]).hypot(edges[i][side][1] - points[i][1]))
+            .collect();
+        let mut most = vec![f64::INFINITY; last + 1];
+        let mut aside = full.clone();
+        for pass in 0..=UNFOLD_PASSES {
+            let mut folded = vec![false; last + 1];
+            for i in 0..last {
+                if folds(points, &edges, &full, &aside, i, side) {
+                    folded[i] = true;
+                    folded[i + 1] = true;
+                }
+            }
+            if !folded.contains(&true) {
+                break;
+            }
+            let keep = if pass < UNFOLD_PASSES { 0.5 } else { 0.0 };
+            for i in (0..=last).filter(|&i| folded[i]) {
+                most[i] = aside[i] * keep;
+            }
+            for i in 1..=last {
+                most[i] = most[i].min(most[i - 1] + NARROWING * gaps[i - 1]);
+            }
+            for i in (0..last).rev() {
+                most[i] = most[i].min(most[i + 1] + NARROWING * gaps[i]);
+            }
+            for i in 0..=last {
+                aside[i] = full[i].min(most[i]);
+            }
+        }
+        for i in 0..=last {
+            let share = aside[i] / full[i].max(1e-12);
+            edges[i][side] = [0, 1]
+                .map(|axis| points[i][axis] + (edges[i][side][axis] - points[i][axis]) * share);
+        }
+    }
+    edges
+}
+
+/// Whether a triangle on one side of the piece from point `i` to the next is drawn inside out,
+/// with that side's edge `aside` of the way out of the `full` way to `edges`.
+fn folds(
+    points: &[Point],
+    edges: &[[Point; 2]],
+    full: &[f64],
+    aside: &[f64],
+    i: usize,
+    side: usize,
+) -> bool {
+    let half = SPANS_ACROSS / 2;
+    let vertex = |i: usize, j: usize| {
+        let share = j as f64 / half as f64 * aside[i] / full[i].max(1e-12);
+        [0, 1].map(|axis| points[i][axis] + (edges[i][side][axis] - points[i][axis]) * share)
+    };
+    let order = |k: usize| if side == 0 { half - k } else { k };
+    (0..half).any(|k| {
+        let [a, b, c, d] = [
+            vertex(i, order(k)),
+            vertex(i, order(k + 1)),
+            vertex(i + 1, order(k + 1)),
+            vertex(i + 1, order(k)),
+        ];
+        turn(a, b, c) > 1e-12 || turn(a, c, d) > 1e-12
+    })
+}
+
+/// Cuts each loop that one edge makes within `LOOP_M` along the path down to the point where it
+/// crosses itself.
+fn cut_loops(edges: &mut [[Point; 2]], side: usize, along: &[f64]) {
+    let last = edges.len() - 1;
+    let mut a = 0;
+    while a + 2 < last {
+        let reach = along
+            .partition_point(|&at| at <= along[a] + LOOP_M)
+            .min(last)
+            - 1;
+        let crossing = (a + 2..=reach).rev().find_map(|b| {
+            let segment = |i: usize| (edges[i][side], edges[i + 1][side]);
+            crossing(segment(a), segment(b)).map(|point| (b, point))
+        });
+        match crossing {
+            Some((b, point)) => {
+                for edge in &mut edges[a + 1..=b] {
+                    edge[side] = point;
+                }
+                a = b;
+            }
+            None => a += 1,
+        }
+    }
+}
+
+fn crossing((a, b): (Point, Point), (c, d): (Point, Point)) -> Option<Point> {
+    let (ab, cd, ac) = (
+        [b[0] - a[0], b[1] - a[1]],
+        [d[0] - c[0], d[1] - c[1]],
+        [c[0] - a[0], c[1] - a[1]],
+    );
+    let denominator = ab[0] * cd[1] - ab[1] * cd[0];
+    if denominator.abs() < 1e-18 {
+        return None;
+    }
+    let t = (ac[0] * cd[1] - ac[1] * cd[0]) / denominator;
+    let u = (ac[0] * ab[1] - ac[1] * ab[0]) / denominator;
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u))
+        .then(|| [a[0] + ab[0] * t, a[1] + ab[1] * t])
+}
+
+/// Twice the area of the triangle, positive if it runs counterclockwise.
+fn turn(a: Point, b: Point, c: Point) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
 #[cfg(test)]
@@ -532,6 +683,8 @@ mod tests {
             let moved = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
             assert!(moved < 0.6, "the end jumped {moved} m");
         }
+        run(&mut state, 7.0 * MOST_BEND_S, robot(1.0, 0.0));
+        ends.push(drawn(&state).2);
         let [x, y] = ends[ends.len() - 1];
         assert!((x - 3.0).hypot(y - 2.0) < 0.02, "{x} {y}");
         assert!((ends[0][0] - 4.0).hypot(ends[0][1]) < 0.5, "{:?}", ends[0]);
@@ -565,7 +718,7 @@ mod tests {
         let (shown, ..) = drawn(&state);
         assert!(shown > 0.0 && shown < 1.0);
         state.set_points(&[[1.0, 0.0], [1.0, 3.0]], true);
-        run(&mut state, 0.3, robot(1.0, 0.0));
+        run(&mut state, 0.3 + 7.0 * MOST_BEND_S, robot(1.0, 0.0));
         let (shown, _, end) = drawn(&state);
         assert_eq!(shown, 1.0);
         assert!((end[0] - 1.0).hypot(end[1] - 3.0) < 0.02, "{end:?}");
@@ -604,6 +757,155 @@ mod tests {
             let start = drawn(&state).1;
             let under = robot(2.0, 0.0).unwrap().distance_to(start);
             assert!(under < -0.05, "{start:?} {under}");
+        }
+    }
+
+    fn zig_zag() -> Vec<[f32; 2]> {
+        (0..12)
+            .map(|i| [1.0 + i as f32 * 0.4, if i % 2 == 0 { 2.0 } else { 2.35 }])
+            .collect()
+    }
+
+    fn reversal() -> Vec<[f32; 2]> {
+        [0.0, 0.5, 1.0, 1.5, 1.6, 1.5, 1.0, 0.5, 0.0, -0.5]
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| [3.0 + x, 2.0 + if i > 4 { 0.05 } else { 0.0 }])
+            .collect()
+    }
+
+    fn jitter() -> Vec<[f32; 2]> {
+        let mut seed = 7u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        (0..16)
+            .scan([4.0f32, 3.0], |at, _| {
+                *at = [at[0] + next() * 0.9, at[1] + next() * 0.9];
+                Some(*at)
+            })
+            .collect()
+    }
+
+    fn spin_in_place() -> Vec<[f32; 2]> {
+        (0..16)
+            .map(|i| {
+                let angle = i as f32;
+                [5.0 + 0.04 * angle.cos(), 4.0 + 0.04 * angle.sin()]
+            })
+            .collect()
+    }
+
+    /// Every triangle of the mesh turns the same way, and no edge is farther out from the middle
+    /// than half the width.
+    fn assert_unfolded(mesh: &Mesh, what: &str) {
+        use bevy::mesh::VertexAttributeValues;
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            panic!("indices");
+        };
+        let at = |i: u32| {
+            let [x, _, z] = positions[i as usize];
+            [f64::from(x), f64::from(z)]
+        };
+        let (mut one_way, mut other_way) = (0, 0);
+        for triangle in indices.chunks(3) {
+            let area = turn(at(triangle[0]), at(triangle[1]), at(triangle[2]));
+            one_way += usize::from(area > 1e-7);
+            other_way += usize::from(area < -1e-7);
+        }
+        assert!(
+            one_way == 0 || other_way == 0,
+            "{what}: {one_way} against {other_way}"
+        );
+        let rows: Vec<&[[f32; 3]]> = positions.chunks(SPANS_ACROSS + 1).collect();
+        for vertices in &rows {
+            for edge in [vertices[0], vertices[SPANS_ACROSS]] {
+                let aside = rows
+                    .iter()
+                    .map(|row| row[SPANS_ACROSS / 2])
+                    .map(|middle| {
+                        f64::from(edge[0] - middle[0]).hypot(f64::from(edge[2] - middle[2]))
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(aside <= WIDTH_M / 2.0 + 1e-3, "{what}: {aside}");
+            }
+        }
+    }
+
+    fn widths(mesh: &Mesh) -> Vec<f64> {
+        use bevy::mesh::VertexAttributeValues;
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        positions
+            .chunks(SPANS_ACROSS + 1)
+            .map(|row| {
+                let (a, b) = (row[0], row[SPANS_ACROSS]);
+                f64::from(a[0] - b[0]).hypot(f64::from(a[2] - b[2]))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn messy_paths_never_turn_a_triangle_inside_out_or_grow_wider() {
+        for (what, points) in [
+            ("zig-zag", zig_zag()),
+            ("reversal", reversal()),
+            ("jitter", jitter()),
+            ("spin", spin_in_place()),
+        ] {
+            if let Some(line) = Centerline::new_curved(&points) {
+                assert_unfolded(&mesh(&line), what);
+            }
+        }
+        let widths = widths(&mesh(&Centerline::new_curved(&zig_zag()).unwrap()));
+        let mean = widths.iter().sum::<f64>() / widths.len() as f64;
+        assert!(mean > 0.85 * WIDTH_M, "{mean}");
+    }
+
+    #[test]
+    fn nor_while_it_bends_from_one_messy_path_into_the_next() {
+        let paths = [zig_zag(), reversal(), jitter(), spin_in_place()];
+        let mut state = PathState::default();
+        for update in 0..40 {
+            let points = &paths[update % paths.len()];
+            state.set_points(points, true);
+            for _ in 0..6 {
+                state.step(
+                    1.0 / 60.0,
+                    robot(f64::from(points[0][0]), f64::from(points[0][1])),
+                );
+                if let Some(mesh) = state.ribbon.mesh.take() {
+                    assert_unfolded(&mesh, &format!("update {update}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_far_end_that_jumps_with_every_replan_glides() {
+        let mut state = PathState::default();
+        let ends = [[4.0, 0.75], [4.0, -0.75]];
+        let mut before: Option<Point> = None;
+        for update in 0..30 {
+            state.set_points(&[[1.0, 0.0], [2.0, 0.0], ends[update % 2]], true);
+            for _ in 0..6 {
+                state.step(1.0 / 60.0, robot(1.0, 0.0));
+                let (_, _, end) = drawn(&state);
+                if let Some(before) = before.filter(|_| update > 0) {
+                    let moved = (end[0] - before[0]).hypot(end[1] - before[1]);
+                    assert!(moved < 0.12, "the end moved {moved} m in a frame");
+                }
+                before = Some(end);
+            }
         }
     }
 }
