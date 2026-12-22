@@ -359,7 +359,7 @@ fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
 }
 
 #[test]
-fn a_finger_turns_the_heads_up_view_until_it_lifts_or_the_driver_changes() {
+fn a_finger_turns_the_heads_up_view_until_it_lifts_even_across_a_driver_change() {
     const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
     const GRAY: [u8; 3] = [0xa3, 0xa7, 0xad];
     let flags = ["--max-ahead", "1", "--step-hz", "30"].map(String::from);
@@ -426,7 +426,18 @@ fn a_finger_turns_the_heads_up_view_until_it_lifts_or_the_driver_changes() {
     host.send(&touch(1, PointerPhase::Move, 50.0));
     assert!(!path_is(&mut host, 1, GRAY), "turned again");
     host.send(&drive(DriveMode::Ai));
-    assert!(path_is(&mut host, 2, BLUE), "the driver changed");
-    host.send(&touch(1, PointerPhase::Move, 300.0));
-    assert!(path_is(&mut host, 1, BLUE), "the same finger");
+    assert!(
+        !path_is(&mut host, 2, BLUE),
+        "held across the driver change"
+    );
+    host.send(&touch(1, PointerPhase::Move, 450.0));
+    assert!(!path_is(&mut host, 1, BLUE), "the same finger");
+    host.send(&touch(1, PointerPhase::Move, 250.0));
+    assert!(
+        path_is(&mut host, 1, BLUE),
+        "turned back by the same finger"
+    );
+    host.send(&touch(1, PointerPhase::Move, 50.0));
+    host.send(&touch(1, PointerPhase::Up, 50.0));
+    assert!(path_is(&mut host, 3, BLUE), "lifted");
 }
