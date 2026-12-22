@@ -14,6 +14,7 @@ mod export_box;
 mod kit;
 mod preview;
 mod scrub;
+mod stance;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -427,12 +428,10 @@ pub fn render(
         title: lib.display_name(n).to_owned(),
         desc: lib.description(n).to_owned(),
     }));
-    items.extend(extra.iter().map(|n| {
-        RowInfo {
-            name: n.clone(),
-            title: n.clone(),
-            desc: ROBOT_ONLY_DESC.into(),
-        }
+    items.extend(extra.iter().map(|n| RowInfo {
+        name: n.clone(),
+        title: n.clone(),
+        desc: ROBOT_ONLY_DESC.into(),
     }));
 
     let is_extra = viewing != NONE && !names.contains(&viewing);
@@ -655,6 +654,7 @@ pub fn render(
     )
     .absolute()
     .size_full();
+    let stance = stance::render(key, cx);
     let list_pane = div()
         .relative()
         .flex_1()
@@ -675,6 +675,7 @@ pub fn render(
         .child(detail)
         .child(preview)
         .child(select)
+        .children(stance)
         .child(list_pane)
 }
 

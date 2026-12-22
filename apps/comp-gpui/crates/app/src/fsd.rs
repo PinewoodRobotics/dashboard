@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
-use dash_core::dash::DashModel;
 use dash_core::dash::command::{CmdSink, Commander};
 use dash_core::dash::fsd::{
     CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
 };
+use dash_core::dash::{DashModel, FsdView};
 use dash_core::field::frame;
 use gpui_kit::*;
 
@@ -127,6 +127,10 @@ impl FsdService {
             Ok(nonce) => TapResult::Sent { nonce, at },
             Err(e) => TapResult::NotSent(e),
         }
+    }
+
+    pub fn view(&self, cx: &App) -> Option<FsdView> {
+        self.data.read(cx).dash.fsd()
     }
 
     pub fn stance_enabled(&self, cx: &App) -> bool {

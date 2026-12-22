@@ -19,6 +19,7 @@ struct DragState {
     dragging: bool,
     start_x: f32,
     start_value: f32,
+    moved_to: Option<f32>,
     track: Rc<Cell<Bounds<Pixels>>>,
     green: Tween,
     fill: Option<Tween>,
@@ -41,6 +42,7 @@ pub struct Slider {
     hints: Vec<SliderHint>,
     disabled: bool,
     on_change: Option<OnChange<f32>>,
+    on_release: Option<OnChange<f32>>,
 }
 
 impl Slider {
@@ -59,6 +61,7 @@ impl Slider {
             hints: Vec::new(),
             disabled: false,
             on_change: None,
+            on_release: None,
         }
     }
 
@@ -115,6 +118,12 @@ impl Slider {
         self
     }
 
+    /// The value a drag ended on; a press that never moved changes nothing and is not told.
+    pub fn on_release(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_release = Some(Rc::new(f));
+        self
+    }
+
     fn format(&self, v: f32) -> String {
         if let Some(f) = self.format_value {
             return f(v);
@@ -149,6 +158,7 @@ impl RenderOnce for Slider {
             dragging: false,
             start_x: 0.0,
             start_value: 0.0,
+            moved_to: None,
             track: Rc::new(Cell::new(Bounds::default())),
             green: Tween::new(0.0).with_easing(theme::ease_css),
             fill: None,
@@ -236,6 +246,7 @@ impl RenderOnce for Slider {
             .on_mouse_down(MouseButton::Left, {
                 let state = state.clone();
                 let on_change = self.on_change.clone();
+                let on_release = self.on_release.clone();
                 let (min, max, step, points, disabled) = (
                     self.min,
                     self.max,
@@ -254,11 +265,13 @@ impl RenderOnce for Slider {
                         s.dragging = true;
                         s.start_x = start_x;
                         s.start_value = value;
+                        s.moved_to = None;
                         s.green.retarget(1.0, theme::MOTION_PRESS_S);
                         cx.notify();
                     });
                     let st = state.clone();
                     let on_change = on_change.clone();
+                    let on_release = on_release.clone();
                     let points = points.clone();
                     input::capture(window, move |p, window, cx| {
                         let rem = f32::from(window.rem_size()).max(0.0001);
@@ -278,15 +291,22 @@ impl RenderOnce for Slider {
                                 let delta = (p.pos.x - start_x) / width;
                                 let v = (start_value + delta * (max - min)).clamp(min, max);
                                 let v = snap(v, min, step, &points);
+                                st.update(cx, |s, _| s.moved_to = Some(v));
                                 if let Some(f) = on_change.as_ref() {
                                     f(v, window, cx);
                                 }
                             }
-                            Phase::Up | Phase::Cancel => st.update(cx, |s, cx| {
-                                s.dragging = false;
-                                s.green.retarget(0.0, theme::MOTION_PRESS_S);
-                                cx.notify();
-                            }),
+                            Phase::Up | Phase::Cancel => {
+                                let moved_to = st.update(cx, |s, cx| {
+                                    s.dragging = false;
+                                    s.green.retarget(0.0, theme::MOTION_PRESS_S);
+                                    cx.notify();
+                                    s.moved_to.take()
+                                });
+                                if let (Some(v), Some(f)) = (moved_to, on_release.as_ref()) {
+                                    f(v, window, cx);
+                                }
+                            }
                             Phase::Down => {}
                         }
                     });
