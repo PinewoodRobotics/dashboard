@@ -547,10 +547,12 @@ pub(super) fn render(
     let current = updates::current_build();
 
     let mut buttons: Vec<AnyElement> = Vec::new();
-    if matches!(
-        state,
-        UpdateState::Available { .. } | UpdateState::Ready { .. } | UpdateState::Failed { .. }
-    ) {
+    let check_again = match state {
+        UpdateState::Available { .. } | UpdateState::Ready { .. } => true,
+        UpdateState::Failed { .. } => ui_now.last != Action::Check,
+        _ => false,
+    };
+    if check_again {
         buttons.push(
             tap.button(
                 ("updates-check", key),
