@@ -1091,3 +1091,45 @@ fn still_mode_shows_the_look_during_the_boot_and_a_dim_ring_while_waiting() {
     assert_eq!(e.phase(), StickPhase::Booting);
     assert!(filled_with(&e.still(), tuning::GREEN));
 }
+
+#[test]
+fn looks_send_their_colours_at_the_host_tools_levels() {
+    let host = |hex: u32, scale: f32| {
+        [16, 8, 0].map(|s| {
+            let byte = (((hex >> s) & 0xff) as f32 * scale).round();
+            (byte * 99.0 / 255.0).round() as u8
+        })
+    };
+    let colours = [
+        (tuning::green(), tuning::GREEN),
+        (tuning::ai_blue(), tuning::AI_BLUE),
+        (tuning::purple(), tuning::PURPLE),
+        (tuning::amber(), tuning::AMBER),
+        (tuning::red(), tuning::RED),
+    ];
+    for (colour, hex) in colours {
+        assert_eq!(
+            device_rgb(colour.at_level(1.0)),
+            host(hex, 1.0),
+            "{hex:06x}"
+        );
+    }
+    assert_eq!(device_rgb(tuning::green()), [33, 89, 0]);
+    assert_eq!(device_rgb(tuning::ai_blue()), [10, 45, 99]);
+    assert_eq!(device_rgb(tuning::purple()), [56, 35, 99]);
+    assert_eq!(device_rgb(tuning::amber()), [99, 62, 0]);
+    assert_eq!(device_rgb(tuning::red()), [99, 0, 0]);
+    let dim = device_rgb(tuning::purple().at_level(0.42));
+    let want = host(tuning::PURPLE, 0.42);
+    assert!(
+        dim.iter()
+            .zip(want)
+            .all(|(&got, want)| got.abs_diff(want) <= 2),
+        "purple at 0.42: {dim:?} vs {want:?}"
+    );
+
+    let mut e = StickLedEngine::new(StickRole::Driving);
+    let t = settled_in(&mut e, DriveState::Human);
+    let f = e.tick(&live(t, DriveState::Human));
+    assert_eq!(f.map(device_rgb), [[33, 89, 0]; LED_COUNT]);
+}

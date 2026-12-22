@@ -45,6 +45,9 @@ pub mod rates {
     /// A still look that changes without a change of state waits this long, so a flickering look
     /// cannot flood the stick. A change of state never waits.
     pub const STILL_MIN_GAP_S: f64 = 0.1;
+    /// Animated frames keep to their slots despite tick jitter, but never come closer together
+    /// than a period less this, even after a frame sent late by a refresh or a still stretch.
+    pub const SLOT_SLACK_S: f64 = 0.004;
 }
 
 pub const TTL: Ttl = Ttl::Ms2000;
@@ -117,10 +120,10 @@ impl LedBackend for LedSetFrames {
         }
         if let Pacing::Animate { hz } = pacing {
             let period = 1.0 / hz;
-            self.next_slot = if !state_changed && now - self.next_slot < period {
-                self.next_slot + period
-            } else {
+            self.next_slot = if state_changed {
                 now + period
+            } else {
+                (self.next_slot + period).max(now + period - rates::SLOT_SLACK_S)
             };
         }
         self.last_sent = Some((now, levels));
@@ -135,6 +138,7 @@ impl LedBackend for LedSetFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stick_led::color::srgb_to_linear;
     use crate::stick_led::{LED_COUNT, Rgb};
 
     struct Run {
@@ -189,7 +193,11 @@ mod tests {
     }
 
     fn moving(t: f64) -> Rgb {
-        Rgb::new(0.0, 0.2, (t * 0.37).fract() as f32 * 0.8 + 0.1)
+        Rgb::new(
+            0.0,
+            0.2,
+            srgb_to_linear((t * 1.3).fract() as f32 * 0.8 + 0.1),
+        )
     }
 
     fn green() -> Rgb {
@@ -241,6 +249,40 @@ mod tests {
                 "animated, not still"
             );
         }
+    }
+
+    #[test]
+    fn the_hud_green_goes_out_at_the_host_tools_levels() {
+        let green = Rgb::from_srgb_hex(0x55E600);
+        let mut r = Run::new();
+        r.at(0.0, DriveState::Human, true, green, green);
+        assert_eq!(r.sends[0].1, [[33, 89, 0]; LED_COUNT]);
+    }
+
+    #[test]
+    fn a_red_that_converts_to_level_1_never_reaches_byte_32() {
+        use crate::flightstick::report::{ALIASED_BYTE, aliases_input_report};
+        let faint_red = Rgb::from_srgb_hex(0x030000);
+        assert_eq!(device_rgb(faint_red), [1, 0, 0]);
+        let leds = [faint_red; LED_COUNT];
+        let reports = LedSetFrames::default().tick(&Scene {
+            now_s: 0.0,
+            enabled: false,
+            drive: Some(DriveState::Parked),
+            animated: &leds,
+            still: &leds,
+        });
+        assert_eq!(reports.len(), 3);
+        assert!(reports.iter().all(|r| !aliases_input_report(r)));
+        assert_eq!([reports[0][ALIASED_BYTE], reports[1][ALIASED_BYTE]], [0, 0]);
+        let levels = shown(&reports);
+        assert_eq!([levels[9], levels[20]], [[0, 0, 0]; 2]);
+        assert!(
+            levels
+                .iter()
+                .enumerate()
+                .all(|(i, &l)| i == 9 || i == 20 || l == [1, 0, 0])
+        );
     }
 
     #[test]

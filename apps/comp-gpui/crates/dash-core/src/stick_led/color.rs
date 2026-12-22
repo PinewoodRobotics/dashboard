@@ -10,7 +10,7 @@ pub struct Rgb {
 
 pub const PERCEPTUAL_GAMMA: f32 = 2.2;
 
-/// The stick's top level: the kernel clamps to 99, about 39% PWM duty, and the duty is linear.
+/// The stick's top level: the kernel clamps to 99, about 39% PWM duty.
 pub const DEVICE_LEVEL_MAX: u8 = 99;
 
 impl Rgb {
@@ -107,13 +107,13 @@ pub fn linear_to_perceptual(l: f32) -> f32 {
     l.clamp(0.0, 1.0).powf(1.0 / PERCEPTUAL_GAMMA)
 }
 
-/// Linear light to the stick's level. The level is linear PWM duty, so no curve is applied here:
-/// perceptual curves belong to the animation, which works in linear light already.
+/// Linear light to the stick's level by the host tool's rule, the sRGB byte scaled to 0..=99, so a
+/// picked colour gets the levels the host tool gives it.
 pub fn device_level(linear: f32) -> u8 {
-    if linear.is_nan() || linear <= 0.0 {
+    if linear.is_nan() {
         return 0;
     }
-    (linear.min(1.0) * f32::from(DEVICE_LEVEL_MAX)).round() as u8
+    stick_show::light_to_level(linear)
 }
 
 pub fn device_rgb(c: Rgb) -> [u8; 3] {
@@ -122,7 +122,8 @@ pub fn device_rgb(c: Rgb) -> [u8; 3] {
 
 /// What the stick shows for `c` once quantized to its levels, back in linear light.
 pub fn device_shown(c: Rgb) -> Rgb {
-    let [r, g, b] = device_rgb(c).map(|l| f32::from(l) / f32::from(DEVICE_LEVEL_MAX));
+    let [r, g, b] =
+        device_rgb(c).map(|l| srgb_to_linear(f32::from(l) / f32::from(DEVICE_LEVEL_MAX)));
     Rgb::new(r, g, b)
 }
 
@@ -131,15 +132,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_levels_are_linear_duty_up_to_99() {
+    fn device_levels_follow_the_host_rule_up_to_99() {
         assert_eq!(device_level(0.0), 0);
         assert_eq!(device_level(1.0), 99);
-        assert_eq!(device_level(0.5), 50);
+        assert_eq!(device_level(0.5), 73);
         assert_eq!(device_level(2.0), 99);
         assert_eq!(device_level(-0.3), 0);
         assert_eq!(device_level(f32::NAN), 0);
-        assert_eq!(device_level(0.004), 0);
-        assert_eq!(device_level(0.006), 1);
+        assert_eq!(device_level(0.0001), 0);
+        assert_eq!(device_level(0.004), 5);
         let mut last = 0;
         for i in 0..=1000 {
             let l = device_level(i as f32 / 1000.0);
@@ -149,8 +150,35 @@ mod tests {
     }
 
     #[test]
+    fn hex_colours_get_the_host_tools_levels() {
+        assert_eq!(device_rgb(Rgb::from_srgb_hex(0x55E600)), [33, 89, 0]);
+        #[derive(serde::Deserialize)]
+        struct HostLevels {
+            greys: Vec<u8>,
+            colors: std::collections::BTreeMap<String, [u8; 3]>,
+        }
+        let host: HostLevels =
+            serde_json::from_str(include_str!("../../../stick-show/conformance/levels.json"))
+                .unwrap();
+        assert_eq!(host.greys.len(), 256);
+        for (byte, &level) in host.greys.iter().enumerate() {
+            let grey = Rgb::from_srgb_hex(byte as u32 * 0x010101);
+            assert_eq!(device_rgb(grey), [level; 3], "grey {byte}");
+            assert_eq!(
+                device_rgb(device_shown(grey)),
+                [level; 3],
+                "grey {byte} shown"
+            );
+        }
+        for (hex, levels) in host.colors {
+            let hex = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap();
+            assert_eq!(device_rgb(Rgb::from_srgb_hex(hex)), levels, "{hex:06x}");
+        }
+    }
+
+    #[test]
     fn device_rgb_keeps_channel_order() {
-        assert_eq!(device_rgb(Rgb::new(1.0, 0.5, 0.0)), [99, 50, 0]);
+        assert_eq!(device_rgb(Rgb::new(1.0, 0.5, 0.0)), [99, 73, 0]);
     }
 
     #[test]
