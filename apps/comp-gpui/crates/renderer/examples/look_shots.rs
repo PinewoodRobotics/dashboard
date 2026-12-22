@@ -33,7 +33,13 @@ fn main() {
             name: "human",
             mode: DriveMode::Human,
             pose: [6.4, 3.3, 0.5],
-            through: &[[6.4, 3.3], [7.5, 3.75], [8.8, 3.7], [10.0, 2.8], [11.2, 2.0]],
+            through: &[
+                [6.4, 3.3],
+                [7.5, 3.75],
+                [8.8, 3.7],
+                [10.0, 2.8],
+                [11.2, 2.0],
+            ],
             wide: false,
         },
         Shot {
@@ -144,12 +150,18 @@ fn main() {
                 45 => host.send(&pointer(PointerPhase::Down, 480.0, 200.0, 0.0)),
                 46..=75 => {
                     let step = (index - 45) as f32;
-                    host.send(&pointer(PointerPhase::Move, 480.0 + 8.6 * step, 200.0 + 3.0 * step, 0.0));
+                    host.send(&pointer(
+                        PointerPhase::Move,
+                        480.0 + 8.6 * step,
+                        200.0 + 3.0 * step,
+                        0.0,
+                    ));
                 }
                 _ => {}
             }
         }
-        ring.read(slot).save(&out.join(format!("{}.png", shot.name)));
+        ring.read(slot)
+            .save(&out.join(format!("{}.png", shot.name)));
     }
 }
 

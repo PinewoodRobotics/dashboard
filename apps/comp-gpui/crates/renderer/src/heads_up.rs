@@ -154,9 +154,15 @@ impl HeadsUp {
             self.near.is_loaded(),
             self.far.is_loaded(),
         );
+        let light = shown.map_or([1.0; 2], |robot| {
+            let middle = on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised);
+            self.field
+                .light_at(middle)
+                .map(|lit| 1.0 + (lit - 1.0) * driving)
+        });
         // Warming up, both are drawn, so that the first switch does not have to prepare anything.
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
-            looks.show((seen || warm_up).then_some(driving), opacity, world);
+            looks.show((seen || warm_up).then_some(driving), opacity, light, world);
         }
 
         // Until there is a pose the parked view still shows the robot, but the field must not

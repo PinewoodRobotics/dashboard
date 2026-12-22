@@ -202,14 +202,21 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<FieldMaterial>::default());
 }
 
-/// The grid of `field-light.png` and the bake that writes it, `examples/bake_field_light.rs`.
+/// The grid of `field-light.png`, as in the bake that writes it, `examples/bake_field_light.rs`,
+/// and in `field.wesl`.
 const LIGHT_CELLS: UVec3 = UVec3::new(232, 39, 111);
+const LIGHT_LOW: Vec3 = Vec3::new(-9.28, 0.0, -4.44);
+const LIGHT_HIGH: Vec3 = Vec3::new(9.28, 3.12, 4.44);
+/// The least light on the carpet, as in `field.wesl`, which the robot keeps too.
+const FLOOR_OPEN_POWER: f32 = 2.0;
+const FLOOR_OPEN_LEAST: f32 = 0.5;
+const FLOOR_KEY_LEAST: f32 = 0.3;
 
-#[derive(Clone)]
 struct Light {
     open: Handle<Image>,
     rest: Handle<Image>,
     floor: Handle<Image>,
+    volume: Vec<u8>,
 }
 
 impl Light {
@@ -258,7 +265,33 @@ impl Light {
                 floor,
                 TextureFormat::Rg8Unorm,
             ),
+            volume,
         }
+    }
+
+    /// How open to the sky a place in the scene's world is, and how much key light reaches it,
+    /// with the carpet's least light.
+    fn at(&self, place: Vec3) -> [f32; 2] {
+        let cell = (place - Vec3::Y * CARPET_Y - LIGHT_LOW) / (LIGHT_HIGH - LIGHT_LOW)
+            * LIGHT_CELLS.as_vec3()
+            - 0.5;
+        let low = cell.floor();
+        let share = cell - low;
+        let half = self.volume.len() / 2;
+        let mut sum = [0.0; 2];
+        for corner in 0..8u32 {
+            let step = UVec3::new(corner & 1, corner >> 1 & 1, corner >> 2 & 1);
+            let at = (low + step.as_vec3()).clamp(Vec3::ZERO, (LIGHT_CELLS - 1).as_vec3());
+            let weight =
+                Vec3::select(step.cmpeq(UVec3::ZERO), 1.0 - share, share).element_product();
+            let at = at.as_uvec3();
+            let index = 4 * ((at.y * LIGHT_CELLS.z + at.z) * LIGHT_CELLS.x + at.x) as usize;
+            sum[0] += weight * f32::from(self.volume[index + 2]) / 255.0;
+            sum[1] += weight * f32::from(self.volume[half + index + 2]) / 255.0;
+        }
+        let open = FLOOR_OPEN_LEAST + (1.0 - FLOOR_OPEN_LEAST) * sum[0].powf(FLOOR_OPEN_POWER);
+        let key = FLOOR_KEY_LEAST + (1.0 - FLOOR_KEY_LEAST) * sum[1];
+        [open, key]
     }
 
     fn material(&self, shape: Shape, pass: Pass) -> FieldMaterial {
@@ -503,6 +536,11 @@ impl Field {
     /// `sight` is what the driver has to see, if anything. `warm_up` draws everything, so that
     /// no pipeline is compiled in the middle of a fade. The robot's shadow also fades with the
     /// robot, but not all the way with the field.
+    /// How open to the sky `place` is, and how much key light reaches it.
+    pub fn light_at(&self, place: Vec3) -> [f32; 2] {
+        self.light.at(place)
+    }
+
     pub fn show(
         &mut self,
         dt: f64,
@@ -538,4 +576,55 @@ fn square(size: Vec2, cuts: u32, world: &mut World) -> Handle<Mesh> {
     let mesh = Plane3d::new(Vec3::Y, size / 2.0).mesh().subdivisions(cuts);
     let mesh = Mesh::from(mesh);
     world.resource_mut::<Assets<Mesh>>().add(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bake_the_shader_and_the_robot_read_the_same_light() {
+        let bake = include_str!("../examples/bake_field_light.rs");
+        let shader = include_str!("field.wesl");
+        let vec = |v: Vec3| format!("({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let cells = LIGHT_CELLS;
+        for line in [
+            format!("const LOW: Vec3 = Vec3::new{};", vec(LIGHT_LOW)),
+            format!("const HIGH: Vec3 = Vec3::new{};", vec(LIGHT_HIGH)),
+            format!(
+                "const CELLS: UVec3 = UVec3::new({}, {}, {});",
+                cells.x, cells.y, cells.z
+            ),
+        ] {
+            assert!(bake.contains(&line), "{line}");
+        }
+        for line in [
+            format!("const LIGHT_LOW = vec3<f32>{};", vec(LIGHT_LOW)),
+            format!("const LIGHT_HIGH = vec3<f32>{};", vec(LIGHT_HIGH)),
+            format!("const FLOOR_OPEN_POWER = {FLOOR_OPEN_POWER:?};"),
+            format!("const FLOOR_OPEN_LEAST = {FLOOR_OPEN_LEAST:?};"),
+            format!("const FLOOR_KEY_LEAST = {FLOOR_KEY_LEAST:?};"),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_light_is_read_with_its_axes_in_order() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>();
+        let light = Light::new(app.world_mut());
+        for side in [1.0, -1.0] {
+            let in_a_trench = light.at(Vec3::new(3.645 * side, CARPET_Y + 0.1, 2.6 * side));
+            assert!(
+                in_a_trench[0] < 0.7 && in_a_trench[1] < 0.5,
+                "{in_a_trench:?}"
+            );
+        }
+        let in_the_open = light.at(Vec3::new(0.0, CARPET_Y + 0.3, 1.5));
+        assert!(
+            in_the_open[0] > 0.95 && in_the_open[1] > 0.95,
+            "{in_the_open:?}"
+        );
+    }
 }

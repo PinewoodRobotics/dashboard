@@ -19,8 +19,9 @@ const LIGHT_HIGH = vec3<f32>(9.28, 3.12, 4.44);
 const LIGHT_LIFT_M = 0.07;
 // Deepens the baked shade, which counts far hits as only a little shade.
 const OPEN_POWER = 1.6;
+// The carpet stays this light at least, even under a structure that has faded away. The robot
+// keeps the same, in `field.rs`.
 const FLOOR_OPEN_POWER = 2.0;
-// The carpet stays this light at least, even under a structure that has faded away.
 const FLOOR_OPEN_LEAST = 0.5;
 const FLOOR_KEY_LEAST = 0.3;
 
@@ -32,6 +33,8 @@ const WHOLE_AT_M = 1.5;
 const CARPET = vec3<f32>(74.0, 77.0, 82.0) / 255.0;
 const OUTSIDE_RAILS = vec3<f32>(40.0, 42.0, 45.0) / 255.0;
 const HALF_FIELD = vec2<f32>(8.27, 4.035);
+// The arena's lamps hang over the field, so the carpet is lightest in its middle.
+const LAMPS_FALL_OFF = 0.22;
 
 const FOOTPRINT = vec3<f32>(88.0, 91.0, 96.0) / 255.0;
 
@@ -153,7 +156,8 @@ fn floor_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let beyond = abs(field) - HALF_FIELD;
     let carpet = mix(in.color, in.outside, smoothstep(0.0, 0.02, max(beyond.x, beyond.y)));
     let light = floor_light(field);
-    let color = clay(carpet, vec3(0.0, 1.0, 0.0), light.x, light.y);
+    let lamps = 1.0 - LAMPS_FALL_OFF * smoothstep(0.35, 1.25, length(field / HALF_FIELD));
+    let color = clay(carpet, vec3(0.0, 1.0, 0.0), light.x * lamps, light.y * lamps);
     return vec4(to_screen(color, in.world, in.clip.xy), in.opacity);
 }
 

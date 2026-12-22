@@ -18,8 +18,8 @@ const KEY_FLAT = 0.55;
 
 // sRGB #1e2023, as the screen shows it.
 const BACKGROUND = vec3<f32>(0.0129, 0.0144, 0.0168);
-const FOG_START_M = 13.0;
-const FOG_END_M = 40.0;
+const FOG_START_M = 11.0;
+const FOG_END_M = 42.0;
 
 const CARPET_Y = -0.053;
 

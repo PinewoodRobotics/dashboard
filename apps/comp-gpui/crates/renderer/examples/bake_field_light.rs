@@ -71,7 +71,11 @@ fn main() {
         let x = index % CELLS.x;
         let z = index / CELLS.x % CELLS.z;
         let y = index / (CELLS.x * CELLS.z);
-        bake_cell(&bvh, LOW + (UVec3::new(x, y, z).as_vec3() + 0.5) * size, &rays)
+        bake_cell(
+            &bvh,
+            LOW + (UVec3::new(x, y, z).as_vec3() + 0.5) * size,
+            &rays,
+        )
     });
     fill_inside(&mut grid);
     let mut bytes = Vec::with_capacity(count * 8);
@@ -107,7 +111,10 @@ fn write_png(path: &Path, width: u32, height: u32, color: png::ColorType, data: 
     println!("{}", path.display());
 }
 
-fn in_parallel<T: Send + Default + Clone>(count: usize, bake: impl Fn(usize) -> T + Sync) -> Vec<T> {
+fn in_parallel<T: Send + Default + Clone>(
+    count: usize,
+    bake: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
     const CHUNK: usize = 256;
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     let next = AtomicUsize::new(0);
@@ -127,7 +134,10 @@ fn in_parallel<T: Send + Default + Clone>(count: usize, bake: impl Fn(usize) -> 
                 })
             })
             .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
     });
     let mut all = vec![T::default(); count];
     for (start, values) in chunks {
@@ -239,7 +249,10 @@ fn fill_inside(grid: &mut [Cell]) {
                     let mut weight = 0.0;
                     for (dx, dy, dz) in NEIGHBOURS {
                         let n = [x as i32 + dx, y as i32 + dy, z as i32 + dz];
-                        let inside_grid = n.iter().zip(CELLS.to_array()).all(|(&n, c)| n >= 0 && n < c as i32);
+                        let inside_grid = n
+                            .iter()
+                            .zip(CELLS.to_array())
+                            .all(|(&n, c)| n >= 0 && n < c as i32);
                         if !inside_grid {
                             continue;
                         }
@@ -313,7 +326,7 @@ fn read_triangles(path: &Path) -> Vec<Triangle> {
                 Some(indices) => indices.into_u32().collect(),
                 None => (0..positions.len() as u32).collect(),
             };
-            for corner in indices.chunks_exact(3) {
+            for corner in indices.as_chunks::<3>().0 {
                 let corners = [0, 1, 2].map(|i| positions[corner[i] as usize]);
                 if corners.iter().all(|c| c.y < CARPET_LAYER_M) {
                     continue;
