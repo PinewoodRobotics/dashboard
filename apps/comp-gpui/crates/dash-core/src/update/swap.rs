@@ -835,7 +835,7 @@ mod tests {
         .unwrap();
         let exe = m.app.join("Contents/MacOS/comp-gpui");
         let new = build("2222222");
-        let args = [OsString::from("--demo")];
+        let args = [OsString::from("--screen=hud")];
         assert_eq!(
             startup(Os::MacOs, || Some(exe.clone()), &m.paths, &new, &args),
             Startup::Continue

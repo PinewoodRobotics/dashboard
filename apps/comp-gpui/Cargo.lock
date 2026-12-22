@@ -279,7 +279,6 @@ dependencies = [
  "build-info",
  "chrono",
  "dash-core",
- "drive-sim",
  "embed-resource",
  "futures",
  "gif 0.14.2",

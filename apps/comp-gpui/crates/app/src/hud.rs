@@ -160,14 +160,10 @@ impl Render for HudScreen {
         let link = data.dash.link();
         let scene = self.scene.render(state, link == Link::Live, window, cx);
 
-        let label = self
-            .autos
-            .as_ref()
-            .filter(|_| !data.demo)
-            .and_then(|autos| {
-                let autos = autos.read(cx);
-                autos.read(cx, |sel, m, _| AutoLabel::of(&autos.model, sel, m))
-            });
+        let label = self.autos.as_ref().and_then(|autos| {
+            let autos = autos.read(cx);
+            autos.read(cx, |sel, m, _| AutoLabel::of(&autos.model, sel, m))
+        });
         let waiting = (state.is_none() && link != Link::Live)
             .then(|| calm_chip("unplug", notice::waiting(link)));
         let trouble = self.scene.trouble(cx).map(|text| calm_chip("box", text));
@@ -193,11 +189,6 @@ impl Render for HudScreen {
             .flex_col()
             .items_end()
             .gap(u(12.))
-            .children(data.demo.then(|| {
-                chip("play", "DEMO", START_AMBER)
-                    .font_weight(weight(700))
-                    .border_color(START_AMBER)
-            }))
             .children(replay.as_ref().map(|r| {
                 chip("history", replay_chip_text(r), ACCENT)
                     .font_weight(weight(700))

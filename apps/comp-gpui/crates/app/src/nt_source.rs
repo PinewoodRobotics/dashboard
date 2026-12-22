@@ -1,5 +1,5 @@
 //! Live robot data: feeds the `/dash` topics from NetworkTables into `MockData::dash`, the
-//! model the demo fills too (`--nt-host` / `--nt-port`). Commands go out through [`NtLink`].
+//! model fixtures and replays fill too (`--nt-host` / `--nt-port`). Commands go out through [`NtLink`].
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
@@ -35,7 +35,6 @@ fn is_dash_topic(name: &str) -> bool {
 
 /// The robot fields as they are before anything arrives.
 fn blank(data: &mut MockData) {
-    data.demo = false;
     data.clock = dash_core::dash::Clock::new();
     data.dash = DashModel::new();
     data.drive = RobotView::default();
@@ -77,7 +76,7 @@ pub struct NtSource {
 }
 
 impl NtSource {
-    /// Clears the demo values and starts connecting. Overrides win over the
+    /// Clears the fixture values and starts connecting. Overrides win over the
     /// saved connection settings, as Godot's `--nt-host` / `--nt-port` do.
     pub fn start(data: &mut MockData, host_override: Option<String>, port_override: Option<u16>) -> Self {
         Self::start_with(data, nt::spawn(Clock::real()), host_override, port_override)
@@ -230,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn going_live_drops_the_demo_robot() {
+    fn going_live_drops_the_fixture_robot() {
         let l = Live::new();
         assert_eq!(l.data.dash.drive_state(), None);
         assert_eq!(l.data.dash.auto_selected(), None);

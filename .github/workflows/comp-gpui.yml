@@ -236,7 +236,7 @@ jobs:
           x64=$(cd dist && ls -- *-windows-x64.zip)
           arm64=$(cd dist && ls -- *-windows-arm64.zip)
           cat > notes.md <<EOF
-          Builds of apps/comp-gpui from ${GITHUB_REF_NAME} at ${short}, replaced on every push to that branch. Opened normally, the dashboard connects to the robot of its saved connection settings; pass \`--demo\` for a simulated lap with no robot, or \`--replay <file.wpilog>\` to play back a recorded robot log on the HUD (it never connects to a robot).
+          Builds of apps/comp-gpui from ${GITHUB_REF_NAME} at ${short}, replaced on every push to that branch. Opened normally, the dashboard connects to the robot of its saved connection settings; pass \`--replay <file.wpilog>\` to play back a recorded robot log on the HUD (it never connects to a robot).
 
           | File | For |
           |---|---|

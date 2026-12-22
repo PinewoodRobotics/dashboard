@@ -185,8 +185,7 @@ impl Robot3d {
         // Before the match the touchscreen can play an auto on this view.
         let preview = autos
             .hud_overlay()
-            .and_then(|overlay| overlay.mirror.as_ref())
-            .filter(|_| !data.demo);
+            .and_then(|overlay| overlay.mirror.as_ref());
         let drive = &data.drive;
         let mode = view_mode(drive.state, self.mode);
         self.mode = drive.state.map(|_| mode);

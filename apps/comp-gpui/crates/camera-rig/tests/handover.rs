@@ -97,7 +97,7 @@ fn the_path_changes_color_in_step_with_the_handover_turn() {
 }
 
 /// The driver takes over while the robot still turns or spins, as at the
-/// end of an auto or in the demo. The camera keeps the speed it had, so it
+/// end of an auto or in a replay. The camera keeps the speed it had, so it
 /// may carry on for a moment before it turns the short way.
 #[test]
 fn taking_over_from_a_turning_or_spinning_ai_turns_the_short_way() {

@@ -1,6 +1,6 @@
 //! The dashboard's model of the robot, fed decoded `/dash` values and the NT connection state, and
 //! asked once per frame what to show. No NT access and no clock of its own, so it runs the same
-//! from a robot, from the demo and under a frozen clock in tests.
+//! from a robot, from a replay and under a frozen clock in tests.
 
 use std::collections::{BTreeSet, VecDeque};
 

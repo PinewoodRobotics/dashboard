@@ -7,7 +7,6 @@ mod autos;
 mod chime;
 mod cover_screen;
 mod debug_overlay;
-mod demo;
 mod dev_script;
 mod edge_swipes;
 mod hud;
@@ -42,7 +41,7 @@ gpui_kit::actions!(comp, [Quit]);
 
 struct Args {
     screens: Vec<ScreenKind>,
-    scenario: Scenario,
+    scenario: Option<Scenario>,
     touch: TouchStart,
     windowed: bool,
     design_px: bool,
@@ -62,11 +61,11 @@ struct Args {
     stick_viewer: Option<Option<f64>>,
 }
 
-const USAGE: &str = "usage: comp-gpui [--demo] [--screen=both|hud|touch] [--fixture=NAME] \
+const USAGE: &str = "usage: comp-gpui [--screen=both|hud|touch] [--fixture=NAME] \
 [--tab=ID[/PAGE]] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
 [--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute] \
 [--replay FILE.wpilog] [--hud-display=NUMBER|NAME] [--no-stick-leds] [--stick-viewer[=SECONDS]]
-Connects to the robot of the saved settings unless --demo, --fixture, --nt-down or --replay is given.";
+Connects to the robot of the saved settings unless --fixture, --nt-down or --replay is given.";
 
 /// `settings/visual` opens Settings on its Visual tab.
 fn parse_tab(id: &str) -> Option<(TabId, SettingsPage)> {
@@ -85,7 +84,7 @@ fn parse_tab(id: &str) -> Option<(TabId, SettingsPage)> {
 fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
     let mut args = Args {
         screens: vec![ScreenKind::Hud, ScreenKind::Touch],
-        scenario: Scenario::Demo,
+        scenario: None,
         touch: TouchStart::default(),
         windowed: false,
         design_px: false,
@@ -105,8 +104,6 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
         hud_display: None,
     };
     let mut nt_down = false;
-    let mut demo = false;
-    let mut fixture = false;
     let mut argv = argv.into_iter();
     while let Some(a) = argv.next() {
         let (k, v) = a
@@ -118,14 +115,15 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
             ("--screen", Some("hud")) => args.screens = vec![ScreenKind::Hud],
             ("--screen", Some("touch")) => args.screens = vec![ScreenKind::Touch],
             ("--fixture", Some(name)) => {
-                fixture = true;
                 if let Some(fx) = autos::Fixture::parse(name) {
-                    args.scenario = Scenario::PreMatch;
+                    args.scenario = Some(Scenario::PreMatch);
                     args.touch.tab.get_or_insert(TabId::Auto);
                     args.auto_fixture = Some(fx);
                 } else {
-                    args.scenario = Scenario::parse(name)
-                        .ok_or_else(|| anyhow::anyhow!("unknown fixture {name}"))?
+                    args.scenario = Some(
+                        Scenario::parse(name)
+                            .ok_or_else(|| anyhow::anyhow!("unknown fixture {name}"))?,
+                    )
                 }
             }
             ("--tab", Some(id)) => {
@@ -134,10 +132,6 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
                 args.touch.settings_page = page;
             }
             ("--tray", None) => args.touch.tray = true,
-            ("--demo", None) => {
-                demo = true;
-                args.scenario = Scenario::Demo;
-            }
             ("--live", None) => args.live = true,
             ("--log-3d", Some(s)) => robot3d::log_every(Duration::from_secs_f32(s.parse()?)),
             ("--nt-down", None) => nt_down = true,
@@ -170,13 +164,14 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
             _ => anyhow::bail!("unknown argument {a}\n{USAGE}"),
         }
     }
-    if nt_down && args.scenario == Scenario::Demo {
-        args.scenario = Scenario::NtDisconnected;
+    let fixture = args.scenario.is_some();
+    if nt_down {
+        args.scenario.get_or_insert(Scenario::NtDisconnected);
     }
-    args.live |= args.nt_host.is_some() || args.nt_port.is_some() || !(demo || fixture || nt_down);
+    args.live |= args.nt_host.is_some() || args.nt_port.is_some() || !(fixture || nt_down);
     if args.replay.is_some() {
-        if args.nt_host.is_some() || args.nt_port.is_some() || demo || fixture || nt_down {
-            anyhow::bail!("--replay plays a recorded run and takes no robot, demo or fixture\n{USAGE}");
+        if args.nt_host.is_some() || args.nt_port.is_some() || fixture || nt_down {
+            anyhow::bail!("--replay plays a recorded run and takes no robot or fixture\n{USAGE}");
         }
         args.live = false;
     }
@@ -225,7 +220,7 @@ fn run() -> anyhow::Result<()> {
         .flatten();
     let loading = settings::load(settings::Options::new(
         args.settings.clone(),
-        args.scenario != Scenario::Demo,
+        args.scenario.is_some(),
     ));
 
     gpui_kit::application()
@@ -258,7 +253,7 @@ fn run() -> anyhow::Result<()> {
 
             let data = cx.new(|_| match &recorded {
                 Some((log, name)) => MockData::replay(log.clone(), name.clone()),
-                None => MockData::new(args.scenario),
+                None => MockData::new(args.scenario.unwrap_or(Scenario::NoData)),
             });
             settings::install(&data, loading, cx);
             updates::install(cx);
@@ -288,21 +283,6 @@ fn run() -> anyhow::Result<()> {
                             .await;
                         data.update(cx, |d, cx| {
                             if d.replay_tick() {
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-            } else if args.scenario == Scenario::Demo {
-                let data = data.clone();
-                cx.spawn(async move |cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(20))
-                            .await;
-                        data.update(cx, |d, cx| {
-                            if d.demo_tick() {
                                 cx.notify();
                             }
                         });
@@ -377,10 +357,25 @@ mod tests {
     }
 
     #[test]
-    fn demo_runs_the_simulated_robot() {
-        let args = parse("--demo");
+    fn demo_is_an_unknown_flag() {
+        let error = parse_args(["--demo".to_owned()]).err().unwrap().to_string();
+        assert!(error.starts_with("unknown argument --demo\n"), "{error}");
+    }
+
+    #[test]
+    fn a_fixture_needs_no_other_flag() {
+        let args = parse("--fixture=teleop");
         assert!(!args.live);
-        assert_eq!(args.scenario, Scenario::Demo);
+        assert_eq!(args.scenario, Some(Scenario::Teleop));
+        let args = parse("--nt-down");
+        assert!(!args.live);
+        assert_eq!(args.scenario, Some(Scenario::NtDisconnected));
+        assert_eq!(
+            parse("--fixture=fsd --nt-down").scenario,
+            Some(Scenario::Fsd)
+        );
+        assert_eq!(parse("").scenario, None);
+        assert!(parse_args(["--fixture=demo".to_owned()]).is_err());
     }
 
     #[test]
@@ -392,9 +387,8 @@ mod tests {
     #[test]
     fn frozen_states_stay_offline() {
         assert!(!parse("--fixture=disabled").live);
-        assert!(!parse("--fixture=demo").live);
         assert!(!parse("--nt-down").live);
-        assert!(!parse("--demo --screen=touch --windowed --tab=auto").live);
+        assert!(!parse("--fixture=teleop --screen=touch --windowed --tab=auto").live);
     }
 
     #[test]
@@ -402,12 +396,12 @@ mod tests {
         let args = parse("--mute");
         assert!(args.mute);
         assert!(args.live);
-        let args = parse("--demo --mute");
+        let args = parse("--fixture=teleop --mute");
         assert!(args.mute);
         assert!(!args.live);
-        assert_eq!(args.scenario, Scenario::Demo);
+        assert_eq!(args.scenario, Some(Scenario::Teleop));
         assert!(!parse("").mute);
-        assert!(!parse("--demo").mute);
+        assert!(!parse("--fixture=teleop").mute);
     }
 
     #[test]
@@ -416,7 +410,7 @@ mod tests {
         assert!(!args.live && args.mute);
         assert_eq!(args.replay.as_deref(), Some(std::path::Path::new("run.wpilog")));
         assert!(!parse("--replay=run.wpilog --live").live);
-        for bad in ["--replay", "--replay run.wpilog --nt-host=127.0.0.1", "--replay=a --demo", "--replay=a --fixture=teleop"] {
+        for bad in ["--replay", "--replay run.wpilog --nt-host=127.0.0.1", "--replay=a --nt-down", "--replay=a --fixture=teleop"] {
             assert!(parse_args(bad.split_whitespace().map(str::to_owned)).is_err(), "{bad}");
         }
     }
@@ -424,7 +418,7 @@ mod tests {
     #[test]
     fn stick_flags() {
         assert!(parse("").stick_leds);
-        assert!(!parse("--demo --no-stick-leds").stick_leds);
+        assert!(!parse("--fixture=teleop --no-stick-leds").stick_leds);
         assert_eq!(parse("").stick_viewer, None);
         assert_eq!(parse("--stick-viewer").stick_viewer, Some(None));
         assert_eq!(parse("--stick-viewer=5").stick_viewer, Some(Some(5.0)));
@@ -434,10 +428,10 @@ mod tests {
     #[test]
     fn settings_opens_on_a_tab() {
         use crate::touch::{SettingsPage, TabId};
-        let args = parse("--demo --tab=settings/visual");
+        let args = parse("--fixture=teleop --tab=settings/visual");
         assert_eq!(args.touch.tab, Some(TabId::Settings));
         assert_eq!(args.touch.settings_page, SettingsPage::Visual);
-        assert_eq!(parse("--demo --tab=settings").touch.settings_page, SettingsPage::Connection);
+        assert_eq!(parse("--fixture=teleop --tab=settings").touch.settings_page, SettingsPage::Connection);
         for bad in ["--tab=visual", "--tab=auto/visual", "--tab=settings/nope"] {
             assert!(parse_args([bad.to_owned()]).is_err(), "{bad}");
         }
@@ -445,13 +439,13 @@ mod tests {
 
     #[test]
     fn a_host_or_port_connects() {
-        assert!(parse("--demo --nt-host=10.0.0.2").live);
+        assert!(parse("--fixture=teleop --nt-host=10.0.0.2").live);
         assert!(parse("--fixture=disabled --nt-port=5811").live);
     }
 
     #[test]
     fn an_updated_restart_keeps_its_flags() {
-        let args = parse("--demo --mute --finish-update=4242");
+        let args = parse("--fixture=teleop --mute --finish-update=4242");
         assert!(!args.live && args.mute);
     }
 }

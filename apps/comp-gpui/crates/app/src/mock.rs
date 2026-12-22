@@ -1,5 +1,5 @@
-//! The values the screens show: the `/dash` model, filled by `nt_source` from a robot, by `demo`,
-//! or frozen for a fixture, plus the settings. Screens only read these fields and write the
+//! The values the screens show: the `/dash` model, filled by `nt_source` from a robot, by `replay`
+//! from a recorded run, or frozen for a fixture, plus the settings. Screens only read these fields and write the
 //! user-facing settings back.
 
 use std::collections::VecDeque;
@@ -13,7 +13,6 @@ use dash_core::dash::{Clock, DashModel, DriveState, RobotView, Sample};
 use dash_core::nt;
 pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 
-use crate::demo::Moment;
 use crate::nt_source::NtLink;
 use crate::replay::ReplayState;
 
@@ -61,7 +60,7 @@ pub fn base_autos() -> Vec<String> {
     .collect()
 }
 
-/// The robot behind the demo and the fixtures: its hello, its autos, and the robot PR's
+/// The robot behind the fixtures: its hello, its autos, and the robot PR's
 /// `DashCommandHandler` rules for `/dash/cmd`, including that NT drops a value equal to the last.
 #[derive(Clone, Debug)]
 pub struct MockRobot {
@@ -173,9 +172,6 @@ pub struct MockData {
     pub visual: VisualSettings,
     /// The NT client's diagnostics (Settings tab); seeded in mock mode.
     pub nt: nt::Diagnostics,
-    pub demo_started: Instant,
-    pub demo: bool,
-    pub demo_at: Moment,
     /// The live connection (`--nt-host` / `--nt-port`): commands go to the robot through it
     /// instead of to [`MockRobot`].
     pub nt_link: Option<NtLink>,
@@ -185,7 +181,6 @@ pub struct MockData {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
-    Demo,
     PreMatch,
     Autonomous,
     AutoGap,
@@ -205,7 +200,6 @@ pub enum Scenario {
 impl Scenario {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.trim_start_matches("hud_") {
-            "demo" => Self::Demo,
             "pre_match" => Self::PreMatch,
             "autonomous" => Self::Autonomous,
             "auto_gap" => Self::AutoGap,
@@ -249,18 +243,14 @@ fn teleop(left: u16) -> DashClock {
 
 impl MockData {
     pub fn new(scenario: Scenario) -> Self {
-        let demo = scenario == Scenario::Demo;
         let mut data = Self {
-            clock: if demo { Clock::new() } else { Clock::frozen(10_000_000) },
+            clock: Clock::frozen(10_000_000),
             dash: DashModel::new(),
             drive: RobotView::default(),
             robot: MockRobot::new(),
             connection: ConnectionSettings::default(),
             visual: VisualSettings::default(),
             nt: seed_diagnostics(),
-            demo_started: Instant::now(),
-            demo,
-            demo_at: Moment::after(0.0),
             nt_link: None,
             replay: None,
         };
@@ -295,10 +285,6 @@ impl MockData {
     }
 
     fn apply(&mut self, scenario: Scenario) {
-        if scenario == Scenario::Demo {
-            self.demo_tick();
-            return;
-        }
         self.dash.step(self.now_us());
         self.dash.set_connected(true);
         if scenario == Scenario::NoData {
@@ -393,48 +379,6 @@ impl MockData {
             self.robot.run(&mut self.dash, now);
         }
     }
-
-    /// Moves the demo on to now, publishing what its robot would. Returns whether who drives
-    /// changed; the HUD redraws every frame regardless.
-    pub fn demo_tick(&mut self) -> bool {
-        if !self.demo {
-            return false;
-        }
-        let at = Moment::after(self.demo_started.elapsed().as_secs_f64());
-        let before = self.demo_at;
-        self.demo_at = at;
-        if !self.dash.connected() {
-            self.connect_robot(true);
-        }
-        if at.seconds() < before.seconds() {
-            self.robot.selected = "Ball Shooter Left".into();
-            let now = self.now_us();
-            self.robot.publish(&mut self.dash, now);
-        }
-        self.put(Sample::State(DashState {
-            drive: Drive::Known(at.drive_state()),
-            is_red: at.is_red(),
-        }));
-        self.put(Sample::Clock(at.clock()));
-        if at.data_flows()
-            && let Some(motion) = at.motion()
-        {
-            self.put(Sample::Motion(motion));
-        }
-        let ticked = (at.seconds() * 10.0).floor() != (before.seconds() * 10.0).floor();
-        let driven = matches!(
-            at.drive_state(),
-            DriveState::Human | DriveState::Auto | DriveState::Fsd
-        );
-        if ticked || driven != matches!(before.drive_state(), DriveState::Human | DriveState::Auto | DriveState::Fsd) {
-            let path = if driven { at.path().to_vec() } else { Vec::new() };
-            self.put(Sample::Path(path));
-        }
-        self.run_mock_robot();
-        let state = self.drive.state;
-        self.refresh_drive();
-        self.drive.state != state
-    }
 }
 
 #[cfg(test)]
@@ -467,31 +411,6 @@ mod tests {
         }
         assert!(matches!(MockData::new(Scenario::Teleop).dash.path_shown(), PathShown::Rolling(_)));
         assert!(!MockData::new(Scenario::NoContract).dash.notices().is_empty());
-    }
-
-    #[test]
-    fn the_demo_tells_whenever_who_drives_changes_through_the_same_model() {
-        let mut data = MockData::new(Scenario::Demo);
-        let start = Instant::now();
-        let mut changes = 0;
-        let mut stale = false;
-        let mut grey = false;
-        for i in 0..(crate::demo::LAP_S / 0.02) as u32 {
-            data.demo_started = start - Duration::from_secs_f64(f64::from(i) * 0.02);
-            data.clock = Clock::frozen(i64::from(i) * 20_000);
-            let before = data.drive.state;
-            let told = data.demo_tick();
-            if data.drive.state != before {
-                changes += 1;
-                assert!(told, "{before:?} to {:?} unannounced", data.drive.state);
-            }
-            stale |= data.dash.link() == Link::Stale;
-            grey |= data.drive.state == Some(DriveState::Human)
-                && matches!(data.dash.path_shown(), PathShown::Rolling(_));
-        }
-        assert!(changes >= 8, "{changes}");
-        assert!(stale, "the data drops out once a lap");
-        assert!(grey, "the planner's proposal shows while a person drives");
     }
 
     #[test]

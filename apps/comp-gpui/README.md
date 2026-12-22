@@ -11,12 +11,11 @@ VM, see [Windows](#windows)).
 cargo build --release -p app -p renderer      # comp-gpui looks for comp-renderer next to itself
 target/release/comp-gpui                      # the robot of the saved connection settings
 target/release/comp-gpui --nt-host=HOST       # another robot or simulator
-target/release/comp-gpui --demo               # no robot: a simulated lap, marked DEMO
 target/release/comp-gpui --fixture=disabled   # one frozen state, names in crates/app/src/mock.rs
 target/release/comp-gpui --replay run.wpilog  # a recorded run, marked REPLAY, see Replay below
 ```
 
-Without `--demo`, `--fixture`, `--nt-down` or `--replay` the dashboard connects to the robot, so pass `--demo`
+Without `--fixture`, `--nt-down` or `--replay` the dashboard connects to the robot, so pass `--fixture=NAME`
 for any dev or scripted run. `--live` is still accepted and changes nothing.
 
 The heads-up window is the 3D view, with the match clock and warnings over it. `comp-renderer`
@@ -26,7 +25,7 @@ started again; if it or the models are missing, a small note says so and the res
 
 - **Robot data** is the robot's `/dash` contract, read in
   `crates/dash-core/src/dash`: the robot's drive state, match clock, pose, rolling path and autos.
-  The robot says who drives, FSD included; `--demo` and `--fixture` feed the same model. Autos are
+  The robot says who drives, FSD included; `--fixture` and `--replay` feed the same model. Autos are
   selected with one `/dash/cmd` per tap, each with a fresh nonce, and shown as confirmed only once
   the robot acknowledges it and reports the auto.
 - **Chimes**: two soft notes a whole tone up when an AI takes the robot (autonomous starts, FSD
@@ -69,7 +68,7 @@ cargo run --release -p renderer --example parked_still -- crates/app/assets/fiel
   --field models/light/field.glb
 ```
 
-On an M1 Pro with both windows open (HUD 1920x1080 at 120 fps, quiet Mac, `--demo`):
+On an M1 Pro with both windows open (HUD 1920x1080 at 120 fps, quiet Mac, a simulated lap):
 
 | | light models | originals |
 |---|---|---|
@@ -165,7 +164,7 @@ run there.
 | `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
 | `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |
 | `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot, see [Bevy renderer](#bevy-renderer) |
-| `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages; the renderer library does not depend on it |
+| `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages, for the spike shell and the renderer examples; neither the dashboard nor the renderer library depends on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
 | `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
@@ -294,8 +293,8 @@ clock is not the display's: without this the two drifted against each other, and
 landed near a paint they alternately missed it and doubled up, so one frame was shown twice and the
 next never. On the M1 Pro with the heads-up window at 120 Hz, traced at every present over 50 to
 90 s runs (2026-12-20), that showed the same frame twice 0 to 1,070 times a minute depending on
-where the two clocks happened to sit, median 180, with `--demo` and with a fake robot alike. Timed
-to the paints it was 0 to 11 a minute, and 0 in both final runs.
+where the two clocks happened to sit, median 180, with a simulated lap and with a fake robot alike.
+Timed to the paints it was 0 to 11 a minute, and 0 in both final runs.
 
 It is a prototype. The robot camera is fixed at the Overview preset: pointer stamps are echoed, but
 input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
@@ -371,9 +370,10 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
 - What it shows (`robot3d.rs`): in the autonomous period the next 3 s of the selected auto, cut
   from it where the robot is (`dash-core/src/path_ahead.rs`); while the touchscreen previews an
   auto before the match, its whole route; nothing while parked, holding, faulted or stopped. A
-  person driving a real robot has no path until the robot sends one. In `--demo` the simulated
-  planner predicts 3 s ahead ten times a second: gray while the person drives, what it would do if
-  engaged, blue once it drives, with a new goal and a takeover as replans.
+  person driving a real robot has no path until the robot sends one. In the spike shell's
+  `--demo-drive` and in `render_run` the simulated planner predicts 3 s ahead ten times a second:
+  gray while the person drives, what it would do if engaged, blue once it drives, with a new goal
+  and a takeover as replans.
 - On a bump the robot is raised and tilted until its bumper clears the ground. That comes from its
   pose alone (`ground.rs`), and the camera does not follow it. The bumps are the 2026 field's.
 - A pose the robot cannot have driven to is a jump: 1.5 m or 30 degrees from the last sample, or
@@ -499,7 +499,7 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
 cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coordinates, any platform
 cargo test -p app --bin comp-gpui input::         # primary-touch routing, both windows, finger areas
-target/debug/comp-gpui --demo --screen=touch --windowed --design-size \
+target/debug/comp-gpui --fixture=teleop --screen=touch --windowed --design-size \
   --script="touch-tap 316,1868; wait 600; touch-drag 360,300 360,1000 200; pinch 360,900 100 300"
 target/debug/host --demo-touch --no-idle-return   # one-finger rotate, pinch, two-finger pan
 ```
@@ -564,7 +564,7 @@ Accessibility > Mouse pointer and touch) does not affect input and is left alone
 
 ### Touch display checklist (macOS 27)
 
-1. Run `comp-gpui --demo --touch-test` on the touch displays. Rings sit under each fingertip, also in the
+1. Run `comp-gpui --fixture=teleop --touch-test` on the touch displays. Rings sit under each fingertip, also in the
    corners and while dragging (an offset means the coordinate flip is wrong; a 2x error means a
    scale was applied). Three fingers show #0 #1 #2; lifting #0 and touching again reuses #0.
    Then press both displays at once: each keeps its own rings, numbered from #0.

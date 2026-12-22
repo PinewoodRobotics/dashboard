@@ -561,7 +561,7 @@ pub(crate) mod tests {
 
     #[test]
     fn relaunches_with_the_finish_flag() {
-        let args: Vec<OsString> = vec!["--demo".into()];
+        let args: Vec<OsString> = vec!["--screen=hud".into()];
         let mac = Layout::MacBundle {
             app: PathBuf::from("/Applications/P.app"),
         };
@@ -573,7 +573,7 @@ pub(crate) mod tests {
                 "-n",
                 "/Applications/P.app",
                 "--args",
-                "--demo",
+                "--screen=hud",
                 "--finish-update=42"
             ]
             .map(OsString::from)
@@ -583,12 +583,15 @@ pub(crate) mod tests {
         };
         let r = win.relaunch(&args, 7);
         assert_eq!(r.program, PathBuf::from("C:/P").join("comp-gpui.exe"));
-        assert_eq!(r.args, ["--demo", "--finish-update=7"].map(OsString::from));
+        assert_eq!(
+            r.args,
+            ["--screen=hud", "--finish-update=7"].map(OsString::from)
+        );
         assert_eq!(
             super::super::relaunch_args(
-                ["--demo", "--finish-update=3", "--mute"].map(OsString::from)
+                ["--screen=hud", "--finish-update=3", "--mute"].map(OsString::from)
             ),
-            ["--demo", "--mute"].map(OsString::from)
+            ["--screen=hud", "--mute"].map(OsString::from)
         );
     }
 }

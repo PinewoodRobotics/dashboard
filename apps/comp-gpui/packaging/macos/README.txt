@@ -16,14 +16,14 @@ FIRST LAUNCH
 4. If macOS asks to let it find devices on your local network, click Allow: that
    is how it reaches the robot.
 
-ROBOT OR DEMO
+ROBOT OR REPLAY
 
 Opened by double-click, the app connects to the robot of the saved connection
 settings. Other ways to start it, from Terminal:
   open "/Applications/PWRUP Dashboard.app" --args --nt-host=HOST
     connects to another robot or a simulator
-  open "/Applications/PWRUP Dashboard.app" --args --demo
-    plays a simulated lap with no robot, marked DEMO
+  open "/Applications/PWRUP Dashboard.app" --args --replay /path/to/run.wpilog
+    plays back a recorded robot log, marked REPLAY, and never connects
 
 Quit with Command-Q.
 

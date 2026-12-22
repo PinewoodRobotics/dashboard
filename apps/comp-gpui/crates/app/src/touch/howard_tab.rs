@@ -155,24 +155,14 @@ struct HowardState {
 
 /// HowardTab.tsx, stacked for a portrait screen: the title and the picture's
 /// caption, the picture letterboxed in a rounded box, and "More Howard".
-pub fn render(
-    ts: &TouchScreen,
-    key: u64,
-    window: &mut Window,
-    cx: &mut Context<TouchScreen>,
-) -> impl IntoElement {
+pub fn render(key: u64, window: &mut Window, cx: &mut Context<TouchScreen>) -> impl IntoElement {
     let list = entries();
-    let demo = ts.data.read(cx).demo;
     let state = window.use_keyed_state(("howard", key), cx, move |_, _| {
-        let mut rng = Rng::from_clock();
-        let index = if list.is_empty() {
-            None
-        } else if demo {
-            Some(pick_other(None, list.len(), rng.next()))
-        } else {
-            Some(FIXTURE_INDEX.min(list.len() - 1))
-        };
-        HowardState { index, rng }
+        let index = (!list.is_empty()).then(|| FIXTURE_INDEX.min(list.len() - 1));
+        HowardState {
+            index,
+            rng: Rng::from_clock(),
+        }
     });
     let Some(entry) = state.read(cx).index.and_then(|i| list.get(i)) else {
         return div()

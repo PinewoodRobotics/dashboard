@@ -103,7 +103,7 @@ fn config(feed: &str, sha: &str, os: Os, platform: &str, exe: PathBuf, paths: &P
         os,
         exe: Some(exe),
         paths: Some(paths.clone()),
-        relaunch_args: vec![OsString::from("--demo")],
+        relaunch_args: vec![OsString::from("--screen=hud")],
         cleanup_after: Duration::from_secs(3600),
     }
 }
@@ -241,7 +241,7 @@ fn mac_check_download_install_and_roll_back() {
             "-n".into(),
             app.clone().into_os_string(),
             "--args".into(),
-            "--demo".into()
+            "--screen=hud".into()
         ]
     );
     assert!(r.args[4].to_string_lossy().starts_with("--finish-update="));

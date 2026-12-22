@@ -43,7 +43,7 @@ enum TrayPhase {
     Closing,
 }
 
-/// Initial state for screenshots and demos (`--tab`, `--tray`), applied with
+/// Initial state for screenshots and fixtures (`--tab`, `--tray`), applied with
 /// every transition finished.
 #[derive(Clone, Debug, Default)]
 pub struct TouchStart {

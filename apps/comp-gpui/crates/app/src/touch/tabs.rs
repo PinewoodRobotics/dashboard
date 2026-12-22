@@ -18,7 +18,7 @@ pub fn render_tab(
     match id {
         TabId::Settings => settings_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Auto => auto_tab::render(ts, key, window, cx).into_any_element(),
-        TabId::Howard => howard_tab::render(ts, key, window, cx).into_any_element(),
+        TabId::Howard => howard_tab::render(key, window, cx).into_any_element(),
         TabId::Gallery => gallery(key, window, cx).into_any_element(),
     }
 }

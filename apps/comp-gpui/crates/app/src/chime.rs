@@ -143,44 +143,10 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use dash_core::chime::{Chime, Handover};
     use dash_core::dash::DriveState;
 
     use super::heard;
-    use crate::demo::{LAP_S, Moment};
     use crate::mock::{MockData, Scenario};
-
-    #[test]
-    fn the_demo_rings_four_times_a_lap_and_not_as_it_starts_over() {
-        let mut handover = Handover::default();
-        let step = 0.02;
-        let rung: Vec<(f64, Chime)> = (0..)
-            .map(|i| f64::from(i) * step)
-            .take_while(|t| *t < 3.0 * LAP_S)
-            .filter_map(|t| {
-                handover
-                    .update(Some(Moment::after(t).drive_state()))
-                    .map(|c| (t, c))
-            })
-            .collect();
-        let chimes: Vec<Chime> = rung.iter().map(|r| r.1).collect();
-        assert_eq!(
-            chimes,
-            [Chime::Engage, Chime::Disengage].repeat(6),
-            "{rung:?}"
-        );
-        let lap: Vec<f64> = rung[..4].iter().map(|r| r.0).collect();
-        assert!(
-            (lap[2] - 27.0).abs() <= step,
-            "autonomous starts at {}",
-            lap[2]
-        );
-        assert!((lap[3] - 31.5).abs() <= step, "teleop starts at {}", lap[3]);
-        for (later, first) in rung[4..].iter().zip(rung.iter().cycle()) {
-            let shift = (later.0 - first.0) / LAP_S;
-            assert!((shift - shift.round()).abs() * LAP_S <= step, "{rung:?}");
-        }
-    }
 
     #[test]
     fn nothing_is_heard_while_the_link_is_down() {

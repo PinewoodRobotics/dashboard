@@ -22,7 +22,7 @@ enum Driver {
 
 /// Watches who drives and says when a chime is due. The first state it learns, and the first after
 /// it was told `None`, only sets where it starts: that covers the launch, a reconnect and a switch
-/// between the demo and a robot.
+/// between a fixture or replay and a robot.
 #[derive(Clone, Debug, Default)]
 pub struct Handover {
     driver: Option<Driver>,

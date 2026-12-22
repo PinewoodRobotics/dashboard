@@ -11,7 +11,7 @@ use super::wire::{self, AckResult};
 pub const ACK_TIMEOUT_US: i64 = 1_500_000;
 const NONCE_MAX: i64 = i32::MAX as i64;
 
-/// Where command values go: the NT client's `/dash/cmd` publisher, or the demo's robot. Returns
+/// Where command values go: the NT client's `/dash/cmd` publisher, or the fixtures' mock robot. Returns
 /// false when the value was not sent.
 pub trait CmdSink {
     fn send_cmd(&mut self, value: Vec<String>) -> bool;

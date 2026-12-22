@@ -8,17 +8,14 @@ FIRST LAUNCH
 3. The app is not signed, so Windows SmartScreen may say "Windows protected your
    PC". Click "More info", then "Run anyway". It asks only once.
 
-ROBOT OR DEMO
+ROBOT OR REPLAY
 
 Opened by double-click, the app connects to the robot of the saved connection
 settings. Other ways to start it, from a terminal in this folder:
   .\comp-gpui.exe --nt-host=HOST
     connects to another robot or a simulator
-  .\comp-gpui.exe --demo
-    plays a simulated lap with no robot, marked DEMO
-For a shortcut that always plays the demo: right-click comp-gpui.exe, Show more
-options, Create shortcut. In the shortcut's Properties, add a space and --demo
-at the end of Target.
+  .\comp-gpui.exe --replay C:\path\to\run.wpilog
+    plays back a recorded robot log, marked REPLAY, and never connects
 
 Quit with Ctrl+Q.
 
