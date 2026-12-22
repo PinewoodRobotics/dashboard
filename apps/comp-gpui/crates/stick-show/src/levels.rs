@@ -29,7 +29,7 @@ pub fn light_to_next_byte(light: f32) -> u8 {
 #[cfg(feature = "next-f2")]
 fn drive_level(byte: u8) -> u8 {
     let n = byte as u64 * 257;
-    let drive = ((n * n >> 16) * 1584 + 32768) >> 16;
+    let drive = (((n * n) >> 16) * 1584 + 32768) >> 16;
     ((drive + 8) >> 4) as u8
 }
 

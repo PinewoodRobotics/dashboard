@@ -4,7 +4,7 @@ Draws light shows for the two flight sticks: show and time in, linear light for 
 
 The same crate runs in the light show studio as WebAssembly and is meant to be linked by the driver dashboard. It is `no_std` with `alloc`, does no input or output, and does not depend on anything outside this folder, so the folder can move to another repository as it is.
 
-The file format, and the rules for a player, are in `../src/shows/FORMAT.md`. Take that file along when the crate moves.
+The file format, and the rules for a player, are in [`FORMAT.md`](FORMAT.md); the screen clip format is in [`screen-FORMAT.md`](screen-FORMAT.md).
 
 ```rust
 use stick_show::{Guard, Player, Sticks, light_to_level, read_show};

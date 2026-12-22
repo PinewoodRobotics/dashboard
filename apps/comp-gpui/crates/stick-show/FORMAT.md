@@ -290,7 +290,7 @@ Each stick has a screen of 128 by 64 pixels, on or off. Where no block plays, th
   }],
   "clips": [{                           // up to 256
     "id": "c0l1i2p3", "name": "Bars",
-    "data": "RlNTQwEA...",              // base64 of a packed clip, see screen/FORMAT.md
+    "data": "RlNTQwEA...",              // base64 of a packed clip, see screen-FORMAT.md
     "fpsCap": null,                     // null: as screens.fpsCap
     "made": null                        // how to make it again, for the editor
   }],
