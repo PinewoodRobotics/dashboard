@@ -5,29 +5,25 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
     pbr_bindings,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
-import package::renderer::look::{CARPET_Y, KEY_DIRECTION, from_srgb, height_under_robot, light};
+import package::renderer::look::{CARPET_Y, clay, from_srgb, height_under_robot, tone_mapped};
 
-const AMBIENT = 0.45;
-const SHINE = 0.08;
-const SHINE_POWER = 24.0;
-// Parts low in the frame get little light.
-const LOWEST = 0.45;
-const FULLY_LIT_M = 0.35;
+// Parts low on the robot see little sky, the more so on the carpet.
+const LOWEST = 0.5;
+const LOWEST_PARKED = 0.8;
+const FULLY_OPEN_M = 0.35;
 
-// The mesh tag holds the sRGB color to drive in, how much of the driving look shows (0 to 127)
-// in bits 24 to 30, and whether the part is a bumper in bit 31.
-fn driving_color(tag: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    var color = from_srgb(unpack4x8unorm(tag).rgb) * light(normal, AMBIENT);
+// The mesh tag holds the sRGB color, how far the view is from parked to driving (0 to 127) in
+// bits 24 to 30, and whether the part is a bumper in bit 31.
+fn clay_color(tag: u32, driving: f32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var open = 1.0;
     if tag >> 31u == 0u {
         let height = position.y - CARPET_Y - height_under_robot(position.xz);
-        color *= mix(LOWEST, 1.0, smoothstep(0.0, FULLY_LIT_M, height));
+        open = mix(mix(LOWEST_PARKED, LOWEST, driving), 1.0, smoothstep(0.0, FULLY_OPEN_M, height));
     }
-    let halfway = normalize(normalize(view.world_position - position) + KEY_DIRECTION);
-    return color + SHINE * pow(max(dot(normal, halfway), 0.0), SHINE_POWER);
+    return tone_mapped(clay(from_srgb(unpack4x8unorm(tag).rgb), normal, open, 1.0));
 }
 
 // An opaque part's alpha is how much of the robot shows, which `robot_look.rs` sets.
@@ -52,19 +48,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let tag = get_tag(in.instance_index);
     let driving = f32((tag >> 24u) & 127u) / 127.0;
-    var color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    @if(GLASS)
-    color.a = pbr_input_from_standard_material(in, is_front).material.base_color.a;
-
-    if driving < 1.0 {
-        let parked = pbr_input_from_standard_material(in, is_front);
-        color = main_pass_post_lighting_processing(parked, apply_pbr_lighting(parked));
-    }
-    if driving > 0.0 {
-        let normal = normalize(in.world_normal) * select(-1.0, 1.0, is_front);
-        color = vec4(mix(color.rgb, driving_color(tag, in.world_position.xyz, normal), driving), color.a);
-    }
+    let normal = normalize(in.world_normal) * select(-1.0, 1.0, is_front);
     var out: FragmentOutput;
-    out.color = color;
+    out.color = vec4(clay_color(tag, driving, in.world_position.xyz, normal), 1.0);
+    @if(GLASS)
+    out.color.a = pbr_input_from_standard_material(in, is_front).material.base_color.a;
     return out;
 }

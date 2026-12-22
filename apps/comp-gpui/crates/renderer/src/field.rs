@@ -1,4 +1,5 @@
-//! The field of the heads-up scene: the floor with its contact shadows, and the structures on it.
+//! The field of the heads-up scene: the floor and the structures on it, in the light baked for
+//! them.
 //! It fades out as one solid image when the robot parks, and structures that block the view fade
 //! on their own. Plain alpha blending would show every hidden face of the CAD through the ones in
 //! front of it, so whatever is translucent has its depth drawn first and then only its front
@@ -35,6 +36,8 @@ const FOOTPRINT_X_M: (f32, f32) = (3.05, 4.24);
 const FOOTPRINT_Z_M: f32 = 1.17;
 const FOOTPRINT_LIFT_M: f32 = 0.003;
 const HUB_MARGIN_M: f32 = 3.4;
+/// Parked, the robot keeps its shadow without the field, which grounds it on the background.
+const PARKED_SHADOW: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape {
@@ -70,9 +73,13 @@ impl Pass {
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[bind_group_data(FieldKey)]
 struct FieldMaterial {
-    #[texture(0)]
+    #[texture(0, dimension = "3d")]
     #[sampler(1)]
-    contact_shadow: Handle<Image>,
+    light_open: Handle<Image>,
+    #[texture(2, dimension = "3d")]
+    light_rest: Handle<Image>,
+    #[texture(3)]
+    light_floor: Handle<Image>,
     key: FieldKey,
 }
 
@@ -195,10 +202,76 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<FieldMaterial>::default());
 }
 
-/// How dark the carpet is beside the field's structures, seen from above. Baked from the 2026
-/// field.
-fn contact_shadow() -> Image {
-    let png: &[u8] = include_bytes!("../assets/field-contact-shadow.png");
+/// The grid of `field-light.png` and the bake that writes it, `examples/bake_field_light.rs`.
+const LIGHT_CELLS: UVec3 = UVec3::new(232, 39, 111);
+
+#[derive(Clone)]
+struct Light {
+    open: Handle<Image>,
+    rest: Handle<Image>,
+    floor: Handle<Image>,
+}
+
+impl Light {
+    fn new(world: &mut World) -> Self {
+        let (_, _, volume) = read_png(include_bytes!("../assets/field-light.png"));
+        let (half, cells) = (volume.len() / 2, LIGHT_CELLS);
+        let extent = Extent3d {
+            width: cells.x,
+            height: cells.z,
+            depth_or_array_layers: cells.y,
+        };
+        let (width, height, floor) = read_png(include_bytes!("../assets/field-light-floor.png"));
+        let floor_extent = Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let mut add = |extent, dimension, data: Vec<u8>, format| {
+            let mut image = Image::new(
+                extent,
+                dimension,
+                data,
+                format,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            image.sampler = ImageSampler::linear();
+            images.add(image)
+        };
+        Self {
+            open: add(
+                extent,
+                TextureDimension::D3,
+                volume[..half].to_vec(),
+                TextureFormat::Rgba8Unorm,
+            ),
+            rest: add(
+                extent,
+                TextureDimension::D3,
+                volume[half..].to_vec(),
+                TextureFormat::Rgba8Unorm,
+            ),
+            floor: add(
+                floor_extent,
+                TextureDimension::D2,
+                floor,
+                TextureFormat::Rg8Unorm,
+            ),
+        }
+    }
+
+    fn material(&self, shape: Shape, pass: Pass) -> FieldMaterial {
+        FieldMaterial {
+            light_open: self.open.clone(),
+            light_rest: self.rest.clone(),
+            light_floor: self.floor.clone(),
+            key: FieldKey { shape, pass },
+        }
+    }
+}
+
+fn read_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png))
         .read_info()
         .expect("the built-in image is valid");
@@ -206,19 +279,8 @@ fn contact_shadow() -> Image {
     let info = reader
         .next_frame(&mut data)
         .expect("the built-in image is valid");
-    let mut image = Image::new(
-        Extent3d {
-            width: info.width,
-            height: info.height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::R8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::linear();
-    image
+    data.truncate(info.buffer_size());
+    (info.width, info.height, data)
 }
 
 struct Layers {
@@ -283,7 +345,7 @@ struct Standing {
 
 pub struct Field {
     render_layers: RenderLayers,
-    contact_shadow: Handle<Image>,
+    light: Light,
     floor: Layers,
     robot_shadow: Entity,
     rest: Vec<Layers>,
@@ -292,10 +354,10 @@ pub struct Field {
 
 impl Field {
     pub fn new(robot: Entity, render_layers: &RenderLayers, world: &mut World) -> Self {
-        let contact_shadow = world.resource_mut::<Assets<Image>>().add(contact_shadow());
+        let light = Light::new(world);
         let mut field = Self {
             render_layers: render_layers.clone(),
-            contact_shadow,
+            light,
             floor: Layers {
                 passes: Vec::new(),
                 shown: Vec::new(),
@@ -333,12 +395,8 @@ impl Field {
         transform: Transform,
         world: &mut World,
     ) -> Entity {
-        let material = world
-            .resource_mut::<Assets<FieldMaterial>>()
-            .add(FieldMaterial {
-                contact_shadow: self.contact_shadow.clone(),
-                key: FieldKey { shape, pass },
-            });
+        let material = self.light.material(shape, pass);
+        let material = world.resource_mut::<Assets<FieldMaterial>>().add(material);
         world
             .spawn((
                 Mesh3d(mesh.clone()),
@@ -354,13 +412,7 @@ impl Field {
 
     pub fn add_model(&mut self, parts: FieldParts, world: &mut World) {
         let materials = Pass::ALL.map(|pass| {
-            let material = FieldMaterial {
-                contact_shadow: self.contact_shadow.clone(),
-                key: FieldKey {
-                    shape: Shape::Structure,
-                    pass,
-                },
-            };
+            let material = self.light.material(Shape::Structure, pass);
             let handle = world.resource_mut::<Assets<FieldMaterial>>().add(material);
             (pass, handle)
         });
@@ -450,7 +502,7 @@ impl Field {
 
     /// `sight` is what the driver has to see, if anything. `warm_up` draws everything, so that
     /// no pipeline is compiled in the middle of a fade. The robot's shadow also fades with the
-    /// robot.
+    /// robot, but not all the way with the field.
     pub fn show(
         &mut self,
         dt: f64,
@@ -476,7 +528,7 @@ impl Field {
                 set_opacity(footprint, footprint_opacity, world);
             }
         }
-        let shadow = opacity * robot_opacity;
+        let shadow = opacity.max(PARKED_SHADOW) * robot_opacity;
         set_visible(self.robot_shadow, shadow > 0.0 || warm_up, world);
         set_opacity(self.robot_shadow, shadow, world);
     }

@@ -3,29 +3,69 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 };
-import package::renderer::look::{CARPET_Y, bump_height, dithered, fogged, from_srgb, light};
+import package::renderer::look::{CARPET_Y, bump_height, clay, dithered, fogged, from_srgb, tone_mapped};
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var contact_shadow: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var contact_shadow_sampler: sampler;
+// Baked by `examples/bake_field_light.rs`: how open each cell of the field is toward +x, -x, +y
+// and -y, then toward +z and -z and how much key light reaches it; and for the carpet alone how
+// open it is to the sky and its key light.
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var light_open: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var light_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_rest: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var light_floor: texture_2d<f32>;
 
-const AMBIENT = 0.42;
+const LIGHT_LOW = vec3<f32>(-9.28, 0.0, -4.44);
+const LIGHT_HIGH = vec3<f32>(9.28, 3.12, 4.44);
+// About a cell, so that a surface does not shade itself.
+const LIGHT_LIFT_M = 0.07;
+// Deepens the baked shade, which counts far hits as only a little shade.
+const OPEN_POWER = 1.6;
+const FLOOR_OPEN_POWER = 2.0;
+// The carpet stays this light at least, even under a structure that has faded away.
+const FLOOR_OPEN_LEAST = 0.5;
+const FLOOR_KEY_LEAST = 0.3;
+
 const GLASS_ALPHA = 0.1;
 // While the field fades, the camera may pass right through it.
 const GONE_AT_M = 0.5;
 const WHOLE_AT_M = 1.5;
 
-const CARPET = vec3<f32>(38.0, 41.0, 45.0) / 255.0;
-const OUTSIDE_RAILS = vec3<f32>(20.0, 22.0, 24.0) / 255.0;
+const CARPET = vec3<f32>(74.0, 77.0, 82.0) / 255.0;
+const OUTSIDE_RAILS = vec3<f32>(40.0, 42.0, 45.0) / 255.0;
 const HALF_FIELD = vec2<f32>(8.27, 4.035);
-const CONTACT_SHADOW_SIZE = vec2<f32>(18.0, 9.0);
-const CONTACT_SHADOW_STRENGTH = 0.75;
 
-const FOOTPRINT = vec3<f32>(52.0, 56.0, 61.0) / 255.0;
+const FOOTPRINT = vec3<f32>(88.0, 91.0, 96.0) / 255.0;
 
 const ROBOT_HALF = 0.438;
 const ROBOT_CORNER = 0.06;
-const ROBOT_SHADOW_ALPHA = 0.85;
+const ROBOT_SHADOW_ALPHA = 0.7;
 const ROBOT_SHADOW_LIFT = 0.006;
+
+fn field_light(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+    let at = world - vec3(0.0, CARPET_Y, 0.0) + normal * LIGHT_LIFT_M;
+    let cell = (at - LIGHT_LOW) / (LIGHT_HIGH - LIGHT_LOW);
+    let uvw = cell.xzy;
+    let a = textureSampleLevel(light_open, light_sampler, uvw, 0.0);
+    let b = textureSampleLevel(light_rest, light_sampler, uvw, 0.0);
+    let n2 = normal * normal;
+    let open = n2.x * select(a.g, a.r, normal.x > 0.0)
+        + n2.y * select(a.a, a.b, normal.y > 0.0)
+        + n2.z * select(b.g, b.r, normal.z > 0.0);
+    return vec2(pow(open, OPEN_POWER), b.b);
+}
+
+fn floor_light(field: vec2<f32>) -> vec2<f32> {
+    let uv = (field - LIGHT_LOW.xz) / (LIGHT_HIGH.xz - LIGHT_LOW.xz);
+    let baked = textureSampleLevel(light_floor, light_sampler, uv, 0.0).rg;
+    let beyond = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
+    let inside = 1.0 - smoothstep(-0.004, 0.0, beyond);
+    let open = mix(FLOOR_OPEN_LEAST, 1.0, pow(baked.r, FLOOR_OPEN_POWER));
+    let key = mix(FLOOR_KEY_LEAST, 1.0, baked.g);
+    return mix(vec2(1.0), vec2(open, key), inside);
+}
+
+fn to_screen(color: vec3<f32>, world: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    return dithered(fogged(tone_mapped(color), world), pixel);
+}
 
 // Whole parts fade through their mesh tag, which holds an opacity.
 fn opacity_of(instance: u32) -> f32 {
@@ -62,14 +102,21 @@ fn structure_vertex(in: StructureVertex) -> StructureFragment {
 
 @fragment
 fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let normal = normalize(in.normal) * select(-1.0, 1.0, is_front);
-    let color = in.tint.rgb * mix(1.0, light(normal, AMBIENT), in.tint.a);
+    var color: vec3<f32>;
+    if in.tint.a > 0.5 {
+        let normal = normalize(in.normal) * select(-1.0, 1.0, is_front);
+        let light = field_light(in.world, normal);
+        color = clay(in.tint.rgb, normal, light.x, light.y);
+    } else {
+        let light = floor_light(in.world.xz);
+        color = clay(in.tint.rgb, vec3(0.0, 1.0, 0.0), light.x, light.y);
+    }
     var opacity = in.opacity;
     @if(GLASS)
     opacity *= GLASS_ALPHA;
     @if(FADING)
     opacity *= smoothstep(GONE_AT_M, WHOLE_AT_M, distance(in.world, view.world_position));
-    return vec4(dithered(fogged(color, in.world), in.clip.xy), opacity);
+    return vec4(to_screen(color, in.world, in.clip.xy), opacity);
 }
 
 struct FlatFragment {
@@ -105,22 +152,22 @@ fn floor_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let field = in.world.xz;
     let beyond = abs(field) - HALF_FIELD;
     let carpet = mix(in.color, in.outside, smoothstep(0.0, 0.02, max(beyond.x, beyond.y)));
-    let shadow = textureSampleLevel(
-        contact_shadow, contact_shadow_sampler, field / CONTACT_SHADOW_SIZE + 0.5, 0.0
-    ).r * CONTACT_SHADOW_STRENGTH;
-    return vec4(dithered(fogged(carpet * (1.0 - shadow), in.world), in.clip.xy), in.opacity);
+    let light = floor_light(field);
+    let color = clay(carpet, vec3(0.0, 1.0, 0.0), light.x, light.y);
+    return vec4(to_screen(color, in.world, in.clip.xy), in.opacity);
 }
 
 @fragment
 fn footprint_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
-    return vec4(fogged(in.color, in.world), in.opacity);
+    let color = clay(in.color, vec3(0.0, 1.0, 0.0), 1.0, 1.0);
+    return vec4(fogged(tone_mapped(color), in.world), in.opacity);
 }
 
 @fragment
 fn robot_shadow_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let corner = abs(in.local) - (ROBOT_HALF - ROBOT_CORNER);
     let from_edge = length(max(corner, vec2<f32>(0.0))) + min(max(corner.x, corner.y), 0.0) - ROBOT_CORNER;
-    let shade = 1.0 - smoothstep(-0.1, 0.34, from_edge);
+    let shade = 1.0 - smoothstep(-0.14, 0.42, from_edge);
     return vec4(vec3<f32>(0.0), shade * shade * ROBOT_SHADOW_ALPHA * in.opacity);
 }
 

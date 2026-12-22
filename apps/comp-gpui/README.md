@@ -356,13 +356,17 @@ color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `Planne
 host sends with `Bridge3d::set_drive` and `set_planned_path`. `drive-sim` feeds them in the spike
 shell, `crates/app/src/robot3d.rs` in the dashboard.
 
-- The dark driving look is computed in `look.wesl` and drawn without tone mapping, so a color in the
-  code is that color on the screen. `look.rs` holds the palette, `camera-rig`'s settings the cameras
-  and the path colors.
+- The look is matte clay: `look.wesl` lights every surface with a soft sky and one high key light,
+  adds it up linear and rolls bright highlights off to white, so a color in the code is close to
+  that color on the screen. `look.rs` holds the palette, `camera-rig`'s settings the cameras and the
+  path colors.
 - A hub, tower, trench or wall fades out as a whole when it blocks the robot, goes down to 12% when
   it stands over the path, and is gone before the camera swings through it. `field_parts.rs` finds
   them by position, so it fits the 2026 field only.
-- `field-contact-shadow.png`, the darker carpet beside structures, is baked from the 2026 field too.
+- `field-light.png` and `field-light-floor.png` hold how much sky and key light reaches each place
+  on the field, which gives the soft shade beside and under structures. They are baked from the
+  2026 field by `cargo run --release -p renderer --example bake_field_light -- models/light/field.glb`
+  in about a minute, and have to be baked again when the field model changes.
 - The path is 0.70 m wide and narrows as it fades out at its far end.
   It starts where the robot covers both corners of its square end, and narrower if the robot is
   beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next in about 0.15 s;

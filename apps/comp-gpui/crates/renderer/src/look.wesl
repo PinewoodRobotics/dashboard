@@ -1,16 +1,25 @@
-// The look of the heads-up view while driving, shared by everything in it. Colors go to the
-// screen exactly as computed: nothing here is tone mapped.
+// The look of the heads-up view while driving, shared by everything in it: matte clay under a
+// soft sky and one high key light. Light is added up linear and then tone mapped for the screen.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 
 const KEY_DIRECTION = vec3<f32>(0.336861, 0.842152, 0.421076);
-const KEY = 0.55;
+const KEY = vec3<f32>(0.62, 0.6, 0.56);
+// Light that comes around the side of a form, as from a large soft light.
+const KEY_WRAP = 0.3;
+const SKY = vec3<f32>(0.47, 0.5, 0.55);
+const GROUND = vec3<f32>(0.13, 0.13, 0.135);
+const EXPOSURE = 1.0;
+
+// The flat light of the others' markers, which are not clay.
 const FILL_DIRECTION = vec3<f32>(-0.683763, 0.569803, -0.455842);
 const FILL = 0.18;
+const KEY_FLAT = 0.55;
 
-const BACKGROUND = vec3<f32>(0.0);
-const FOG_START_M = 5.5;
-const FOG_END_M = 17.0;
+// sRGB #1e2023, as the screen shows it.
+const BACKGROUND = vec3<f32>(0.0129, 0.0144, 0.0168);
+const FOG_START_M = 13.0;
+const FOG_END_M = 40.0;
 
 const CARPET_Y = -0.053;
 
@@ -24,8 +33,32 @@ fn from_srgb(color: vec3<f32>) -> vec3<f32> {
 
 fn light(normal: vec3<f32>, ambient: f32) -> f32 {
     return ambient
-        + KEY * max(dot(normal, KEY_DIRECTION), 0.0)
+        + KEY_FLAT * max(dot(normal, KEY_DIRECTION), 0.0)
         + FILL * max(dot(normal, FILL_DIRECTION), 0.0);
+}
+
+// `open` is how much of the sky a surface sees, `key` how much of the key light reaches it.
+fn clay(albedo: vec3<f32>, normal: vec3<f32>, open: f32, key: f32) -> vec3<f32> {
+    let sky = mix(GROUND, SKY, 0.5 + 0.5 * normal.y) * open;
+    let facing = max((dot(normal, KEY_DIRECTION) + KEY_WRAP) / (1.0 + KEY_WRAP), 0.0);
+    return albedo * (sky + KEY * facing * key);
+}
+
+// The shoulder of Khronos PBR Neutral, without its toe: colors stay true up to bright highlights,
+// which roll off to white instead of clipping, and dark colors are not pushed down.
+fn tone_mapped(color: vec3<f32>) -> vec3<f32> {
+    let start = 0.76;
+    let desaturation = 0.15;
+    var c = color * EXPOSURE;
+    let peak = max(c.r, max(c.g, c.b));
+    if peak < start {
+        return c;
+    }
+    let d = 1.0 - start;
+    let new_peak = 1.0 - d * d / (peak + d - start);
+    c *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(c, vec3<f32>(new_peak), g);
 }
 
 fn fogged(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {

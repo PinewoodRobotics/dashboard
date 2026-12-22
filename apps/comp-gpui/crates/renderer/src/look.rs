@@ -1,5 +1,5 @@
-//! The colors and draw order of the heads-up view while driving. Its light, fog and floor are in
-//! `look.wesl` and `field.wesl`.
+//! The colors and draw order of the heads-up view. Its light, fog and floor are in `look.wesl` and
+//! `field.wesl`.
 
 use bevy::prelude::*;
 
@@ -19,19 +19,23 @@ pub const OTHERS_SORT_BIAS: f32 = -1.5e4;
 pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
 pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
 
-const FIELD_DARKEST: [u8; 3] = [0x3a, 0x3e, 0x43];
-const FIELD_LIGHTEST: [u8; 3] = [0x8b, 0x91, 0x98];
-const FIELD_RED: [u8; 3] = [0x7a, 0x3b, 0x3d];
-const FIELD_BLUE: [u8; 3] = [0x3a, 0x53, 0x84];
-const TAPE_WHITE: [u8; 3] = [0x4a, 0x4f, 0x55];
-const TAPE_BLACK: [u8; 3] = [0x1d, 0x20, 0x23];
-const TAPE_RED: [u8; 3] = [0x5c, 0x30, 0x32];
-const TAPE_BLUE: [u8; 3] = [0x2c, 0x3e, 0x60];
+const FIELD_DARKEST: [u8; 3] = [0xa6, 0xa3, 0x9e];
+const FIELD_LIGHTEST: [u8; 3] = [0xda, 0xd7, 0xd1];
+const FIELD_RED: [u8; 3] = [0xbc, 0x48, 0x42];
+const FIELD_BLUE: [u8; 3] = [0x44, 0x6c, 0xc0];
+const TAPE_WHITE: [u8; 3] = [0xa4, 0xaa, 0xb2];
+const TAPE_BLACK: [u8; 3] = [0x3a, 0x3e, 0x44];
+const TAPE_RED: [u8; 3] = [0x9c, 0x4a, 0x46];
+const TAPE_BLUE: [u8; 3] = [0x45, 0x62, 0x9c];
 
-const ROBOT_SATURATION: f32 = 0.25;
-const ROBOT_DARKEST: f32 = 0.1;
-const ROBOT_LIGHTEST: f32 = 0.93;
+const ROBOT_SATURATION: f32 = 0.2;
+const ROBOT_DARKEST: f32 = 0.3;
+const ROBOT_LIGHTEST: f32 = 0.92;
 const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
+/// Behind the robot and the field, and what the field fades into far away: `BACKGROUND` of
+/// `look.wesl`.
+pub const BACKGROUND: Color = Color::srgb_u8(0x1e, 0x20, 0x23);
+
 /// The brand green, `theme::BRAND_GREEN` of the app.
 pub const BUMPER: [u8; 3] = [0x55, 0xe6, 0x00];
 

@@ -11,14 +11,14 @@ use protocol::{
 use crate::centerline::Pose;
 use crate::field::Field;
 use crate::ground::Stance;
-use crate::look::CARPET_Y;
+use crate::look::{BACKGROUND, CARPET_Y};
 use crate::model::{Model, ModelKey};
 use crate::others::OtherRobots;
 use crate::path_line::PathLine;
 use crate::robot_look::RobotLooks;
 use crate::sight::Sight;
 use crate::stage::{self, Shot, StageKind};
-use crate::view::{CLEAR_COLOR, WARM_UP_FRAMES};
+use crate::view::WARM_UP_FRAMES;
 
 /// Half the bumper, and heights above the carpet between which the robot should be seen.
 const ROBOT_HALF_M: f64 = 0.4;
@@ -187,7 +187,7 @@ impl HeadsUp {
             },
             fov_y_deg: view.fov_y_deg as f32,
             ambient: stage::ambient(StageKind::Robot),
-            background: CLEAR_COLOR.mix(&Color::BLACK, driving),
+            background: BACKGROUND,
         }
     }
 
