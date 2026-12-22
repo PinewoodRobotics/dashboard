@@ -4,7 +4,7 @@ use dash_core::settings::connection::{
 use gpui_kit::*;
 
 use super::TouchScreen;
-use super::settings_tab::{header, info_box, page};
+use super::settings_tab::{Tone, header, info_box, page};
 use crate::mock::{ConnectionSettings, MockData};
 use crate::settings;
 use crate::widgets::{Button, ButtonStyle, Slider, TextInput};
@@ -220,8 +220,10 @@ pub(super) fn render(
         ("settings-page", key),
         connected,
         header(
-            "Connection Settings",
-            Some((ok, SharedString::from(status_text))),
+            Some((
+                if ok { Tone::Good } else { Tone::Bad },
+                SharedString::from(status_text),
+            )),
             buttons,
         ),
         sections,

@@ -2,14 +2,12 @@ use dash_core::settings::connection::follow;
 use dash_core::settings::{RENDER_SCALES, VisualSettings, WindowsSettings};
 use gpui_kit::*;
 
-use super::settings_tab::{header, info_box, page};
+use super::settings_tab::{Tone, header, info_box, page};
 use super::{SettingsPage, TabId, TouchScreen, TouchStart};
 use crate::mock::MockData;
 use crate::settings;
 use crate::theme::{ZINC_400, u};
-use crate::widgets::{
-    Button, ButtonStyle, Selector, SelectorOption, Slider, SliderHint,
-};
+use crate::widgets::{Button, ButtonStyle, Selector, SelectorOption, Slider, SliderHint};
 use crate::windows;
 
 const SCALE_HINTS: [(f32, &str); 4] = [
@@ -50,7 +48,10 @@ fn same(a: &Draft, b: &Draft) -> bool {
         && (a.visual.render_scale - b.visual.render_scale).abs() < 1e-4
 }
 
-fn edit<T: 'static>(state: &Entity<DraftState>, f: fn(&mut Draft, T)) -> impl Fn(T, &mut App) + 'static {
+fn edit<T: 'static>(
+    state: &Entity<DraftState>,
+    f: fn(&mut Draft, T),
+) -> impl Fn(T, &mut App) + 'static {
     let state = state.clone();
     move |v, cx| {
         state.update(cx, |s, cx| {
@@ -183,11 +184,31 @@ pub(super) fn render(
     state.update(cx, |s, _| {
         let (d, b) = (&mut s.draft, &s.base);
         let (v, w) = (&saved.visual, &saved.windows);
-        follow(&mut d.visual.backdrop_blur, &b.visual.backdrop_blur, &v.backdrop_blur);
-        follow(&mut d.visual.render_scale, &b.visual.render_scale, &v.render_scale);
-        follow(&mut d.visual.stick_leds, &b.visual.stick_leds, &v.stick_leds);
-        follow(&mut d.windows.hud_screen, &b.windows.hud_screen, &w.hud_screen);
-        follow(&mut d.windows.touch_screen, &b.windows.touch_screen, &w.touch_screen);
+        follow(
+            &mut d.visual.backdrop_blur,
+            &b.visual.backdrop_blur,
+            &v.backdrop_blur,
+        );
+        follow(
+            &mut d.visual.render_scale,
+            &b.visual.render_scale,
+            &v.render_scale,
+        );
+        follow(
+            &mut d.visual.stick_leds,
+            &b.visual.stick_leds,
+            &v.stick_leds,
+        );
+        follow(
+            &mut d.windows.hud_screen,
+            &b.windows.hud_screen,
+            &w.hud_screen,
+        );
+        follow(
+            &mut d.windows.touch_screen,
+            &b.windows.touch_screen,
+            &w.touch_screen,
+        );
         s.base = saved.clone();
     });
     let draft = state.read(cx).draft.clone();
@@ -335,16 +356,27 @@ pub(super) fn render(
     ];
 
     let diagnostics = vec![
-        Button::new(("visual-touch-test", key), "Touch Test", ButtonStyle::Outline)
-            .on_tap(|_, cx| crate::touch_test::open_all(cx))
-            .into_any_element(),
+        Button::new(
+            ("visual-touch-test", key),
+            "Touch Test",
+            ButtonStyle::Outline,
+        )
+        .on_tap(|_, cx| crate::touch_test::open_all(cx))
+        .into_any_element(),
         info_box("Renderer", renderer_rows(&data, window, cx)).into_any_element(),
     ];
 
     page(
         ("visual-page", key),
         data.nt_connected(),
-        header("Visual Settings", None, vec![reset, save]),
+        header(
+            Some(if has_changes {
+                (Tone::Warn, "Unsaved changes".into())
+            } else {
+                (Tone::Quiet, "All changes saved".into())
+            }),
+            vec![reset, save],
+        ),
         vec![
             ("Rendering", rendering),
             ("Displays", displays),

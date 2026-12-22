@@ -3,8 +3,8 @@ use gpui_kit::*;
 
 use super::{SettingsPage, TouchScreen, connection_tab, updates_tab, visual_tab};
 use crate::theme::{
-    ACCENT, BLACK, CARD, ERROR, HAIRLINE, MONO, PANEL, SELECTED_FILL, TOUCH_DESIGN, WHITE,
-    ZINC_100, ZINC_500, touch_weight, u,
+    ACCENT, BLACK, CARD, ERROR, HAIRLINE, MONO, PANEL, SELECTED_FILL, TOUCH_DESIGN, WHITE, YELLOW,
+    ZINC_100, ZINC_400, ZINC_500, u,
 };
 use crate::widgets::{Axis2, PILL_SPACE, Scroll, label, on_tap, press_state, tappable, tracked};
 
@@ -107,8 +107,27 @@ pub(super) fn page(
         )
 }
 
-/// SettingsHeader.tsx.
-pub fn header(title: &str, status: Option<(bool, SharedString)>, buttons: Vec<AnyElement>) -> Div {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Bad,
+    Warn,
+    Quiet,
+}
+
+impl Tone {
+    pub fn color(self) -> Rgba {
+        match self {
+            Tone::Good => ACCENT,
+            Tone::Bad => ERROR,
+            Tone::Warn => YELLOW,
+            Tone::Quiet => ZINC_400,
+        }
+    }
+}
+
+/// SettingsHeader.tsx without its title, which the tab bar already shows.
+pub fn header(status: Option<(Tone, SharedString)>, buttons: Vec<AnyElement>) -> Div {
     div()
         .flex_none()
         .flex()
@@ -119,32 +138,14 @@ pub fn header(title: &str, status: Option<(bool, SharedString)>, buttons: Vec<An
         .py(u(20.))
         .border_b(u(2.))
         .border_color(HAIRLINE)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(u(10.))
-                .child(
-                    div()
-                        .font_weight(touch_weight(600))
-                        .text_size(u(28.))
-                        .line_height(u(28.))
-                        .text_color(WHITE)
-                        .whitespace_nowrap()
-                        .child(title.to_owned()),
-                )
-                .when_some(status, |d, (ok, text)| {
-                    let color = if ok { ACCENT } else { ERROR };
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(8.))
-                            .child(div().flex_none().size(u(10.)).rounded_full().bg(color))
-                            .child(label(text, 14., 600, color).line_height(u(20.))),
-                    )
-                }),
-        )
+        .child(div().flex().items_center().gap(u(10.)).min_w_0().when_some(
+            status,
+            |d, (tone, text)| {
+                let color = tone.color();
+                d.child(div().flex_none().size(u(12.)).rounded_full().bg(color))
+                    .child(label(text, 18., 600, color).line_height(u(24.)))
+            },
+        ))
         .child(
             div()
                 .flex()
