@@ -82,7 +82,15 @@ impl FsdService {
         let before: Vec<i64> = self.commands.pending().map(|t| t.nonce).collect();
         let d = self.data.read(cx);
         self.commands.update(&d.dash, d.now_us());
-        if self.commands.pending().count() != before.len() {
+        let mut settled = false;
+        for t in before.iter().filter_map(|&n| self.commands.get(n)) {
+            if t.status != CommandStatus::Pending {
+                settled = true;
+                let (name, args) = (t.command.name(), t.command.args().join(" "));
+                eprintln!("comp-gpui: {name} {args}: {:?}", t.status);
+            }
+        }
+        if settled {
             cx.notify();
         }
     }
