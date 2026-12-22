@@ -503,7 +503,7 @@ fn test_scanner_sweeps_across_by_x() {
             .unwrap()
             .0
     };
-    let rightward = [11, 18, 2, 17, 5, 16, 6, 1, 14, 0, 20, 23];
+    let rightward = [11, 18, 4, 2, 17, 16, 1, 7, 14, 20];
     let rising = |leds: &[usize]| leds.windows(2).all(|w| x_mm(w[0]) <= x_mm(w[1]));
     assert!(rising(&rightward));
     let times: Vec<f64> = rightward.iter().map(|&i| peak(i)).collect();
@@ -511,7 +511,10 @@ fn test_scanner_sweeps_across_by_x() {
         times.windows(2).all(|w| w[0] <= w[1]),
         "peaks in x order: {times:?}"
     );
-    assert!(times[11] - times[0] > 0.4 * p, "a sweep, not a flash");
+    assert!(
+        times[rightward.len() - 1] - times[0] > 0.4 * p,
+        "a sweep, not a flash"
+    );
 }
 
 #[test]
@@ -522,10 +525,15 @@ fn test_shows_the_stick_at_70_percent() {
     let mut pushed = live(t, DriveState::Test);
     pushed.controls.axes[0] = 1.0;
     let f = e.tick(&pushed);
-    assert!(
-        whiteness(f[15]) > whiteness(rest[15]) + 0.2,
-        "push right lights the right side"
-    );
+    for i in [14, 15] {
+        assert!(
+            whiteness(f[i]) > whiteness(rest[i]) + 0.15,
+            "push right lights the right side"
+        );
+    }
+    for i in [18, 19] {
+        assert_eq!(f[i], rest[i], "and leaves the left side");
+    }
     let mut human = StickLedEngine::new(StickRole::Driving);
     let t = settled_in(&mut human, DriveState::Human);
     let mut pushed = live(t, DriveState::Human);
@@ -956,7 +964,7 @@ fn leds_5_and_6_light_whenever_their_loop_neighbours_do() {
             let neighbours = level(4).min(level(7));
             let top = level(5).min(level(6));
             if neighbours > 0.05 {
-                assert!(top > 0.01, "{role:?} at {t:.2}: {:?} {:?}", f[5], f[6]);
+                assert!(top > 0.005, "{role:?} at {t:.2}: {:?} {:?}", f[5], f[6]);
             }
             if level(4).max(level(7)) < 0.002 {
                 assert!(

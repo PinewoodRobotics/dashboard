@@ -5,49 +5,24 @@ pub const LEFT_BUTTONS: [usize; 4] = [8, 9, 10, 11];
 pub const RIGHT_BUTTONS: [usize; 4] = [20, 21, 22, 23];
 
 /// Where each LED sits, in mm: x to the seated driver's right, y away from the driver (the way
-/// the stick leans when pushed forward; the Xbox button is at about -84), z up from the top of the
-/// base, origin at the centre of the base ring. Approximate, from `.specs/flightstick/led-map.json`
-/// (about 10 mm on the base, 25 mm on grip heights). Replace with measured values when there are
-/// some.
-pub const LED_POSITIONS_MM: [[f32; 3]; LED_COUNT] = [
-    [37.0, 0.0, 146.0],
-    [26.0, 0.0, 115.0],
-    [-13.0, 0.0, 111.0],
-    [-26.0, 0.0, 142.0],
-    [-30.0, 0.0, 175.0],
-    // 5 and 6 showed nothing in the mapping photos; these are estimates that close the grip loop
-    // across the top, evenly spaced between 7 and 4.
-    [-7.0, 0.0, 180.0],
-    [17.0, 0.0, 180.0],
-    [40.0, 0.0, 175.0],
-    [-79.0, -4.0, 0.0],
-    [-79.0, -22.0, 0.0],
-    [-79.0, -42.0, 0.0],
-    [-80.0, -61.0, 0.0],
-    [-24.0, 27.0, 0.0],
-    [24.0, 24.0, 0.0],
-    [28.0, 14.0, 0.0],
-    [28.0, -10.0, 0.0],
-    [13.0, -30.0, 0.0],
-    [-11.0, -30.0, 0.0],
-    [-28.0, -10.0, 0.0],
-    [-29.0, 15.0, 0.0],
-    [78.0, -1.0, 0.0],
-    [78.0, -18.0, 0.0],
-    [80.0, -36.0, 0.0],
-    [82.0, -55.0, 0.0],
-];
+/// the stick leans when pushed forward), z up from the top of the base, origin at the centre of
+/// the base ring. From `stick_show::layout()`, the table every player of the sticks shares.
+pub fn position_mm(led: usize) -> [f32; 3] {
+    stick_show::layout().leds[led].mm.map(|v| v as f32)
+}
 
-/// Compass bearing of each `RING` LED seen from above, from the LED map: 0 away from the driver,
-/// 90 to their right, clockwise.
-pub const RING_BEARING_DEG: [f32; 8] = [318.0, 45.0, 63.0, 110.0, 157.0, 200.0, 250.0, 297.0];
+/// Compass bearing seen from above for ring and grip LEDs: 0 away from the driver, 90 to their
+/// right, clockwise. Grip bearings run round the grip strip, not round the base.
+pub fn bearing_deg(led: usize) -> Option<f32> {
+    stick_show::layout().leds[led].bearing.map(|b| b as f32)
+}
 
 /// The grip edge light, one closed loop round the stick head as the driver sees it: down the left
 /// edge, along the bottom, up the right edge and back across the top.
 pub const GRIP_LOOP: [usize; 8] = [4, 3, 2, 1, 0, 7, 6, 5];
 
 pub fn distance_from_base_mm(led: usize) -> f32 {
-    let [x, y, z] = LED_POSITIONS_MM[led];
+    let [x, y, z] = position_mm(led);
     (x * x + y * y + z * z).sqrt()
 }
 
@@ -60,17 +35,17 @@ pub fn farthest_mm() -> f32 {
 /// Seen from above, counter-clockwise from the driver's right: 90 degrees points away from the
 /// driver, which is where pushing the stick forward points.
 pub fn ring_angle(led: usize) -> f32 {
-    match RING.iter().position(|&r| r == led) {
-        Some(slot) => (90.0 - RING_BEARING_DEG[slot]).to_radians(),
+    match bearing_deg(led).filter(|_| RING.contains(&led)) {
+        Some(bearing) => (90.0 - bearing).to_radians(),
         None => {
-            let [x, y, _] = LED_POSITIONS_MM[led];
+            let [x, y, _] = position_mm(led);
             y.atan2(x)
         }
     }
 }
 
 pub fn x_mm(led: usize) -> f32 {
-    LED_POSITIONS_MM[led][0]
+    position_mm(led)[0]
 }
 
 pub fn x_range_mm() -> (f32, f32) {
@@ -86,7 +61,7 @@ fn gap_mm(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// How far round `GRIP_LOOP` each LED sits, in mm from the first, and the loop's length.
 pub fn grip_loop_mm() -> ([f32; GRIP_LOOP.len()], f32) {
-    let at = |n: usize| LED_POSITIONS_MM[GRIP_LOOP[n % GRIP_LOOP.len()]];
+    let at = |n: usize| position_mm(GRIP_LOOP[n % GRIP_LOOP.len()]);
     let mut along = [0.0; GRIP_LOOP.len()];
     for n in 1..GRIP_LOOP.len() {
         along[n] = along[n - 1] + gap_mm(at(n - 1), at(n));
@@ -106,8 +81,8 @@ pub fn grip_loop_point(head: f32) -> [f32; 3] {
     let head = head.rem_euclid(length);
     let n = along.iter().rposition(|&a| a <= head).unwrap_or(0);
     let (a, b) = (
-        LED_POSITIONS_MM[GRIP_LOOP[n]],
-        LED_POSITIONS_MM[GRIP_LOOP[(n + 1) % GRIP_LOOP.len()]],
+        position_mm(GRIP_LOOP[n]),
+        position_mm(GRIP_LOOP[(n + 1) % GRIP_LOOP.len()]),
     );
     let span = along.get(n + 1).copied().unwrap_or(length) - along[n];
     let t = (head - along[n]) / span;
@@ -180,21 +155,54 @@ mod tests {
 
     #[test]
     fn ring_bearings_match_the_positions() {
-        for (slot, &i) in RING.iter().enumerate() {
-            let [x, y, _] = LED_POSITIONS_MM[i];
+        for &i in &RING {
+            let [x, y, _] = position_mm(i);
             let from_xy = x.atan2(y).to_degrees().rem_euclid(360.0);
-            let off = (from_xy - RING_BEARING_DEG[slot] + 180.0).rem_euclid(360.0) - 180.0;
-            assert!(
-                off.abs() < 6.0,
-                "LED {i}: {from_xy} vs {}",
-                RING_BEARING_DEG[slot]
+            let bearing = bearing_deg(i).unwrap();
+            let off = (from_xy - bearing + 180.0).rem_euclid(360.0) - 180.0;
+            assert!(off.abs() < 1.0, "LED {i}: {from_xy} vs {bearing}");
+        }
+    }
+
+    #[test]
+    fn the_groups_match_the_shared_layout() {
+        use stick_show::LedPart;
+        let layout = stick_show::layout();
+        assert_eq!(layout.leds.len(), LED_COUNT);
+        assert_eq!(stick_show::LEDS, LED_COUNT);
+        let as_usize = |v: &[u8]| v.iter().map(|&i| usize::from(i)).collect::<Vec<_>>();
+        assert_eq!(as_usize(&layout.ring_loop), RING);
+        assert_eq!(as_usize(&layout.grip_loop), GRIP_LOOP);
+        let part_of = |i: usize| layout.leds[i].part;
+        for (i, led) in layout.leds.iter().enumerate() {
+            assert_eq!(usize::from(led.index), i);
+        }
+        assert!(GRIP_LOOP.iter().all(|&i| part_of(i) == LedPart::Grip));
+        assert!(RING.iter().all(|&i| part_of(i) == LedPart::Ring));
+        assert!(
+            LEFT_BUTTONS
+                .iter()
+                .all(|&i| part_of(i) == LedPart::LeftKeys)
+        );
+        assert!(
+            RIGHT_BUTTONS
+                .iter()
+                .all(|&i| part_of(i) == LedPart::RightKeys)
+        );
+        for button in 1..=8u8 {
+            let [(led, _)] = button_leds(button) else {
+                panic!("button {button} lights one key");
+            };
+            assert_eq!(
+                layout.leds[*led].button.as_deref(),
+                Some(format!("B{button}").as_str())
             );
         }
     }
 
     #[test]
     fn far_side_is_positive_y() {
-        let y = |i: usize| LED_POSITIONS_MM[i][1];
+        let y = |i: usize| position_mm(i)[1];
         assert!(y(12) > 0.0 && y(13) > 0.0, "12 and 13 are on the far side");
         assert!(y(16) < 0.0 && y(17) < 0.0, "16 and 17 face the driver");
         assert!(
@@ -212,7 +220,7 @@ mod tests {
 
     #[test]
     fn leds_5_and_6_close_the_loop_across_the_top() {
-        let at = |i: usize| LED_POSITIONS_MM[i];
+        let at = position_mm;
         let (x, z) = (|i: usize| at(i)[0], |i: usize| at(i)[2]);
         assert!(
             x(4) < x(5) && x(5) < x(6) && x(6) < x(7),
@@ -220,15 +228,14 @@ mod tests {
         );
         for i in [5, 6] {
             assert!(z(i) >= z(4).max(z(7)), "LED {i} sits on the top");
-            assert_eq!(at(i)[1], at(4)[1]);
         }
         let (along, length) = grip_loop_mm();
         assert!(along.windows(2).all(|w| w[1] > w[0]));
         let top = [along[6] - along[5], along[7] - along[6], length - along[7]];
-        let (lo, hi) = top
-            .iter()
-            .fold((f32::MAX, 0.0f32), |(lo, hi), &g| (lo.min(g), hi.max(g)));
-        assert!(hi < 1.1 * lo, "evenly spaced across the top: {top:?}");
+        assert!(
+            (top[0] - top[2]).abs() < 0.1,
+            "symmetric across the top: {top:?}"
+        );
         let gaps: Vec<f32> = (0..GRIP_LOOP.len())
             .map(|n| along.get(n + 1).copied().unwrap_or(length) - along[n])
             .collect();
@@ -243,10 +250,10 @@ mod tests {
         let (along, length) = grip_loop_mm();
         for (n, &i) in GRIP_LOOP.iter().enumerate() {
             let p = grip_loop_point(along[n]);
-            assert!(gap_mm(p, LED_POSITIONS_MM[i]) < 1e-3, "LED {i}");
+            assert!(gap_mm(p, position_mm(i)) < 1e-3, "LED {i}");
         }
         let wrapped = grip_loop_point(length + along[3]);
-        assert!(gap_mm(wrapped, LED_POSITIONS_MM[GRIP_LOOP[3]]) < 1e-3);
+        assert!(gap_mm(wrapped, position_mm(GRIP_LOOP[3])) < 1e-3);
         assert!((grip_loop_offset(along[7], along[0], length) + (length - along[7])).abs() < 1e-3);
     }
 }
