@@ -128,10 +128,10 @@ impl Default for RigSettings {
             spin_smoothing_s: 0.1,
 
             peek_rad_per_px: PI / 515.0,
-            peek_polar: [0.1, FRAC_PI_2 - 0.05],
-            peek_stretch: 0.06,
-            peek_stretch_stiffness: 2.0,
-            peek_settle_s: 0.35,
+            peek_polar: [0.26, FRAC_PI_2 - 0.24],
+            peek_stretch: 0.21,
+            peek_stretch_stiffness: 1.5,
+            peek_settle_s: 0.45,
             // The minimap's 2 to 11.05 m around its 6.525 m follow camera.
             driving_zoom: [2.0 / 6.525, 11.05 / 6.525],
             parked_zoom: [0.5 / parked_distance, 4.0 / parked_distance],

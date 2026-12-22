@@ -158,11 +158,15 @@ fn dragging_down_raises_the_camera_and_up_stretches_past_the_floors_limit_and_ba
     let home = settled(parked());
     let mut sim = Sim::new(60.0, parked());
     sim.drag(10.0 / 60.0, 0.0, -100.0, parked());
-    let stretched = pitch(sim.off(&home)) - 2.99;
-    let most = RigSettings::default().peek_stretch.to_degrees();
-    assert!(stretched > 0.3 && stretched < most, "{stretched}");
+    let s = RigSettings::default();
+    let limit = (s.peek_polar[1] - s.parked.polar).max(0.0).to_degrees();
+    let stretched = pitch(sim.off(&home)) - limit;
+    assert!(
+        stretched > 0.3 && stretched < s.peek_stretch.to_degrees(),
+        "{stretched}"
+    );
     sim.up(1);
-    let rows = [(400.0, 2.99), (1000.0, 2.99), (1600.0, 0.0)];
+    let rows = [(400.0, limit), (1000.0, limit), (1600.0, 0.0)];
     assert_original(&mut sim, pitch, &rows, parked());
 }
 
@@ -899,23 +903,36 @@ fn polar(v: &camera_rig::CameraView) -> f64 {
     ((v.position.y - v.target.y) / v.position.distance_to(v.target)).acos()
 }
 
-/// Towards the floor in the parked view and the top in the human one: the
-/// mode, which way the finger goes and the limit's polar angle.
-fn edges() -> [(Mode, f64, f64); 2] {
+/// Towards the floor in the parked view, which rests past that limit, and in
+/// the human one, and the top in the human one: the mode, which way the finger
+/// goes and the limit's polar angle.
+fn edges() -> [(Mode, f64, f64); 3] {
     let s = RigSettings::default();
     [
-        (Mode::Parked, -1.0, s.peek_polar[1]),
+        (Mode::Parked, -1.0, s.peek_polar[1].max(s.parked.polar)),
+        (Mode::Human, -1.0, s.peek_polar[1]),
         (Mode::Human, 1.0, s.peek_polar[0]),
     ]
 }
 
 /// Finger 1 goes `px` pixels outwards at 1000 px/s, then stays down; how far
-/// past the limit the view is after each 1 ms frame.
+/// past the limit the view is after each 1 ms frame. A view resting at the
+/// limit is first turned inwards, so that it reaches the limit at full speed.
 fn push(sim: &mut Sim, i: RigInput, dy: f64, limit: f64, px: u32) -> Vec<f64> {
     sim.down(1, 0.0, 0.0);
-    (1..=px)
+    let lead = if (polar(&sim.view) - limit).abs() < 1e-6 {
+        150
+    } else {
+        0
+    };
+    for n in 1..=lead {
+        sim.slide(1, 0.0, -dy * f64::from(n));
+        sim.frame(i);
+    }
+    let start = -dy * f64::from(lead);
+    (1..=px + lead)
         .map(|n| {
-            sim.slide(1, 0.0, dy * f64::from(n));
+            sim.slide(1, 0.0, start + dy * f64::from(n));
             (polar(&sim.frame(i)) - limit) * -dy
         })
         .collect()
@@ -1061,11 +1078,11 @@ fn a_stretch_and_its_return_are_the_same_at_any_frame_rate() {
     for fps in [120.0, 240.0] {
         for (n, (a, b)) in reference.iter().zip(path(fps)).enumerate() {
             // Touches reported less often than frames are drawn arrive late on
-            // average, which shows most before the limit is reached.
+            // average, which shows most while the finger moves.
             let [yaw, pitch] = match n {
                 0..6 => [1.2, 0.5],
-                6..30 => [1.2, 0.04],
-                30..90 => [0.2, 0.005],
+                6..30 => [1.2, 0.1],
+                30..90 => [0.2, 0.015],
                 _ => [0.002, 1e-6],
             };
             assert!(
@@ -1073,6 +1090,6 @@ fn a_stretch_and_its_return_are_the_same_at_any_frame_rate() {
                 "{a:?} at 60 fps, {b:?} at {fps}, {n} frames in"
             );
         }
-        assert!(reference[29][1] > 3.5, "stretched when let go");
+        assert!(reference[29][1] > 3.0, "stretched when let go");
     }
 }
