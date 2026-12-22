@@ -4,12 +4,16 @@
 
 use std::time::Duration;
 
+use dash_core::dash::wire::Period;
+use dash_core::dash::{ClockView, DriveState};
 use dash_core::update::{
     self, BuildInfo, Config, Refused, Relaunch, Startup, UpdateState, Updater,
 };
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui_kit::*;
+
+use crate::mock::MockData;
 
 /// How long a fresh update has to stay up to count as working.
 const CONFIRM_AFTER: Duration = Duration::from_secs(15);
@@ -133,10 +137,85 @@ pub fn rollback(can_install: bool, cx: &App) -> Result<(), Refused> {
     updater(cx)?.rollback(can_install)
 }
 
+/// Why installing or rolling back has to wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocker {
+    RobotEnabled,
+    MatchInProgress,
+}
+
+impl Blocker {
+    pub fn text(self) -> &'static str {
+        match self {
+            Blocker::RobotEnabled => "Robot is enabled",
+            Blocker::MatchInProgress => "Match in progress",
+        }
+    }
+}
+
+pub fn blocker(drive: Option<DriveState>, clock: Option<ClockView>) -> Option<Blocker> {
+    if drive.is_some_and(DriveState::is_enabled) {
+        return Some(Blocker::RobotEnabled);
+    }
+    clock
+        .filter(|c| matches!(c.period, Period::Auto | Period::Teleop) && c.left_s > 0.0)
+        .map(|_| Blocker::MatchInProgress)
+}
+
+/// `None` is the `can_install` of [`install_and_restart`] and [`rollback`].
+pub fn install_blocker(data: &MockData) -> Option<Blocker> {
+    blocker(data.drive.state, data.dash.clock_view())
+}
+
 /// Calls `f` after every change of [`state`], [`has_previous`] or [`previous_build`].
 pub fn observe<T: 'static>(
     cx: &mut Context<T>,
     f: impl FnMut(&mut T, &mut Context<T>) + 'static,
 ) -> Subscription {
     cx.observe_global::<Updates>(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use dash_core::dash::wire::Period;
+    use dash_core::dash::{ClockView, DriveState};
+
+    use super::{Blocker, blocker};
+
+    fn clock(period: Period, left_s: f64, running: bool) -> Option<ClockView> {
+        Some(ClockView {
+            period,
+            left_s,
+            running,
+            estimated: false,
+        })
+    }
+
+    #[test]
+    fn installs_wait_for_a_disabled_robot_outside_a_match() {
+        assert_eq!(blocker(None, None), None);
+        assert_eq!(blocker(Some(DriveState::Parked), None), None);
+        assert_eq!(blocker(Some(DriveState::Estop), None), None);
+        for on in [
+            DriveState::Human,
+            DriveState::Auto,
+            DriveState::Fsd,
+            DriveState::Test,
+        ] {
+            assert_eq!(blocker(Some(on), None), Some(Blocker::RobotEnabled));
+        }
+        assert_eq!(
+            blocker(Some(DriveState::Hold), clock(Period::Teleop, 4.0, false)),
+            Some(Blocker::MatchInProgress)
+        );
+        assert_eq!(
+            blocker(None, clock(Period::Auto, 12.0, true)),
+            Some(Blocker::MatchInProgress)
+        );
+        assert_eq!(
+            blocker(Some(DriveState::Parked), clock(Period::Teleop, 0.0, false)),
+            None
+        );
+        assert_eq!(blocker(None, clock(Period::None, 30.0, false)), None);
+    }
 }

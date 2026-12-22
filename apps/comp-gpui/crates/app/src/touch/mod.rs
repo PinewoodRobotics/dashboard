@@ -83,6 +83,7 @@ impl TouchScreen {
     pub fn new(data: Entity<MockData>, start: TouchStart, cx: &mut Context<Self>) -> Self {
         cx.observe(&data, |_, _, cx| cx.notify()).detach();
         crate::settings::observe(cx, Self::follow_layout).detach();
+        crate::updates::observe(cx, |_, cx| cx.notify()).detach();
         let mut this = Self {
             data,
             state: LayoutState::default(),

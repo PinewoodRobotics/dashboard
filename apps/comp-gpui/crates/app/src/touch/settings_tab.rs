@@ -224,8 +224,8 @@ fn tab_bar(
 }
 
 /// One app for Connection, Visual and Updates. Keyed state lives only while it
-/// is used every frame, so both drafts are taken here whichever tab shows, or
-/// switching tabs would drop an edit.
+/// is used every frame, so every tab's state is taken here whichever tab
+/// shows, or switching tabs would drop an edit.
 pub fn render(
     ts: &TouchScreen,
     key: u64,
@@ -234,11 +234,12 @@ pub fn render(
 ) -> impl IntoElement {
     let form = connection_tab::form_state(ts, key, window, cx);
     let draft = visual_tab::draft_state(ts, key, window, cx);
+    let updates = updates_tab::ui_state(key, window, cx);
     let current = ts.state.settings_page;
     let content = match current {
         SettingsPage::Connection => connection_tab::render(ts, key, form, cx),
         SettingsPage::Visual => visual_tab::render(ts, key, draft, window, cx),
-        SettingsPage::Updates => updates_tab::render(ts, key, cx),
+        SettingsPage::Updates => updates_tab::render(ts, key, updates, cx),
     };
     div()
         .size_full()

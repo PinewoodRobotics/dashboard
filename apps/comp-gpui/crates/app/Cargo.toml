@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 build-info = { path = "../build-info" }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dash-core = { path = "../dash-core" }
 drive-sim = { path = "../drive-sim" }
 futures = "0.3"

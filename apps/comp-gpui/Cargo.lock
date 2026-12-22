@@ -277,6 +277,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "build-info",
+ "chrono",
  "dash-core",
  "drive-sim",
  "embed-resource",
