@@ -145,8 +145,16 @@ impl HeadsUp {
             robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
             points: &seen,
         });
-        self.field
-            .show(dt, driving, opacity, sight.as_ref(), warm_up, world);
+        let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
+        self.field.show(
+            dt,
+            driving,
+            standing,
+            opacity,
+            sight.as_ref(),
+            warm_up,
+            world,
+        );
         self.others.update(dt, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,

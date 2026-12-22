@@ -356,17 +356,27 @@ color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `Planne
 host sends with `Bridge3d::set_drive` and `set_planned_path`. `drive-sim` feeds them in the spike
 shell, `crates/app/src/robot3d.rs` in the dashboard.
 
-- The look is matte clay: `look.wesl` lights every surface with a soft sky and one high key light,
-  adds it up linear and rolls bright highlights off to white, so a color in the code is close to
-  that color on the screen. `look.rs` holds the palette, `camera-rig`'s settings the cameras and the
-  path colors.
+- The look is matte clay: `look.wesl` lights every surface with one strong, high key light from the
+  side of the field, a dimmer sky and a faint light from the far side, adds it up linear and rolls
+  bright highlights off to white, so a color in the code is close to that color on the screen.
+  Across the carpet beyond 8 m from the camera everything fades into a dark gradient behind the
+  field, so far walls recede and the floor has no hard edge. `look.rs` holds the palette: light warm
+  grays for structures, quieter gray guardrails, team colors, and the robot in three values (frame,
+  mechanisms and the brand green at three quarters of its chroma). `camera-rig`'s settings hold the
+  cameras and the path colors, which `path_line.wesl` calms a little.
 - A hub, tower, trench or wall fades out as a whole when it blocks the robot, goes down to 12% when
-  it stands over the path, and is gone before the camera swings through it. `field_parts.rs` finds
-  them by position, so it fits the 2026 field only.
+  it stands over the path, and is gone before the camera swings through it. A faded structure takes
+  the color behind it instead of its own, and clear panels draw only their front surface, so neither
+  shows as a pale sheet. `field_parts.rs` finds them by position (`field_places.rs`), so it fits the
+  2026 field only. `field_holes.rs` fills bolt holes and drops bolt heads on flat panels as the field
+  loads, which would otherwise show as rows of dark specks.
 - `field-light.png` and `field-light-floor.png` hold how much sky and key light reaches each place
-  on the field, which gives the soft shade beside and under structures. They are baked from the
-  2026 field by `cargo run --release -p renderer --example bake_field_light -- models/light/field.glb`
-  in about a minute, and have to be baked again when the field model changes.
+  on the field, which gives the soft shade beside and under structures. For the carpet they also
+  hold the light without the structure that shades it most, named in `field-light-floor-caster.png`,
+  so the shade of a structure fades out with it. The robot takes its light from the carpet under it.
+  They are baked from the 2026 field by
+  `cargo run --release -p renderer --example bake_field_light -- models/light/field.glb` in about a
+  minute and a half, and have to be baked again when the field model or the key light changes.
 - The path is 0.70 m wide and narrows as it fades out at its far end.
   It starts where the robot covers both corners of its square end, and narrower if the robot is
   beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next in about 0.15 s;

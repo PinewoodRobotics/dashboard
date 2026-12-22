@@ -12,32 +12,36 @@ pub const CARPET_Y: f32 = -0.053;
 pub const DEPTH_SORT_BIAS: f32 = -6.0e4;
 pub const SURFACE_SORT_BIAS: f32 = -5.0e4;
 pub const FOOTPRINT_SORT_BIAS: f32 = -4.0e4;
+pub const PARKED_GROUND_SORT_BIAS: f32 = -3.5e4;
 pub const ROBOT_SHADOW_SORT_BIAS: f32 = -3.0e4;
 pub const OTHERS_HALO_SORT_BIAS: f32 = -2.5e4;
 pub const PATH_SORT_BIAS: f32 = -2.0e4;
 pub const OTHERS_SORT_BIAS: f32 = -1.5e4;
 pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
 pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
+pub const GLASS_DEPTH_SORT_BIAS: f32 = -1.0e3;
 
-const FIELD_DARKEST: [u8; 3] = [0xa6, 0xa3, 0x9e];
-const FIELD_LIGHTEST: [u8; 3] = [0xda, 0xd7, 0xd1];
-const FIELD_RED: [u8; 3] = [0xbc, 0x48, 0x42];
-const FIELD_BLUE: [u8; 3] = [0x44, 0x6c, 0xc0];
-const TAPE_WHITE: [u8; 3] = [0xa4, 0xaa, 0xb2];
-const TAPE_BLACK: [u8; 3] = [0x3a, 0x3e, 0x44];
+const FIELD_DARKEST: [u8; 3] = [0x9e, 0x9d, 0x9b];
+const FIELD_LIGHTEST: [u8; 3] = [0xbd, 0xbb, 0xb6];
+const FIELD_RED: [u8; 3] = [0xb4, 0x46, 0x40];
+const FIELD_BLUE: [u8; 3] = [0x48, 0x6c, 0xbc];
+/// The guardrails, darker than the structures so that their posts read as a quiet dotted line.
+const RAIL: [u8; 3] = [0x86, 0x87, 0x88];
+const TAPE_WHITE: [u8; 3] = [0xb0, 0xb4, 0xba];
+const TAPE_BLACK: [u8; 3] = [0x4a, 0x4d, 0x53];
 const TAPE_RED: [u8; 3] = [0x9c, 0x4a, 0x46];
 const TAPE_BLUE: [u8; 3] = [0x45, 0x62, 0x9c];
 
-const ROBOT_SATURATION: f32 = 0.2;
-const ROBOT_DARKEST: f32 = 0.3;
-const ROBOT_LIGHTEST: f32 = 0.92;
-const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
-/// Behind the robot and the field, and what the field fades into far away: `BACKGROUND` of
-/// `look.wesl`.
+/// The robot in three values only, so that its many small parts read as one shape: the light
+/// frame, the mid-gray mechanisms in it and the bumper.
+const ROBOT_FRAME: [u8; 3] = [0xb6, 0xb6, 0xb3];
+const ROBOT_MECHANISM: [u8; 3] = [0x86, 0x88, 0x8b];
+const ROBOT_FRAME_FROM: f32 = 0.5;
 pub const BACKGROUND: Color = Color::srgb_u8(0x1e, 0x20, 0x23);
 
-/// The brand green, `theme::BRAND_GREEN` of the app.
-pub const BUMPER: [u8; 3] = [0x55, 0xe6, 0x00];
+/// The brand green, `theme::BRAND_GREEN` of the app, at three quarters of its chroma, which the
+/// key light brings back up to its brightness on top.
+pub const BUMPER: [u8; 3] = [0x73, 0xb2, 0x52];
 
 enum Paint {
     Red,
@@ -74,6 +78,10 @@ pub fn field_color(cad: Color) -> [u8; 3] {
     }
 }
 
+pub fn rail_color(cad: Color) -> Option<[u8; 3]> {
+    matches!(paint(cad), Paint::Neutral(_)).then_some(RAIL)
+}
+
 /// The color of tape on the carpet, and its place in the order the tapes cross in. `None` if
 /// nothing of that CAD color is stuck to the carpet.
 pub fn tape_color(cad: Color) -> Option<([u8; 3], u8)> {
@@ -92,19 +100,16 @@ pub fn is_hook_tape(cad: Color) -> bool {
 }
 
 pub fn robot_color(cad: Color) -> [u8; 3] {
-    let LinearRgba {
-        red, green, blue, ..
-    } = cad.to_linear();
-    if green > 1.6 * red && green > 1.6 * blue {
-        return ROBOT_GREEN;
-    }
     let Srgba {
         red, green, blue, ..
     } = cad.to_srgba();
-    let gray = luminance([red, green, blue]);
-    [red, green, blue].map(|c| {
-        let muted = gray + (c - gray) * ROBOT_SATURATION;
-        let lifted = ROBOT_DARKEST + (ROBOT_LIGHTEST - ROBOT_DARKEST) * muted;
-        (lifted.clamp(0.0, 1.0) * 255.0) as u8
-    })
+    if luminance([red, green, blue]) >= ROBOT_FRAME_FROM {
+        ROBOT_FRAME
+    } else {
+        ROBOT_MECHANISM
+    }
+}
+
+pub fn robot_glass_color() -> [u8; 3] {
+    ROBOT_MECHANISM
 }

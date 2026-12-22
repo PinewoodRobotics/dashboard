@@ -25,6 +25,7 @@ const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
 const OPACITY_STEPS: f32 = 255.0;
 const LIGHT_STEPS: f32 = 63.0;
+const GLASS_ALPHA: f32 = 0.14;
 
 /// Binds nothing, but has to be bindless for the robot's materials to stay so: otherwise each of
 /// them is drawn on its own, at twice the CPU time per frame.
@@ -120,8 +121,11 @@ impl RobotLooks {
                     let [r, g, b] = look::BUMPER;
                     base.base_color = Color::srgb_u8(r, g, b);
                     look::BUMPER
-                } else {
+                } else if base.alpha_mode == AlphaMode::Opaque {
                     look::robot_color(base.base_color)
+                } else {
+                    base.base_color.set_alpha(GLASS_ALPHA);
+                    look::robot_glass_color()
                 };
                 let handle = world
                     .resource_mut::<Assets<RobotMaterial>>()

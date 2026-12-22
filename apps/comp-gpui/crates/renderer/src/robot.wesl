@@ -12,17 +12,22 @@ import package::renderer::look::{CARPET_Y, clay, from_srgb, height_under_robot, 
 const LOWEST = 0.5;
 const LOWEST_PARKED = 0.8;
 const FULLY_OPEN_M = 0.35;
+// Everything inside the bumper is lit as if it faced up a little more than it does, which keeps
+// the light on its many small faces and holes from turning into speckle.
+const INNER_PARTS_FLATTENED = 0.3;
 
 // The mesh tag holds the sRGB color, how far the view is from parked to driving (0 to 127) in
 // bits 24 to 30, and whether the part is a bumper in bit 31. `light` is how open to the sky the
 // robot stands and how much key light reaches it.
 fn clay_color(tag: u32, driving: f32, light: vec2<f32>, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var open = light.x;
+    var shading = normal;
     if tag >> 31u == 0u {
         let height = position.y - CARPET_Y - height_under_robot(position.xz);
         open *= mix(mix(LOWEST_PARKED, LOWEST, driving), 1.0, smoothstep(0.0, FULLY_OPEN_M, height));
+        shading = normalize(mix(normal, vec3(0.0, 1.0, 0.0), INNER_PARTS_FLATTENED));
     }
-    return tone_mapped(clay(from_srgb(unpack4x8unorm(tag).rgb), normal, open, light.y));
+    return tone_mapped(clay(from_srgb(unpack4x8unorm(tag).rgb), shading, open, light.y));
 }
 
 fn base_color(instance_index: u32) -> vec4<f32> {

@@ -1,14 +1,16 @@
-// The look of the heads-up view while driving, shared by everything in it: matte clay under a
-// soft sky and one high key light. Light is added up linear and then tone mapped for the screen.
+// The look of the heads-up view while driving, shared by everything in it: matte clay under one
+// strong, high key light, a dimmer sky and a faint light from the far side. Light is added up
+// linear and then tone mapped for the screen.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 
-const KEY_DIRECTION = vec3<f32>(0.336861, 0.842152, 0.421076);
-const KEY = vec3<f32>(0.62, 0.6, 0.56);
-// Light that comes around the side of a form, as from a large soft light.
-const KEY_WRAP = 0.3;
-const SKY = vec3<f32>(0.47, 0.5, 0.55);
-const GROUND = vec3<f32>(0.13, 0.13, 0.135);
+const KEY_DIRECTION = vec3<f32>(0.250059, 0.800190, 0.545129);
+const KEY = vec3<f32>(1.0, 0.97, 0.92);
+const KEY_WRAP = 0.12;
+const SKY = vec3<f32>(0.32, 0.34, 0.38);
+const GROUND = vec3<f32>(0.05, 0.05, 0.05);
+const FAR_SIDE_DIRECTION = vec3<f32>(-0.399004, 0.349128, -0.847883);
+const FAR_SIDE = vec3<f32>(0.17, 0.175, 0.18);
 const EXPOSURE = 1.0;
 
 // The flat light of the others' markers, which are not clay.
@@ -16,10 +18,15 @@ const FILL_DIRECTION = vec3<f32>(-0.683763, 0.569803, -0.455842);
 const FILL = 0.18;
 const KEY_FLAT = 0.55;
 
-// sRGB #1e2023, as the screen shows it.
-const BACKGROUND = vec3<f32>(0.0129, 0.0144, 0.0168);
-const FOG_START_M = 11.0;
-const FOG_END_M = 42.0;
+// Linear, of sRGB #24272b straight ahead and #1b1d20 overhead.
+const HORIZON = vec3<f32>(0.0176, 0.0203, 0.0242);
+const ZENITH = vec3<f32>(0.0110, 0.0123, 0.0144);
+// Across the carpet, from the camera.
+const FOG_FROM_M = 8.0;
+const FOG_REACH_M = 11.0;
+// A structure that has faded away keeps only this much of its own color, the rest is what lies
+// behind it far away, so that it never shows lighter than the background.
+const GHOST_OWN = 0.25;
 
 const CARPET_Y = -0.053;
 
@@ -39,9 +46,10 @@ fn light(normal: vec3<f32>, ambient: f32) -> f32 {
 
 // `open` is how much of the sky a surface sees, `key` how much of the key light reaches it.
 fn clay(albedo: vec3<f32>, normal: vec3<f32>, open: f32, key: f32) -> vec3<f32> {
-    let sky = mix(GROUND, SKY, 0.5 + 0.5 * normal.y) * open;
+    let sky = mix(GROUND, SKY, 0.5 + 0.5 * normal.y);
+    let far_side = FAR_SIDE * max(dot(normal, FAR_SIDE_DIRECTION), 0.0);
     let facing = max((dot(normal, KEY_DIRECTION) + KEY_WRAP) / (1.0 + KEY_WRAP), 0.0);
-    return albedo * (sky + KEY * facing * key);
+    return albedo * ((sky + far_side) * open + KEY * facing * key);
 }
 
 // The shoulder of Khronos PBR Neutral, without its toe: colors stay true up to bright highlights,
@@ -61,8 +69,22 @@ fn tone_mapped(color: vec3<f32>) -> vec3<f32> {
     return mix(c, vec3<f32>(new_peak), g);
 }
 
+fn background(direction: vec3<f32>) -> vec3<f32> {
+    return mix(HORIZON, ZENITH, smoothstep(0.0, 0.85, direction.y));
+}
+
+fn fog(position: vec3<f32>) -> f32 {
+    let across = max(distance(position.xz, view.world_position.xz) - FOG_FROM_M, 0.0) / FOG_REACH_M;
+    return 1.0 - exp(-across * across);
+}
+
 fn fogged(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
-    return mix(color, BACKGROUND, smoothstep(FOG_START_M, FOG_END_M, distance(position, view.world_position)));
+    let direction = normalize(position - view.world_position);
+    return mix(color, background(direction), fog(position));
+}
+
+fn ghosted(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    return mix(background(normalize(position - view.world_position)), color, GHOST_OWN);
 }
 
 // Breaks up the bands of a dark gradient. Less than half a step of 8-bit sRGB, so a color that

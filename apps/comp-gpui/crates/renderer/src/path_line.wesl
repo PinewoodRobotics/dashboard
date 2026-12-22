@@ -66,9 +66,20 @@ fn coverage(in: Fragment) -> f32 {
     return along * across * open * ahead;
 }
 
+// A strong color loses some chroma and value, so that it sits on the lit carpet instead of on top
+// of it. Grays stay as they are.
+const CALMER_CHROMA = 0.85;
+const CALMER_VALUE = 0.85;
+
+fn calmer(color: vec3<f32>) -> vec3<f32> {
+    let gray = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
+    let chroma = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
+    return mix(gray, color, CALMER_CHROMA) * mix(1.0, CALMER_VALUE, saturate(2.0 * chroma));
+}
+
 @fragment
 fn fragment(in: Fragment) -> @location(0) vec4<f32> {
-    return vec4(line.color.rgb, line.color.a * coverage(in));
+    return vec4(calmer(line.color.rgb), line.color.a * coverage(in));
 }
 
 @fragment

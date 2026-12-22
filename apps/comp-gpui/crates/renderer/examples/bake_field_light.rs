@@ -4,7 +4,10 @@
 //! `field::LIGHT_LOW` to `field::LIGHT_HIGH`, stored as slices of x by z, one per height, in two
 //! halves: first how open each cell is toward +x, -x, +y and -y, then toward +z and -z and how
 //! much of the key light reaches it. `assets/field-light-floor.png` is the same for the carpet
-//! alone, finer: how open it is to the sky, and its key light.
+//! alone, finer: how open it is to the sky and its key light, then both again without the
+//! structure that shades it most, whose number (as `field_places` counts them) is in
+//! `assets/field-light-floor-caster.png`, 255 for none. The floor sheds that structure's shade
+//! while it fades.
 //!
 //! cargo run --release -p renderer --example bake_field_light -- models/light/field.glb
 
@@ -13,6 +16,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bevy::math::{Mat3, Mat4, UVec3, Vec3};
 use gltf::binary::Glb;
+
+#[allow(dead_code)]
+#[path = "../src/field_places.rs"]
+mod field_places;
 
 const FUEL_PREFIX: &str = "GE-26900";
 const CARPET_LAYER_M: f32 = 0.0066;
@@ -23,12 +30,13 @@ const CELLS: UVec3 = UVec3::new(232, 39, 111);
 const FLOOR_CELLS: [u32; 2] = [928, 444];
 const FLOOR_HEIGHT_M: f32 = 0.012;
 
-const KEY_DIRECTION: Vec3 = Vec3::new(0.336861, 0.842152, 0.421076);
+const KEY_DIRECTION: Vec3 = Vec3::new(0.250059, 0.800190, 0.545129);
 const KEY_CONE_RAD: f32 = 0.22;
 const OPEN_WITHIN_M: f32 = 1.4;
 const KEY_WITHIN_M: f32 = 24.0;
 const SPHERE_RAYS: usize = 320;
 const KEY_RAYS: usize = 160;
+const NO_PLACE: u8 = u8::MAX;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -51,16 +59,26 @@ fn main() {
             FLOOR_HEIGHT_M,
             LOW.z + (HIGH.z - LOW.z) * share(z, FLOOR_CELLS[1]),
         );
-        let cell = bake_cell(&bvh, at, &rays);
-        [cell.open[2], cell.key]
+        bake_floor(&bvh, at, &rays)
     });
-    let floor_bytes: Vec<u8> = floor.iter().flatten().map(|&v| to_byte(v)).collect();
+    let floor_bytes: Vec<u8> = floor
+        .iter()
+        .flat_map(|(light, _)| light.map(to_byte))
+        .collect();
+    let caster_bytes: Vec<u8> = floor.iter().map(|&(_, caster)| caster).collect();
     write_png(
         &assets.join("field-light-floor.png"),
         FLOOR_CELLS[0],
         FLOOR_CELLS[1],
-        png::ColorType::GrayscaleAlpha,
+        png::ColorType::Rgba,
         &floor_bytes,
+    );
+    write_png(
+        &assets.join("field-light-floor-caster.png"),
+        FLOOR_CELLS[0],
+        FLOOR_CELLS[1],
+        png::ColorType::Grayscale,
+        &caster_bytes,
     );
     eprintln!("floor in {:.1} s", started.elapsed().as_secs_f32());
 
@@ -206,10 +224,10 @@ fn bake_cell(bvh: &Bvh, at: Vec3, rays: &Rays) -> Cell {
             f32::INFINITY
         };
         let reach = OPEN_WITHIN_M.min(floor);
-        let distance = match bvh.closest(at, direction, reach) {
-            Some((distance, is_back)) => {
-                backs += usize::from(is_back);
-                distance
+        let distance = match bvh.closest(at, direction, reach, NO_PLACE) {
+            Some(hit) => {
+                backs += usize::from(hit.is_back);
+                hit.distance
             }
             None if floor < OPEN_WITHIN_M => floor,
             None => OPEN_WITHIN_M,
@@ -224,13 +242,63 @@ fn bake_cell(bvh: &Bvh, at: Vec3, rays: &Rays) -> Cell {
     let lit = rays
         .key
         .iter()
-        .filter(|&&direction| bvh.closest(at, direction, KEY_WITHIN_M).is_none())
+        .filter(|&&direction| bvh.closest(at, direction, KEY_WITHIN_M, NO_PLACE).is_none())
         .count();
     Cell {
         open: std::array::from_fn(|i| open[i] / total[i]),
         key: lit as f32 / rays.key.len() as f32,
         inside: backs * 5 > rays.sphere.len() * 2,
     }
+}
+
+/// The carpet's sky and key light, then both without the structure that takes most of them, and
+/// that structure.
+fn bake_floor(bvh: &Bvh, at: Vec3, rays: &Rays) -> ([f32; 4], u8) {
+    let up: Vec<(Vec3, f32)> = rays
+        .sphere
+        .iter()
+        .filter(|direction| direction.y > 0.0)
+        .map(|&direction| (direction, direction.y))
+        .collect();
+    let total: f32 = up.iter().map(|&(_, weight)| weight).sum();
+    let light = |skip: u8, losses: &mut [f32; field_places::STRUCTURES]| {
+        let mut open = 0.0;
+        for &(direction, weight) in &up {
+            let (seen, place) = match bvh.closest(at, direction, OPEN_WITHIN_M, skip) {
+                Some(hit) => (hit.distance / OPEN_WITHIN_M, hit.place),
+                None => (1.0, NO_PLACE),
+            };
+            open += weight * seen;
+            if let Some(loss) = losses.get_mut(usize::from(place)) {
+                *loss += weight * (1.0 - seen) / total;
+            }
+        }
+        let mut lit = 0;
+        for &direction in &rays.key {
+            match bvh.closest(at, direction, KEY_WITHIN_M, skip) {
+                None => lit += 1,
+                Some(hit) => {
+                    if let Some(loss) = losses.get_mut(usize::from(hit.place)) {
+                        *loss += 1.0 / rays.key.len() as f32;
+                    }
+                }
+            }
+        }
+        [open / total, lit as f32 / rays.key.len() as f32]
+    };
+    let mut losses = [0.0; field_places::STRUCTURES];
+    let [open, key] = light(NO_PLACE, &mut losses);
+    let (caster, loss) = losses
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .expect("there are structures");
+    if *loss <= 0.0 {
+        return ([open, key, open, key], NO_PLACE);
+    }
+    let caster = caster as u8;
+    let [open_without, key_without] = light(caster, &mut [0.0; field_places::STRUCTURES]);
+    ([open, key, open_without, key_without], caster)
 }
 
 /// A cell inside a solid would darken the surfaces around it, so it takes the light of the cells
@@ -290,6 +358,7 @@ const NEIGHBOURS: [(i32, i32, i32); 6] = [
 struct Triangle {
     corners: [Vec3; 3],
     normal: Vec3,
+    place: u8,
 }
 
 fn read_triangles(path: &Path) -> Vec<Triangle> {
@@ -336,10 +405,17 @@ fn read_triangles(path: &Path) -> Vec<Triangle> {
                     .as_ref()
                     .map(|n| corner.iter().map(|&i| n[i as usize]).sum::<Vec3>())
                     .unwrap_or(geometric);
+                let place = field_places::place_of(corners);
+                let place = if place < field_places::STRUCTURES {
+                    place as u8
+                } else {
+                    NO_PLACE
+                };
                 if geometric.length_squared() > 0.0 {
                     triangles.push(Triangle {
                         corners,
                         normal: normal.normalize_or_zero(),
+                        place,
                     });
                 }
             }
@@ -409,8 +485,7 @@ impl Bvh {
         Self { nodes, triangles }
     }
 
-    /// The distance to the nearest hit, and whether it was on the back of its surface.
-    fn closest(&self, origin: Vec3, direction: Vec3, far: f32) -> Option<(f32, bool)> {
+    fn closest(&self, origin: Vec3, direction: Vec3, far: f32, skip: u8) -> Option<Hit> {
         let inverse = direction.recip();
         let mut best = far;
         let mut found = None;
@@ -425,11 +500,14 @@ impl Bvh {
             if node.count > 0 {
                 let range = node.start as usize..(node.start + node.count) as usize;
                 for triangle in &self.triangles[range] {
+                    if triangle.place == skip && skip != NO_PLACE {
+                        continue;
+                    }
                     if let Some(t) = intersect(triangle, origin, direction)
                         && t < best
                     {
                         best = t;
-                        found = Some(triangle.normal.dot(direction) > 0.0);
+                        found = Some((triangle.normal.dot(direction) > 0.0, triangle.place));
                     }
                 }
             } else {
@@ -439,8 +517,18 @@ impl Bvh {
                 depth += 2;
             }
         }
-        found.map(|is_back| (best, is_back))
+        found.map(|(is_back, place)| Hit {
+            distance: best,
+            is_back,
+            place,
+        })
     }
+}
+
+struct Hit {
+    distance: f32,
+    is_back: bool,
+    place: u8,
 }
 
 fn centroid(triangle: &Triangle) -> Vec3 {
