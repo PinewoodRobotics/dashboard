@@ -54,12 +54,22 @@ pub struct RigSettings {
     /// How far a dragged pixel turns the view. The touchscreen's 515 px high
     /// robot view turned half a circle over its height.
     pub peek_rad_per_px: f64,
-    /// Lowest and highest polar angle a drag can reach.
+    /// Polar angles past which a drag only stretches the view.
     pub peek_polar: [f64; 2],
+    /// Furthest a drag stretches the view past either, rad, or less where the
+    /// camera would come nearer to looking straight down or level.
+    pub peek_stretch: f64,
+    /// Past a limit the view follows 1 / stiffness of the finger at first, and
+    /// is stretched half as far as it can be once the finger is stiffness times
+    /// that far past.
+    pub peek_stretch_stiffness: f64,
+    /// From the last finger lifting to the stretch being gone.
+    pub peek_settle_s: f64,
     /// Nearest and farthest zoom, as a factor on the framing's distance.
     pub driving_zoom: [f64; 2],
     pub parked_zoom: [f64; 2],
     /// From the last finger lifting to the start of the return, and its length.
+    /// The return eases in and out.
     pub peek_wait_s: f64,
     pub peek_return_s: f64,
 
@@ -119,6 +129,9 @@ impl Default for RigSettings {
 
             peek_rad_per_px: PI / 515.0,
             peek_polar: [0.1, FRAC_PI_2 - 0.05],
+            peek_stretch: 0.06,
+            peek_stretch_stiffness: 2.0,
+            peek_settle_s: 0.35,
             // The minimap's 2 to 11.05 m around its 6.525 m follow camera.
             driving_zoom: [2.0 / 6.525, 11.05 / 6.525],
             parked_zoom: [0.5 / parked_distance, 4.0 / parked_distance],

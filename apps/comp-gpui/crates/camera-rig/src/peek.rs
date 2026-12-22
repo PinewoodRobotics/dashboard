@@ -17,6 +17,9 @@ const DRAG_RATE: f64 = 10.888;
 /// than they report touches.
 const DRAG_S: f64 = 1.0 / 60.0;
 const ZOOM_SPEED: f64 = 0.8;
+/// Time constants of the stretch's spring in its settle time. The 0.3% still
+/// left by then is dropped.
+const SETTLE_RATES: f64 = 8.0;
 
 /// `surface` tells the windows showing the view apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,9 +74,107 @@ struct Return {
     from: Turn,
 }
 
+/// Share of the way home still to go, `u` of the way through the return.
+fn still_to_go(u: f64) -> f64 {
+    (1.0 - u) * (1.0 - u) * (1.0 + 2.0 * u)
+}
+
+/// Pitch offsets from home, lowest first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PitchRange {
+    /// A drag past these only stretches the view.
+    pub limits: [f64; 2],
+    /// Furthest the view stretches past each.
+    pub stretch: [f64; 2],
+}
+
+impl PitchRange {
+    const OUTWARD: [f64; 2] = [-1.0, 1.0];
+
+    /// The limit `pitch` is past, and how far.
+    fn past(&self, pitch: f64) -> Option<(usize, f64)> {
+        let [lowest, highest] = self.limits;
+        if pitch > highest {
+            Some((1, pitch - highest))
+        } else if pitch < lowest {
+            Some((0, lowest - pitch))
+        } else {
+            None
+        }
+    }
+
+    /// Share of the furthest stretch for a finger `over` past the limit.
+    fn stretched(&self, side: usize, over: f64, s: &RigSettings) -> f64 {
+        let give = s.peek_stretch_stiffness * self.stretch[side];
+        if give > 0.0 {
+            over / (over + give)
+        } else {
+            0.0
+        }
+    }
+
+    fn reach_at(&self, side: usize, share: f64, s: &RigSettings) -> f64 {
+        let give = s.peek_stretch_stiffness * self.stretch[side];
+        let over = give * share / (1.0 - share.min(1.0 - 1e-9));
+        self.limits[side] + Self::OUTWARD[side] * over
+    }
+
+    /// Outwards the stretch grows ever slower, but back it shrinks at the rate
+    /// it started at, so that turning back never waits on the finger to undo
+    /// all it pulled.
+    fn moved(&self, reach: f64, by: f64, s: &RigSettings) -> f64 {
+        let Some((side, over)) = self.past(reach) else {
+            return reach + by;
+        };
+        let outward = Self::OUTWARD[side];
+        if by * outward >= 0.0 {
+            return reach + by;
+        }
+        let stretch = self.stretch[side] * self.stretched(side, over, s);
+        let back = by.abs() / s.peek_stretch_stiffness;
+        if back < stretch && self.stretch[side] > 0.0 {
+            self.reach_at(side, (stretch - back) / self.stretch[side], s)
+        } else {
+            let beyond = (back - stretch) * s.peek_stretch_stiffness;
+            self.limits[side] - outward * beyond
+        }
+    }
+
+    fn shown(&self, reach: f64, s: &RigSettings) -> f64 {
+        match self.past(reach) {
+            None => reach,
+            Some((side, over)) => {
+                let shown = self.stretch[side] * self.stretched(side, over, s);
+                self.limits[side] + Self::OUTWARD[side] * shown
+            }
+        }
+    }
+
+    fn reach_for(&self, pitch: f64, s: &RigSettings) -> f64 {
+        match self.past(pitch) {
+            Some((side, over)) if self.stretch[side] > 0.0 => {
+                self.reach_at(side, over / self.stretch[side], s)
+            }
+            Some((side, _)) => self.limits[side],
+            None => pitch,
+        }
+    }
+}
+
+/// A stretch springing back from rest, critically damped.
+#[derive(Clone, Copy, Debug)]
+struct Settle {
+    t: f64,
+    side: usize,
+    from: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Peek {
     turn: Turn,
+    /// The pitch dragged to, of which only what is within the limits is shown
+    /// in full.
+    reach: f64,
     /// Yaw and pitch that were dragged but not shown yet.
     pool: [f64; 2],
     /// Yaw and pitch dragged since the last step.
@@ -85,12 +186,14 @@ pub struct Peek {
     fingers: Vec<Finger>,
     idle_s: f64,
     returning: Option<Return>,
+    settle: Option<Settle>,
 }
 
 impl Default for Peek {
     fn default() -> Self {
         Self {
             turn: Turn::HOME,
+            reach: 0.0,
             pool: [0.0; 2],
             dragged: [0.0; 2],
             moved: false,
@@ -99,6 +202,7 @@ impl Default for Peek {
             fingers: Vec::new(),
             idle_s: 0.0,
             returning: None,
+            settle: None,
         }
     }
 }
@@ -111,8 +215,8 @@ impl Peek {
     /// Change per second of the way home, 0 while a finger or a glide moves the view.
     pub fn return_rate(&self, s: &RigSettings) -> Turn {
         let (from, rate) = self.returning.map_or((Turn::HOME, 0.0), |ret| {
-            let left = 1.0 - ret.t / s.peek_return_s;
-            (ret.from, -3.0 * left * left / s.peek_return_s)
+            let u = ret.t / s.peek_return_s;
+            (ret.from, -6.0 * u * (1.0 - u) / s.peek_return_s)
         });
         Turn {
             yaw: from.yaw * rate,
@@ -129,6 +233,7 @@ impl Peek {
                     id: finger,
                     at: [x, y],
                 });
+                self.settle = None;
                 self.interrupt();
             }
             PeekInput::Move { finger, x, y } => {
@@ -204,8 +309,7 @@ impl Peek {
     }
 
     /// `dt` is the real time since the last step, however long that was.
-    /// `pitch` is the lowest and highest offset from home.
-    pub fn step(&mut self, dt: f64, pitch: [f64; 2], s: &RigSettings) {
+    pub(crate) fn step(&mut self, dt: f64, pitch: PitchRange, s: &RigSettings) {
         // While the view was hidden, the input may have come at the very end.
         let dt = if std::mem::take(&mut self.touched) {
             dt.min(MAX_FRAME_S)
@@ -215,11 +319,26 @@ impl Peek {
         if let Some(ret) = &mut self.returning {
             ret.t += dt;
             self.go_home(s);
+            self.reach = pitch.reach_for(self.turn.pitch, s);
             return;
         }
 
-        self.glide(dt);
-        self.turn.pitch = self.turn.pitch.clamp(pitch[0], pitch[1]);
+        if self.fingers.is_empty()
+            && self.settle.is_none()
+            && let Some((side, over)) = pitch.past(self.reach)
+        {
+            self.pool[1] = 0.0;
+            self.settle = Some(Settle {
+                t: 0.0,
+                side,
+                from: pitch.stretched(side, over, s),
+            });
+        }
+        self.let_go_of_the_edge(pitch);
+        let by = self.glide(dt);
+        self.reach = pitch.moved(self.reach, by, s);
+        self.settle_or_stop(dt, pitch, s);
+        self.turn.pitch = pitch.shown(self.reach, s);
 
         if !self.fingers.is_empty() || (self.turn == Turn::HOME && self.pool == [0.0; 2]) {
             return;
@@ -228,6 +347,7 @@ impl Peek {
         let over = self.idle_s - s.peek_wait_s;
         if over >= -1e-9 {
             self.pool = [0.0; 2];
+            self.settle = None;
             self.returning = Some(Return {
                 t: over.max(0.0),
                 from: Turn {
@@ -236,12 +356,50 @@ impl Peek {
                 },
             });
             self.go_home(s);
+            self.reach = pitch.reach_for(self.turn.pitch, s);
+        }
+    }
+
+    /// A finger turning back at a limit moves the view back at once, instead
+    /// of first waiting for what it dragged outwards to be shown.
+    fn let_go_of_the_edge(&mut self, pitch: PitchRange) {
+        let [lowest, highest] = pitch.limits;
+        let [pool, dragged] = [self.pool[1], self.dragged[1]];
+        if (self.reach >= highest && pool > 0.0 && dragged < 0.0)
+            || (self.reach <= lowest && pool < 0.0 && dragged > 0.0)
+        {
+            self.pool[1] = 0.0;
+        }
+    }
+
+    /// Springs a stretch back once the fingers are up. A glide alone stops at
+    /// the limit.
+    fn settle_or_stop(&mut self, dt: f64, pitch: PitchRange, s: &RigSettings) {
+        if let Some(settle) = &mut self.settle {
+            settle.t += dt;
+            let settle = *settle;
+            if settle.t >= s.peek_settle_s {
+                self.settle = None;
+                self.reach = pitch.limits[settle.side];
+            } else {
+                let rate = SETTLE_RATES / s.peek_settle_s;
+                let share = settle.from * (1.0 + rate * settle.t) * (-rate * settle.t).exp();
+                self.reach = pitch.reach_at(settle.side, share, s);
+            }
+        } else if self.fingers.is_empty()
+            && let Some((side, _)) = pitch.past(self.reach)
+        {
+            self.reach = pitch.limits[side];
+            if self.pool[1] * PitchRange::OUTWARD[side] > 0.0 {
+                self.pool[1] = 0.0;
+            }
         }
     }
 
     /// Shows the share of the pool that is due after `dt`, exactly, with what
-    /// was dragged spread evenly over that time.
-    fn glide(&mut self, dt: f64) {
+    /// was dragged spread evenly over that time. Turns the yaw and returns the
+    /// pitch, which may only stretch.
+    fn glide(&mut self, dt: f64) -> f64 {
         let drag_s = if std::mem::take(&mut self.moved) {
             self.drag_left_s = (DRAG_S - dt).max(0.0);
             dt
@@ -265,7 +423,7 @@ impl Peek {
             shown
         });
         self.turn.yaw += shown[0];
-        self.turn.pitch += shown[1];
+        shown[1]
     }
 
     fn go_home(&mut self, s: &RigSettings) {
@@ -274,7 +432,7 @@ impl Peek {
             self.returning = None;
             self.turn = Turn::HOME;
         } else {
-            self.turn = ret.from.scaled((1.0 - ret.t / s.peek_return_s).powi(3));
+            self.turn = ret.from.scaled(still_to_go(ret.t / s.peek_return_s));
         }
     }
 }

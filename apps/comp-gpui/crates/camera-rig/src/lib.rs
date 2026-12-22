@@ -17,11 +17,13 @@ use dash_core::field::{CameraMode, MinimapCamera, PoseSmoother, Vec3, frame, wra
 
 use motion::{ChaseHeading, Decay, response_for};
 pub use peek::{FingerId, PeekInput};
-use peek::{Peek, Turn};
+use peek::{Peek, PitchRange, Turn};
 pub use settings::{Framing, RigSettings};
 
 const MAX_FRAME_S: f64 = 0.25;
 const MAX_STEP_S: f64 = 1.0 / 240.0;
+/// Nearest the camera comes to looking straight down and to looking level.
+const POLAR_RANGE: [f64; 2] = [0.05, FRAC_PI_2 - 0.03];
 /// Farther or more turned than this from one sample to the next, the robot
 /// cannot have driven there. Turned that far it always jumps; moved that far it
 /// jumps where a slide would be seen against a moving camera or no field.
@@ -554,10 +556,18 @@ impl CameraRig {
         }
     }
 
-    fn peek_pitch(&self) -> [f64; 2] {
+    fn peek_pitch(&self) -> PitchRange {
         let home = self.unpeeked().polar;
         let [lowest, highest] = self.settings.peek_polar;
-        [(lowest - home).min(0.0), (highest - home).max(0.0)]
+        let limits = [(lowest - home).min(0.0), (highest - home).max(0.0)];
+        let room = [
+            home + limits[0] - POLAR_RANGE[0],
+            POLAR_RANGE[1] - home - limits[1],
+        ];
+        PitchRange {
+            limits,
+            stretch: room.map(|r| r.clamp(0.0, self.settings.peek_stretch)),
+        }
     }
 
     /// Keeps the view and its velocity unchanged now that the goal is no longer `old_goal`.
@@ -686,7 +696,7 @@ impl CameraRig {
 
     fn view(&self) -> CameraView {
         let mut orbit = self.unpeeked().peeked(self.peek.turn());
-        orbit.polar = orbit.polar.clamp(0.05, FRAC_PI_2 - 0.03);
+        orbit.polar = orbit.polar.clamp(POLAR_RANGE[0], POLAR_RANGE[1]);
         let s = &self.settings;
         let field_opacity = self.field_opacity();
         let ai = (weight(self.path_is_ai) + self.path_tint.value).clamp(0.0, 1.0);

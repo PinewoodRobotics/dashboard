@@ -90,6 +90,12 @@ fn assert_original(
     }
 }
 
+/// Where an eased return from `from` at 1000 ms is at `ms`.
+fn returning(from: f64, ms: f64) -> f64 {
+    let u = ((ms - 1000.0) / 1000.0 / RigSettings::default().peek_return_s).clamp(0.0, 1.0);
+    from * (1.0 - u) * (1.0 - u) * (1.0 + 2.0 * u)
+}
+
 fn yaw(off: (f64, f64, f64)) -> f64 {
     off.0
 }
@@ -112,10 +118,10 @@ fn a_long_drag_glides_waits_and_returns_like_the_original() {
         (500.0, 101.96),
         (750.0, 104.02),
         (1000.0, 104.62),
-        (1100.0, 66.81),
-        (1200.0, 35.04),
-        (1300.0, 15.38),
-        (1400.0, 4.93),
+        (1100.0, returning(104.62, 1100.0)),
+        (1200.0, returning(104.62, 1200.0)),
+        (1300.0, returning(104.62, 1300.0)),
+        (1400.0, returning(104.62, 1400.0)),
         (1600.0, 0.0),
     ];
     assert_original(&mut sim, yaw, &rows, parked());
@@ -137,7 +143,7 @@ fn a_flick_within_one_frame_matches_the_original_once_it_glides() {
 }
 
 #[test]
-fn dragging_down_raises_the_camera_and_up_stops_above_the_floor_like_the_original() {
+fn dragging_down_raises_the_camera_and_up_stretches_past_the_floors_limit_and_back() {
     let mut sim = Sim::new(60.0, parked());
     sim.drag(10.0 / 60.0, 0.0, 100.0, parked());
     sim.up(1);
@@ -149,10 +155,14 @@ fn dragging_down_raises_the_camera_and_up_stops_above_the_floor_like_the_origina
     ];
     assert_original(&mut sim, pitch, &rows, parked());
 
+    let home = settled(parked());
     let mut sim = Sim::new(60.0, parked());
     sim.drag(10.0 / 60.0, 0.0, -100.0, parked());
+    let stretched = pitch(sim.off(&home)) - 2.99;
+    let most = RigSettings::default().peek_stretch.to_degrees();
+    assert!(stretched > 0.3 && stretched < most, "{stretched}");
     sim.up(1);
-    let rows = [(0.0, 2.99), (200.0, 2.99), (1000.0, 2.99), (1600.0, 0.0)];
+    let rows = [(400.0, 2.99), (1000.0, 2.99), (1600.0, 0.0)];
     assert_original(&mut sim, pitch, &rows, parked());
 }
 
@@ -165,8 +175,8 @@ fn a_turn_of_more_than_half_a_circle_returns_the_short_way_like_the_original() {
         (0.0, -131.40),
         (500.0, -84.57),
         (1000.0, -80.73),
-        (1100.0, -46.72),
-        (1300.0, -10.09),
+        (1100.0, returning(-80.73, 1100.0)),
+        (1300.0, returning(-80.73, 1300.0)),
         (1600.0, 0.0),
     ];
     assert_original(&mut sim, yaw, &rows, parked());
@@ -194,8 +204,7 @@ fn a_touch_during_the_return_stops_it_and_starts_the_wait_over_like_the_original
     sim.up(1);
     sim.hold(1.2, parked());
     let caught = sim.off(&home).0;
-    // 35.04 in the original, which is one frame behind.
-    assert!((caught - 31.0).abs() < 0.1, "{caught}");
+    assert!((caught - returning(104.62, 1200.0)).abs() < 0.1, "{caught}");
     sim.down(2, 300.0, 100.0);
     sim.hold(0.5, parked());
     assert!((sim.off(&home).0 - caught).abs() < 1e-9);
@@ -203,7 +212,7 @@ fn a_touch_during_the_return_stops_it_and_starts_the_wait_over_like_the_original
     sim.hold(1.0, parked());
     assert!((sim.off(&home).0 - caught).abs() < 1e-9);
     sim.hold(0.3, parked());
-    assert!((sim.off(&home).0 - caught / 8.0).abs() < 0.1);
+    assert!((sim.off(&home).0 - caught / 2.0).abs() < 0.1);
     sim.hold(0.3, parked());
     assert_eq!(sim.view, home);
 }
@@ -708,5 +717,187 @@ fn the_camera_never_goes_under_the_carpet_or_into_the_robot_while_driving() {
             assert!(v.position.y > s.human.target_height);
             assert!(aside > 0.6 || v.position.y > 1.2);
         }
+    }
+}
+
+fn polar(v: &camera_rig::CameraView) -> f64 {
+    ((v.position.y - v.target.y) / v.position.distance_to(v.target)).acos()
+}
+
+/// Towards the floor in the parked view and the top in the human one: the
+/// mode, which way the finger goes and the limit's polar angle.
+fn edges() -> [(Mode, f64, f64); 2] {
+    let s = RigSettings::default();
+    [
+        (Mode::Parked, -1.0, s.peek_polar[1]),
+        (Mode::Human, 1.0, s.peek_polar[0]),
+    ]
+}
+
+/// Finger 1 goes `px` pixels outwards at 1000 px/s, then stays down; how far
+/// past the limit the view is after each 1 ms frame.
+fn push(sim: &mut Sim, i: RigInput, dy: f64, limit: f64, px: u32) -> Vec<f64> {
+    sim.down(1, 0.0, 0.0);
+    (1..=px)
+        .map(|n| {
+            sim.slide(1, 0.0, dy * f64::from(n));
+            (polar(&sim.frame(i)) - limit) * -dy
+        })
+        .collect()
+}
+
+#[test]
+fn past_a_pitch_limit_the_view_stretches_ever_less_and_only_so_far() {
+    let s = RigSettings::default();
+    for (mode, dy, limit) in edges() {
+        let i = input(mode, pose(8.0, 4.0, 0.6));
+        let mut sim = Sim::new(1000.0, i);
+        let past = push(&mut sim, i, dy, limit, 3000);
+        let first = past.iter().position(|p| *p > 0.0).unwrap();
+        let stretched = &past[first..];
+        for w in stretched.windows(2) {
+            assert!(w[1] >= w[0] - 1e-9, "{mode:?}: {} then {}", w[0], w[1]);
+        }
+        let gain = |k: usize| stretched[k + 1] - stretched[k];
+        for k in [20, 100, 300] {
+            assert!(gain(k) > 0.0, "{mode:?}: stopped {k} ms past the limit");
+            assert!(
+                gain(k * 2) < gain(k),
+                "{mode:?}: no more resistance at {k} ms"
+            );
+        }
+        let most = *stretched.last().unwrap();
+        println!("{mode:?}: {:.3} deg past the limit", most.to_degrees());
+        assert!(most > 0.01 && most < s.peek_stretch, "{mode:?}: {most}");
+        assert!(
+            most - stretched[stretched.len() / 2] < 0.02 * most,
+            "{mode:?}"
+        );
+        let v = sim.view;
+        assert!(v.position.y > v.target.y && polar(&v) > 0.01, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_stretch_springs_back_to_the_limit_soon_after_release_without_passing_it() {
+    let s = RigSettings::default();
+    for (mode, dy, limit) in edges() {
+        let i = input(mode, pose(8.0, 4.0, 0.6));
+        let mut sim = Sim::new(1000.0, i);
+        let from = *push(&mut sim, i, dy, limit, 500).last().unwrap();
+        sim.up(1);
+        let past: Vec<f64> = sim
+            .hold(0.99, i)
+            .iter()
+            .map(|v| (polar(v) - limit) * -dy)
+            .collect();
+        assert!(from - past[0] < 1e-3 * from, "{mode:?}: sets off from rest");
+        for w in past.windows(2) {
+            assert!(w[1] <= w[0] + 1e-12, "{mode:?}: {} then {}", w[0], w[1]);
+        }
+        let settle = (s.peek_settle_s * 1000.0).round() as usize - 1;
+        assert!(past[settle / 3] < 0.5 * from, "{mode:?}: slow");
+        for (ms, p) in past.iter().enumerate() {
+            assert!(*p > -1e-9, "{mode:?}: past the limit at {ms} ms");
+            if ms >= settle {
+                assert!(p.abs() < 1e-9, "{mode:?}: {p} at {ms} ms");
+            }
+        }
+        sim.hold(0.62, i);
+        assert_same_view(&sim.view, &settled(i), 1e-9, 1e-9, "home");
+    }
+}
+
+#[test]
+fn turning_back_past_a_limit_moves_the_view_back_on_the_next_frame() {
+    for fps in [60.0, 120.0] {
+        for (mode, dy, limit) in edges() {
+            let i = input(mode, pose(8.0, 4.0, 0.6));
+            let mut sim = Sim::new(fps, i);
+            sim.drag(0.2, 0.0, 400.0 * dy, i);
+            let before = (polar(&sim.view) - limit) * -dy;
+            assert!(before > 0.0, "{mode:?} at {fps} fps: not stretched");
+            sim.slide(1, 500.0, 300.0 + 390.0 * dy);
+            let after = (polar(&sim.frame(i)) - limit) * -dy;
+            assert!(
+                after < before - 1e-5,
+                "{mode:?} at {fps} fps: {before} then {after}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_return_sets_off_from_rest_and_takes_as_long_as_before() {
+    let home = settled(parked());
+    let mut sim = Sim::new(120.0, parked());
+    sim.drag(0.25, -300.0, 0.0, parked());
+    sim.up(1);
+    sim.hold(1.0, parked());
+    let from = sim.off(&home).0;
+    let mut yaws = vec![from];
+    for _ in 0..72 {
+        sim.frame(parked());
+        yaws.push(sim.off(&home).0);
+    }
+    let steps: Vec<f64> = yaws.windows(2).map(|w| (w[0] - w[1]).abs()).collect();
+    let fastest = steps.iter().copied().fold(0.0, f64::max);
+    assert!(steps[0] < 0.03 * fastest, "{} against {fastest}", steps[0]);
+    assert!(steps[0] < 1e-3 * from, "{} of {from}", steps[0]);
+    assert!(steps[steps.len() - 1] < 0.03 * fastest);
+    assert_eq!(sim.view, home);
+}
+
+#[test]
+fn a_stretch_and_its_return_are_the_same_at_any_frame_rate() {
+    let i = parked();
+    let home = settled(i);
+    let path = |fps: f64| {
+        let mut sim = Sim::new(fps, i);
+        let per_touch = (fps / 60.0).round() as u32;
+        let mut seen = vec![];
+        sim.down(1, 0.0, 0.0);
+        let mut at = [0.0, 0.0];
+        for n in 0..(3.0 * fps) as u32 {
+            if n % per_touch == 0 {
+                let touch = n / per_touch;
+                let step = match touch {
+                    0..18 => [-6.0, -8.0],
+                    18..21 => [-3.0, 1.0],
+                    21..24 => [-2.0, -2.0],
+                    _ => [0.0, 0.0],
+                };
+                at = [at[0] + step[0], at[1] + step[1]];
+                if touch == 30 {
+                    sim.up(1);
+                } else if touch < 30 {
+                    sim.slide(1, at[0], at[1]);
+                }
+            }
+            sim.frame(i);
+            if (n + 1) % per_touch == 0 {
+                let (yaw, pitch, _) = sim.off(&home);
+                seen.push([yaw, pitch]);
+            }
+        }
+        seen
+    };
+    let reference = path(60.0);
+    for fps in [120.0, 240.0] {
+        for (n, (a, b)) in reference.iter().zip(path(fps)).enumerate() {
+            // Touches reported less often than frames are drawn arrive late on
+            // average, which shows most before the limit is reached.
+            let [yaw, pitch] = match n {
+                0..6 => [1.2, 0.5],
+                6..30 => [1.2, 0.04],
+                30..90 => [0.2, 0.005],
+                _ => [0.002, 1e-6],
+            };
+            assert!(
+                (a[0] - b[0]).abs() < yaw && (a[1] - b[1]).abs() < pitch,
+                "{a:?} at 60 fps, {b:?} at {fps}, {n} frames in"
+            );
+        }
+        assert!(reference[29][1] > 3.5, "stretched when let go");
     }
 }
