@@ -4,7 +4,10 @@
 
 use dash_core::dash::fsd::{CommandStatus, FsdAvailability, FsdCommands, FsdSendError};
 use dash_core::dash::wire::AckResult;
-use dash_core::dash::{DashModel, DriveState, EndCue, EndReason, FsdEnd, FsdStatus, FsdView, Trip};
+use dash_core::dash::{
+    DashModel, DriveState, EndCue, EndReason, FsdEnd, FsdRefusal, FsdStatus, FsdView,
+    RefusalSource, Trip,
+};
 use gpui_kit::*;
 
 use super::tap::Lens;
@@ -136,6 +139,18 @@ pub fn end_note(end: &FsdEnd) -> Option<(String, bool)> {
     Some((text, cue == EndCue::FallingChimeUrgent))
 }
 
+/// What to say when the robot refuses an engage. Never for a tap: its ack already said it.
+pub fn refusal_note(r: &FsdRefusal) -> Option<String> {
+    if r.source == RefusalSource::Command {
+        return None;
+    }
+    Some(match r.reason {
+        AckResult::EngageRefused => "FSD refused: unsafe to engage".into(),
+        AckResult::NotAllowed => "FSD not available now".into(),
+        other => format!("FSD refused (code {})", other.to_wire()),
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Empty,
@@ -193,6 +208,7 @@ pub struct FsdHud {
     tap: Option<TapMark>,
     note: Option<Note>,
     end_seen: Option<Option<u32>>,
+    refusal_seen: Option<Option<u32>>,
 }
 
 /// The robot's state the slot and the pin are drawn from.
@@ -223,6 +239,20 @@ impl FsdHud {
             }
             Some(_) => {}
         }
+        let refusal = dash.fsd_refusal();
+        let seq = refusal.map(|r| r.seq);
+        if self.refusal_seen.is_some_and(|seen| seen != seq)
+            && dash.is_live()
+            && let Some(text) = refusal.as_ref().and_then(refusal_note)
+        {
+            self.note = Some(Note {
+                text: text.into(),
+                urgent: false,
+                at_us: now_us,
+                hold_us: NOTE_US,
+            });
+        }
+        self.refusal_seen = Some(seq);
         if let Some(tap) = &mut self.tap
             && tap.outcome == Outcome::Waiting
         {
@@ -525,11 +555,13 @@ fn marker(look: PinLook, x: f32, y: f32) -> Div {
 mod tests {
     use dash_core::dash::fsd::{CommandStatus, FsdAvailability};
     use dash_core::dash::wire::AckResult;
-    use dash_core::dash::{DriveState, EndReason, FsdEnd};
+    use dash_core::dash::wire::{self, DashMotion};
+    use dash_core::dash::{DriveState, EndReason, FsdEnd, FsdRefusal, RefusalSource};
+    use dash_core::nt::NtValue;
 
     use super::{
-        FADE_US, FAILED_HOLD_US, FsdHud, Outcome, STANCE_SHOW_US, Slot, StanceReadout, end_note,
-        not_sent, outcome, slot, unavailable,
+        FADE_US, FAILED_HOLD_US, FsdHud, NOTE_US, Outcome, STANCE_SHOW_US, Slot, StanceReadout,
+        end_note, not_sent, outcome, refusal_note, slot, unavailable,
     };
     use crate::fsd::TapResult;
     use dash_core::dash::DashModel;
@@ -688,5 +720,133 @@ mod tests {
         );
         hud.on_tap(TapResult::Ignored, 5_100_000);
         assert!(hud.tap.is_none());
+    }
+
+    #[test]
+    fn stick_refusals_are_said_plainly_and_taps_never() {
+        let says = |reason, source| {
+            refusal_note(&FsdRefusal {
+                seq: 1,
+                at_us: 0,
+                reason,
+                source,
+            })
+        };
+        let stick = RefusalSource::Driver;
+        assert_eq!(
+            says(AckResult::EngageRefused, stick).as_deref(),
+            Some("FSD refused: unsafe to engage")
+        );
+        assert_eq!(
+            says(AckResult::NotAllowed, stick).as_deref(),
+            Some("FSD not available now")
+        );
+        assert_eq!(
+            says(AckResult::Other(9), stick).as_deref(),
+            Some("FSD refused (code 9)")
+        );
+        assert_eq!(
+            says(AckResult::BadArguments, stick).as_deref(),
+            Some("FSD refused (code 2)")
+        );
+        assert_eq!(
+            says(AckResult::EngageRefused, RefusalSource::Unknown(7)).as_deref(),
+            Some("FSD refused: unsafe to engage")
+        );
+        assert_eq!(says(AckResult::EngageRefused, RefusalSource::Command), None);
+    }
+
+    struct Refusing {
+        dash: DashModel,
+        now: i64,
+    }
+
+    impl Refusing {
+        fn new() -> Self {
+            let mut dash = DashModel::new();
+            let now = 1_000_000;
+            dash.step(now);
+            dash.set_connected(true);
+            dash.set_subscribed_at(0);
+            dash.ingest(
+                wire::HELLO,
+                "int[]",
+                &NtValue::IntArray(vec![1, 2, 2027, 0, 7, 17]),
+                now,
+            );
+            let mut r = Self { dash, now };
+            r.motion();
+            r
+        }
+
+        fn motion(&mut self) {
+            let m = NtValue::Raw(DashMotion::default().encode());
+            self.dash
+                .ingest(wire::MOTION, "struct:DashMotion", &m, self.now);
+        }
+
+        fn refused(&mut self, seq: u8, reason: u8, source: u8) {
+            let v = NtValue::Raw(vec![seq, reason, source]);
+            self.dash.ingest_at(
+                wire::FSD_REFUSAL,
+                "struct:DashFsdRefusal",
+                &v,
+                self.now,
+                self.now,
+            );
+        }
+    }
+
+    #[test]
+    fn a_stick_refusal_shows_for_about_two_seconds_and_a_tap_refusal_not_at_all() {
+        let mut r = Refusing::new();
+        let mut hud = FsdHud::default();
+        let text = |hud: &FsdHud| hud.note.as_ref().map(|n| (n.text.to_string(), n.urgent));
+        hud.update(&r.dash, None, r.now);
+        r.refused(1, 6, 1);
+        hud.update(&r.dash, None, r.now);
+        assert_eq!(text(&hud), None, "source 1 is its ack's to show");
+        r.refused(2, 6, 0);
+        hud.update(&r.dash, None, r.now);
+        assert_eq!(
+            text(&hud),
+            Some(("FSD refused: unsafe to engage".into(), false))
+        );
+        r.now += 500_000;
+        r.motion();
+        r.refused(3, 1, 0);
+        hud.update(&r.dash, None, r.now);
+        assert_eq!(text(&hud), Some(("FSD not available now".into(), false)));
+        let shown_at = r.now;
+        hud.update(&r.dash, None, shown_at + NOTE_US);
+        assert!(hud.note.is_some());
+        hud.update(&r.dash, None, shown_at + NOTE_US + FADE_US);
+        assert_eq!(text(&hud), None);
+        r.now = shown_at + NOTE_US + FADE_US;
+        r.motion();
+        r.refused(4, 9, 0);
+        hud.update(&r.dash, None, r.now);
+        assert_eq!(text(&hud), Some(("FSD refused (code 9)".into(), false)));
+    }
+
+    #[test]
+    fn a_refusal_already_there_when_the_hud_starts_is_not_shown() {
+        let mut r = Refusing::new();
+        r.refused(1, 6, 0);
+        let mut hud = FsdHud::default();
+        hud.update(&r.dash, None, r.now);
+        assert!(hud.note.is_none());
+    }
+
+    #[test]
+    fn nothing_is_shown_while_the_link_is_stale() {
+        let mut r = Refusing::new();
+        let mut hud = FsdHud::default();
+        hud.update(&r.dash, None, r.now);
+        r.now += 600_000;
+        r.dash.step(r.now);
+        r.refused(1, 6, 0);
+        hud.update(&r.dash, None, r.now);
+        assert!(hud.note.is_none());
     }
 }
