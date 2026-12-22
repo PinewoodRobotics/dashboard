@@ -1,0 +1,10 @@
+{ "sticks": "both", "samples": [
+{"t": 0, "left": ["clipten0", 5], "right": ["clipfour", 1], "displays": {}},
+{"t": 0.25, "left": ["clipten0", 7], "right": ["clipfour", 2], "displays": {}},
+{"t": 0.6, "left": null, "right": ["clipfour", 3], "displays": {}},
+{"t": 0.8, "left": null, "right": ["clipfour", 1], "displays": {}},
+{"t": 5.9, "left": null, "right": ["clipfour", 3], "displays": {}},
+{"t": 6.5, "left": null, "right": null, "displays": {}},
+{"t": 7.1, "left": ["clipten0", 6], "right": ["clipfour", 2], "displays": {}},
+{"t": 8.9, "left": ["clipten0", 9], "right": ["clipfour", 3], "displays": {}}
+] }

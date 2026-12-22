@@ -1,0 +1,213 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "Layers",
+  "length": 8,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [{ "at": 0, "color": "#55e600" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 8,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Rainbow",
+            "preset": "rainbow",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff0000" },
+                { "at": 0.2, "color": "#ffd000" },
+                { "at": 0.4, "color": "#00ff20" },
+                { "at": 0.6, "color": "#00e0ff" },
+                { "at": 0.8, "color": "#2010ff" },
+                { "at": 1, "color": "#ff00d0" }
+              ],
+              "by": "place",
+              "drift": -1
+            },
+            "controls": { "depth": 0, "path": "around" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    },
+    {
+      "id": "track001",
+      "name": "Layer 2",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block001",
+          "start": 0,
+          "end": 2,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Comet",
+            "preset": "comet",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.45, "color": "#0050ff" },
+                { "at": 0.88, "color": "#00d8ff" },
+                { "at": 1, "color": "#c8fff4" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "trail": 0.75, "width": 0.12 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0.5,
+          "fadeOut": 0.5,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block002",
+          "start": 1.5,
+          "end": 4,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Comet",
+            "preset": "comet",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.45, "color": "#0050ff" },
+                { "at": 0.88, "color": "#00d8ff" },
+                { "at": 1, "color": "#c8fff4" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "trail": 0.75, "width": 0.12 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "add",
+          "fadeIn": 0.5,
+          "fadeOut": 0.5,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block003",
+          "start": 4,
+          "end": 6,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Comet",
+            "preset": "comet",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.45, "color": "#0050ff" },
+                { "at": 0.88, "color": "#00d8ff" },
+                { "at": 1, "color": "#c8fff4" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "trail": 0.75, "width": 0.12 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "max",
+          "fadeIn": 0.5,
+          "fadeOut": 0.5,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block004",
+          "start": 6,
+          "end": 8,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Comet",
+            "preset": "comet",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.45, "color": "#0050ff" },
+                { "at": 0.88, "color": "#00d8ff" },
+                { "at": 1, "color": "#c8fff4" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "hide": true, "trail": 0.75, "width": 0.12 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "shade",
+          "fadeIn": 0.5,
+          "fadeOut": 0.5,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": { "fpsCap": null, "tracks": [], "clips": [], "scenes": [], "images": [] },
+  "displays": [],
+  "media": [],
+  "posterAt": 0
+}

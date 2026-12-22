@@ -1,0 +1,14 @@
+{ "sticks": "right", "samples": [
+{"t": 0.55, "left": null, "right": ["clipten0", 5], "displays": {"touch_main": {"media": "mediaunk", "at": 2.55, "moving": true, "opacity": 1, "volume": 0.25}, "laptop": {"media": "mediashr", "at": 9.55, "moving": true, "opacity": 1, "volume": 0}}},
+{"t": 1.5, "left": null, "right": null, "displays": {"touch_main": {"media": "mediaunk", "at": 3.5, "moving": true, "opacity": 1, "volume": 0.25}, "laptop": {"media": "mediashr", "at": 9.5, "moving": true, "opacity": 1, "volume": 0}}},
+{"t": 3.9, "left": null, "right": null, "displays": {"touch_main": {"media": "mediaunk", "at": 5.9, "moving": true, "opacity": 1, "volume": 0.25}, "laptop": {"media": "mediashr", "at": 9.9, "moving": true, "opacity": 1, "volume": 0}}},
+{"t": 4.5, "left": null, "right": ["clipfour", 2], "displays": {"touch_main": {"media": "mediaunk", "at": 6.5, "moving": true, "opacity": 1, "volume": 0.25}, "laptop": {"media": "mediashr", "at": 9.5, "moving": true, "opacity": 1, "volume": 0}}},
+{"t": 5.5, "left": null, "right": ["clipfour", 2], "displays": {"touch_main": {"media": "mediaunk", "at": 7.5, "moving": true, "opacity": 1, "volume": 0.25}, "laptop": null}},
+{"t": 6.25, "left": null, "right": ["clipfour", 1], "displays": {"touch_main": {"media": "mediaunk", "at": 8.25, "moving": true, "opacity": 1, "volume": 0.25}, "laptop": null}},
+{"t": 12, "left": null, "right": ["clipfrty", 8], "displays": {"touch_main": {"media": "mediaunk", "at": 3, "moving": false, "opacity": 1, "volume": 0}, "laptop": null}},
+{"t": 12.5, "left": null, "right": ["clipfrty", 14], "displays": {"touch_main": {"media": "mediaunk", "at": 3, "moving": false, "opacity": 1, "volume": 0}, "laptop": null}},
+{"t": 13, "left": null, "right": ["clipfrty", 23], "displays": {"touch_main": {"media": "mediaunk", "at": 3, "moving": false, "opacity": 1, "volume": 0}, "laptop": null}},
+{"t": 13.9, "left": null, "right": ["clipfrty", 13], "displays": {"touch_main": {"media": "mediaunk", "at": 3, "moving": false, "opacity": 1, "volume": 0}, "laptop": null}},
+{"t": 18, "left": null, "right": null, "displays": {"touch_main": {"media": "mediaunk", "at": 3, "moving": false, "opacity": 0.5, "volume": 0}, "laptop": null}},
+{"t": 20, "left": null, "right": null, "displays": {"touch_main": null, "laptop": null}}
+] }

@@ -1,0 +1,32 @@
+{
+  "id": "flightstick-1",
+  "leds": [
+    {"index": 0, "part": "grip", "mm": [22.68, 43.77, 173.34], "bearing": 112.5, "button": null, "observed": true},
+    {"index": 1, "part": "grip", "mm": [18.7, 26.75, 157.06], "bearing": 157.5, "button": null, "observed": true},
+    {"index": 2, "part": "grip", "mm": [-18.7, 26.75, 157.06], "bearing": 202.5, "button": null, "observed": true},
+    {"index": 3, "part": "grip", "mm": [-22.68, 43.77, 173.34], "bearing": 247.5, "button": null, "observed": true},
+    {"index": 4, "part": "grip", "mm": [-23.46, 62.57, 179.37], "bearing": 292.5, "button": null, "observed": true},
+    {"index": 5, "part": "grip", "mm": [-12.26, 78.03, 182.31], "bearing": 337.5, "button": null, "observed": false},
+    {"index": 6, "part": "grip", "mm": [12.26, 78.03, 182.31], "bearing": 22.5, "button": null, "observed": false},
+    {"index": 7, "part": "grip", "mm": [23.46, 62.57, 179.37], "bearing": 67.5, "button": null, "observed": true},
+    {"index": 8, "part": "leftKeys", "mm": [-77.75, -4.95, 1.6], "bearing": null, "button": "B1", "observed": true},
+    {"index": 9, "part": "leftKeys", "mm": [-77.75, -20.03, 1.6], "bearing": null, "button": "B2", "observed": true},
+    {"index": 10, "part": "leftKeys", "mm": [-77.75, -35.1, 1.6], "bearing": null, "button": "B3", "observed": true},
+    {"index": 11, "part": "leftKeys", "mm": [-77.75, -50.17, 1.6], "bearing": null, "button": "B4", "observed": true},
+    {"index": 12, "part": "ring", "mm": [-12.05, 29.1, 5.1], "bearing": 337.5, "button": null, "observed": true},
+    {"index": 13, "part": "ring", "mm": [12.05, 29.1, 5.1], "bearing": 22.5, "button": null, "observed": true},
+    {"index": 14, "part": "ring", "mm": [29.1, 12.05, 5.1], "bearing": 67.5, "button": null, "observed": true},
+    {"index": 15, "part": "ring", "mm": [29.1, -12.05, 5.1], "bearing": 112.5, "button": null, "observed": true},
+    {"index": 16, "part": "ring", "mm": [12.05, -29.1, 5.1], "bearing": 157.5, "button": null, "observed": true},
+    {"index": 17, "part": "ring", "mm": [-12.05, -29.1, 5.1], "bearing": 202.5, "button": null, "observed": true},
+    {"index": 18, "part": "ring", "mm": [-29.1, -12.05, 5.1], "bearing": 247.5, "button": null, "observed": true},
+    {"index": 19, "part": "ring", "mm": [-29.1, 12.05, 5.1], "bearing": 292.5, "button": null, "observed": true},
+    {"index": 20, "part": "rightKeys", "mm": [77.75, -4.95, 1.6], "bearing": null, "button": "B5", "observed": true},
+    {"index": 21, "part": "rightKeys", "mm": [77.75, -20.03, 1.6], "bearing": null, "button": "B6", "observed": true},
+    {"index": 22, "part": "rightKeys", "mm": [77.75, -35.1, 1.6], "bearing": null, "button": "B7", "observed": true},
+    {"index": 23, "part": "rightKeys", "mm": [77.75, -50.17, 1.6], "bearing": null, "button": "B8", "observed": true}
+  ],
+  "gripLoop": [4, 3, 2, 1, 0, 7, 6, 5],
+  "ringLoop": [12, 13, 14, 15, 16, 17, 18, 19],
+  "mirror": [3, 2, 1, 0, 7, 6, 5, 4, 20, 21, 22, 23, 13, 12, 19, 18, 17, 16, 15, 14, 8, 9, 10, 11]
+}

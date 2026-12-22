@@ -1,0 +1,315 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "Movement",
+  "length": 28,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [{ "at": 0, "color": "#55e600" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 4,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Ocean swell",
+            "preset": "ocean-swell",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "depth": 0.8, "path": "away" },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "up",
+                "from": 0.1,
+                "to": 0.9,
+                "points": null,
+                "every": null
+              }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block001",
+          "start": 4,
+          "end": 8,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Ocean swell",
+            "preset": "ocean-swell",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "depth": 0.8, "path": "away" },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "down",
+                "from": 0.1,
+                "to": 0.9,
+                "points": null,
+                "every": 4
+              }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block002",
+          "start": 8,
+          "end": 12,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Ocean swell",
+            "preset": "ocean-swell",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "depth": 0.8, "path": "away" },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "swell",
+                "from": 0.1,
+                "to": 0.9,
+                "points": null,
+                "every": null
+              }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block003",
+          "start": 12,
+          "end": 16,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Ocean swell",
+            "preset": "ocean-swell",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "depth": 0.8, "path": "away" },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "dip",
+                "from": 0.1,
+                "to": 0.9,
+                "points": null,
+                "every": 4
+              }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block004",
+          "start": 16,
+          "end": 20,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Ocean swell",
+            "preset": "ocean-swell",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "depth": 0.8, "path": "away" },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "steps",
+                "from": 0.1,
+                "to": 0.9,
+                "points": null,
+                "every": null
+              }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block005",
+          "start": 20,
+          "end": 24,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Solid",
+            "preset": "solid",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": { "stops": [{ "at": 0, "color": "#55e600" }], "by": "place", "drift": 0 },
+            "controls": { "depth": 0 },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "own",
+                "from": 0,
+                "to": 1,
+                "points": [{ "at": 0, "value": 0 }, { "at": 0.2, "value": 1 }, { "at": 1, "value": 0.3 }],
+                "every": null
+              }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block006",
+          "start": 24,
+          "end": 28,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Comet",
+            "preset": "comet",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.45, "color": "#0050ff" },
+                { "at": 0.88, "color": "#00d8ff" },
+                { "at": 1, "color": "#c8fff4" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "trail": 0.75, "width": 0.12 },
+            "moves": {
+              "rate": { "by": "shape", "shape": "up", "from": 1, "to": 4, "points": null, "every": null }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": { "fpsCap": null, "tracks": [], "clips": [], "scenes": [], "images": [] },
+  "displays": [],
+  "media": [],
+  "posterAt": 0
+}

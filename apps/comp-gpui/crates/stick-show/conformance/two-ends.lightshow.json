@@ -1,0 +1,143 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "Each stick its own end",
+  "length": 12,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [
+    {
+      "at": 0,
+      "color": "#55e600"
+    }
+  ],
+  "grid": {
+    "anchors": [
+      {
+        "at": 0,
+        "beat": 0
+      }
+    ],
+    "bpm": 120,
+    "beatsPerBar": 4
+  },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 4,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Solid",
+            "preset": "solid",
+            "rate": {
+              "per": "beats",
+              "n": 8
+            },
+            "colors": {
+              "stops": [
+                {
+                  "at": 0,
+                  "color": "#55e600"
+                }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": {
+              "depth": 0
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": {
+            "kind": "all"
+          },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": {
+    "fpsCap": null,
+    "tracks": [
+      {
+        "id": "screen00",
+        "name": "Screens",
+        "muted": false,
+        "blocks": [
+          {
+            "id": "screenb0",
+            "start": 0,
+            "end": 6,
+            "on": "both",
+            "clip": "clipten0",
+            "clipRight": "clipfour",
+            "from": 0.5,
+            "to": null,
+            "after": "stop",
+            "fromRight": 0.25,
+            "afterRight": "loop",
+            "snapped": true,
+            "auto": false
+          },
+          {
+            "id": "screenb1",
+            "start": 7,
+            "end": 9,
+            "on": "both",
+            "clip": "clipten0",
+            "clipRight": "clipfour",
+            "from": 0.5,
+            "to": null,
+            "after": "loop",
+            "fromRight": null,
+            "afterRight": "hold",
+            "snapped": true,
+            "auto": false
+          }
+        ]
+      }
+    ],
+    "clips": [
+      {
+        "id": "clipten0",
+        "name": "Ten steps",
+        "data": "RlNTQwEAIACAAEAAECcAAAoAAAAAAAAAAAAAAAAAAAC+AAAAEYCACAh4CHgIeAh4CHgIeAh4CBGAiAgIeAh4CHgIeAh4CHgIeAgRgJAICHgIeAh4CHgIeAh4CHgIEYCYCAh4CHgIeAh4CHgIeAh4CBGAoAgIeAh4CHgIeAh4CHgIeAgRgKgICHgIeAh4CHgIeAh4CHgIEYCwCAh4CHgIeAh4CHgIeAh4CBGAuAgIeAh4CHgIeAh4CHgIeAgRgMAICHgIeAh4CHgIeAh4CHgIEYDICAh4CHgIeAh4CHgIeAh4CKvstJY=",
+        "fpsCap": 10,
+        "made": null
+      },
+      {
+        "id": "clipfour",
+        "name": "Four steps",
+        "data": "RlNTQwEAIACAAEAAoA8AAAQAAAAAAAAAAAAAAAAAAACMAAAAIYCACAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAghgIgICHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CCGAkAgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIIYCYCAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAi4fCM0",
+        "fpsCap": null,
+        "made": null
+      }
+    ],
+    "scenes": [],
+    "images": []
+  },
+  "displays": [],
+  "media": [],
+  "posterAt": 0
+}
