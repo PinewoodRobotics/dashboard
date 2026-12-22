@@ -447,7 +447,9 @@ pub struct Field {
     render_layers: RenderLayers,
     light: Light,
     state: FieldState,
-    stateful: Vec<Handle<FieldMaterial>>,
+    floors: Vec<Handle<FieldMaterial>>,
+    /// Their tape does not take the robot's light, so they change only as structures fade.
+    structure_materials: Vec<Handle<FieldMaterial>>,
     floor: Layers,
     robot_shadow: Entity,
     parked_ground: Entity,
@@ -462,7 +464,8 @@ impl Field {
             render_layers: render_layers.clone(),
             light,
             state: FieldState::default(),
-            stateful: Vec::new(),
+            floors: Vec::new(),
+            structure_materials: Vec::new(),
             floor: Layers {
                 passes: Vec::new(),
                 shown: Vec::new(),
@@ -517,7 +520,7 @@ impl Field {
         let material = self.light.material(shape, pass);
         let material = world.resource_mut::<Assets<FieldMaterial>>().add(material);
         if shape == Shape::Floor {
-            self.stateful.push(material.clone());
+            self.floors.push(material.clone());
         }
         world
             .spawn((
@@ -538,7 +541,7 @@ impl Field {
             let handle = world.resource_mut::<Assets<FieldMaterial>>().add(material);
             (pass, handle)
         });
-        self.stateful
+        self.structure_materials
             .extend(materials.iter().map(|(_, handle)| handle.clone()));
         let layers = |part: Part, world: &mut World| {
             let mut passes = Vec::new();
@@ -677,11 +680,23 @@ impl Field {
             state.robot = Vec4::new(step(robot.x), step(robot.z), lit, 0.0);
         }
         if state != self.state {
+            let faded = state.shown != self.state.shown;
             self.state = state;
             let mut materials = world.resource_mut::<Assets<FieldMaterial>>();
-            for handle in &self.stateful {
+            for handle in &self.floors {
                 if let Some(mut material) = materials.get_mut(handle) {
                     material.state = state;
+                }
+            }
+            if faded {
+                let without_robot = FieldState {
+                    robot: Vec4::ZERO,
+                    ..state
+                };
+                for handle in &self.structure_materials {
+                    if let Some(mut material) = materials.get_mut(handle) {
+                        material.state = without_robot;
+                    }
                 }
             }
         }

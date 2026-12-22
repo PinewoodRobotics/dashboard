@@ -1,5 +1,5 @@
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::renderer::look::{CARPET_Y, bump_height, dithered, fogged, height_under_robot, light};
+import package::renderer::look::{CARPET_Y, bump_height, clay, dithered, fogged, height_under_robot, tone_mapped};
 
 struct Slot {
     // World x and z, yaw, scale.
@@ -22,7 +22,6 @@ struct Others {
 const HALF = 0.45;
 const CORNER = 0.1;
 const HEIGHT = 0.13;
-const AMBIENT = 0.45;
 const RIM_M = 0.04;
 const RIM_LIGHTER = 0.4;
 const SIDE_WHEN_OUTLINED = 0.15;
@@ -37,8 +36,9 @@ const DASH_SHARE = 0.55;
 const LEAN_REACH = 0.35;
 
 const HALO_LIFT = 0.004;
-const HALO_ALPHA = 0.32;
-// Larger halos are as wide as the robot could be, not a stronger glow.
+// The halo is a soft shade on the carpet where the robot may be, so larger ones are wider, not
+// darker.
+const HALO_ALPHA = 0.3;
 const HALO_DIM_FROM_M = 0.25;
 const RING_FROM_M = 0.07;
 const RING_M = 0.05;
@@ -64,6 +64,10 @@ fn bumper_edge(p: vec2<f32>, round: f32) -> f32 {
 
 fn aa(distance: f32) -> f32 {
     return clamp(distance / max(fwidth(distance), 1e-5) + 0.5, 0.0, 1.0);
+}
+
+fn lit(albedo: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    return tone_mapped(clay(albedo, normal, 1.0, 1.0));
 }
 
 fn pulse() -> f32 {
@@ -134,13 +138,13 @@ fn body_fragment(in: Body) -> @location(0) vec4<f32> {
     rim *= mix(1.0, dash, coasting);
     let tip = WEDGE_TIP - p.y - abs(p.x) * (WEDGE_TIP - WEDGE_BASE) / WEDGE_HALF;
     let wedge = aa(min(tip, p.y - WEDGE_BASE)) * slot.look.w;
-    let top = mix(base, vec3(1.0), WEDGE_LIGHTER * wedge) * light(in.normal, AMBIENT);
+    let top = lit(mix(base, vec3(1.0), WEDGE_LIGHTER * wedge), in.normal);
     let front = aa(p.y - (HALF - CORNER)) * aa(HALF - CORNER - abs(p.x)) * slot.look.w;
 
     let is_side = in.side > 0.5;
-    let side = mix(base, rim_color, 0.5 * (1.0 - fill)) * light(in.normal, AMBIENT);
-    let rim_lit = mix(rim_color, vec3(1.0), FRONT_LIGHTER * front);
-    let side_lit = mix(side, vec3(1.0) * light(in.normal, AMBIENT), FRONT_LIGHTER * front);
+    let side = lit(mix(base, rim_color, 0.5 * (1.0 - fill)), in.normal);
+    let rim_lit = lit(mix(rim_color, vec3(1.0), FRONT_LIGHTER * front), vec3(0.0, 1.0, 0.0));
+    let side_lit = mix(side, lit(vec3(1.0), in.normal), FRONT_LIGHTER * front);
     let color = select(mix(top, rim_lit, rim), side_lit, is_side);
     var alpha = select(max(fill, rim), mix(SIDE_WHEN_OUTLINED, 1.0, fill), is_side);
     alpha *= opacity;
@@ -184,11 +188,11 @@ fn halo_fragment(in: Halo) -> @location(0) vec4<f32> {
     let reach = slot.extra.x;
     let beyond = max(bumper_edge(in.local, slot.look.z), 0.0);
     let fall = 1.0 - smoothstep(0.0, reach, beyond);
-    let glow = fall * fall * HALO_ALPHA * min(1.0, HALO_DIM_FROM_M / reach);
+    let shade = fall * fall * HALO_ALPHA * min(1.0, HALO_DIM_FROM_M / reach);
     let from_ring = abs(beyond - RING_FROM_M - 0.5 * RING_M) - 0.5 * RING_M;
     let ring = (1.0 - aa(from_ring)) * slot.extra.y * pulse();
-    let color = mix(slot.tint.rgb, CONTACT, ring);
-    let alpha = max(glow, ring) * slot.look.x;
+    let color = CONTACT * ring;
+    let alpha = max(shade, ring) * slot.look.x;
     if alpha < 0.004 {
         discard;
     }
