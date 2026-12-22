@@ -16,6 +16,7 @@ mod link;
 mod look;
 mod model;
 mod options;
+mod others;
 mod pace;
 mod path_line;
 mod producer;

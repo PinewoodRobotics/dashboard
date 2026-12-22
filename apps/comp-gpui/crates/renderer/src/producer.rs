@@ -175,6 +175,7 @@ impl Producer {
             ToProducer::PlannedPath { points, rolling } => {
                 self.heads_up.set_path(&points, rolling);
             }
+            ToProducer::Robots(robots) => self.heads_up.set_robots(&robots),
             ToProducer::Ack {
                 view,
                 generation,

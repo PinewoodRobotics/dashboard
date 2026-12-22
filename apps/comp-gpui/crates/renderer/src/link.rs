@@ -1,4 +1,4 @@
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, ErrorKind};
 use std::net::TcpStream;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -22,9 +22,18 @@ impl HostLink {
         std::thread::Builder::new()
             .name("host-reader".into())
             .spawn(move || {
-                while let Ok(Some(message)) = protocol::read_message::<ToProducer>(&mut reader) {
-                    if events.send(Event::Host(message)).is_err() {
-                        break;
+                loop {
+                    match protocol::read_message::<ToProducer>(&mut reader) {
+                        Ok(Some(message)) => {
+                            if events.send(Event::Host(message)).is_err() {
+                                break;
+                            }
+                        }
+                        // A newer host's message: the rest still apply.
+                        Err(e) if e.kind() == ErrorKind::InvalidData => {
+                            eprintln!("renderer: skipped a host message: {e}");
+                        }
+                        Ok(None) | Err(_) => break,
                     }
                 }
                 std::process::exit(0);

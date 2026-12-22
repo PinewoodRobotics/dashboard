@@ -3,7 +3,7 @@
 //!
 //! cargo run --release -p renderer --example render_run -- OUT_DIR
 //!     [--size 1920x1080] [--fps 60] [--red] [--from S] [--to S] [--stills S,S,..] [--no-video]
-//!     [--timing] [--renderer PATH]
+//!     [--timing] [--renderer PATH] [--robots: five other robots from drive-sim's tracker]
 //!     [--peek: with scripted fingers on the view, drawn as dots]
 //!     [renderer flags such as --robot PATH --field PATH]
 
@@ -36,7 +36,7 @@ mod run {
         let out = PathBuf::from(args.next().expect("usage: render_run OUT_DIR [options]"));
         let (mut size, mut fps) = ("1920x1080".to_string(), 60u32);
         let (mut from, mut to) = (0.0, DURATION_S);
-        let (mut red, mut video, mut peek) = (false, true, false);
+        let (mut red, mut video, mut peek, mut robots) = (false, true, false, false);
         let mut stills: Vec<f64> = Vec::new();
         let mut flags = Vec::new();
         let mut timing = false;
@@ -53,6 +53,7 @@ mod run {
                 "--stills" => stills = value().split(',').map(|s| s.parse().unwrap()).collect(),
                 "--red" => red = true,
                 "--peek" => peek = true,
+                "--robots" => robots = true,
                 "--no-video" => video = false,
                 "--timing" => (timing, video) = (true, false),
                 "--renderer" => renderer = value().into(),
@@ -74,6 +75,9 @@ mod run {
         let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
         for message in sim.messages(None, from) {
             host.send(&message);
+        }
+        if let Some(value) = sim.robots(None, from).filter(|_| robots) {
+            host.send(&ToProducer::Robots(value));
         }
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
@@ -103,6 +107,9 @@ mod run {
             let next = t + 1.0 / f64::from(fps);
             for message in sim.messages(Some(t), next) {
                 host.send(&message);
+            }
+            if let Some(value) = sim.robots(Some(t), next).filter(|_| robots) {
+                host.send(&ToProducer::Robots(value));
             }
             for touch in touches::touches(t, next).into_iter().filter(|_| peek) {
                 host.send(&ToProducer::Pointer(Pointer {
@@ -138,7 +145,8 @@ mod run {
             ms.sort_by(f32::total_cmp);
             let at = |share: f32| ms[((ms.len() - 1) as f32 * share) as usize];
             println!(
-                "{name} ms: median {:.2}, p95 {:.2}, max {:.2}",
+                "{name} ms: p10 {:.2}, median {:.2}, p95 {:.2}, max {:.2}",
+                at(0.1),
                 at(0.5),
                 at(0.95),
                 at(1.0)

@@ -13,7 +13,9 @@ pub const DEPTH_SORT_BIAS: f32 = -6.0e4;
 pub const SURFACE_SORT_BIAS: f32 = -5.0e4;
 pub const FOOTPRINT_SORT_BIAS: f32 = -4.0e4;
 pub const ROBOT_SHADOW_SORT_BIAS: f32 = -3.0e4;
+pub const OTHERS_HALO_SORT_BIAS: f32 = -2.5e4;
 pub const PATH_SORT_BIAS: f32 = -2.0e4;
+pub const OTHERS_SORT_BIAS: f32 = -1.5e4;
 pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
 pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
 

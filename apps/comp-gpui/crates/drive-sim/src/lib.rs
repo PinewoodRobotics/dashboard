@@ -5,13 +5,14 @@
 //! a new goal or a person taking over shows as a replan.
 
 mod motion;
+pub mod others;
 pub mod touches;
 
 use std::f64::consts::PI;
 
 use dash_core::field::{Vec3, frame, wrap};
 use dash_core::path_ahead;
-use protocol::{DriveMode, DriveState, FieldPose, ToProducer};
+use protocol::{DriveMode, DriveState, FieldPose, Robots, ToProducer};
 
 use motion::{Curve, Heading, Robot};
 
@@ -78,6 +79,7 @@ struct Sample {
 }
 
 pub struct DriveSim {
+    is_red: bool,
     samples: Vec<Sample>,
     /// The first is none.
     predictions: Vec<Vec<[f32; 2]>>,
@@ -125,6 +127,7 @@ impl DriveSim {
             })
             .collect();
         Self {
+            is_red,
             samples,
             predictions,
         }
@@ -159,6 +162,34 @@ impl DriveSim {
             messages.push(ToProducer::Drive(now.state));
         }
         messages
+    }
+
+    /// The newest `/dash/robots` value published after `since` and by `t`, if there is one: none
+    /// while the robot is parked or its data is lost.
+    pub fn robots(&self, since: Option<f64>, t: f64) -> Option<Robots> {
+        let newest = (t * others::HZ + 1e-6).floor();
+        let at = newest / others::HZ;
+        if since.is_some_and(|since| (since * others::HZ + 1e-6).floor() >= newest) {
+            return None;
+        }
+        let listed = match self.state(at).mode {
+            DriveMode::Human | DriveMode::Ai => others::value(at),
+            DriveMode::Parked | DriveMode::Unknown => Vec::new(),
+        };
+        let listed = listed
+            .into_iter()
+            .map(|mut robot| {
+                let [x, y] = robot.position;
+                let pose = for_alliance(x, y, robot.heading.unwrap_or(0.0), self.is_red);
+                robot.position = [pose.x, pose.y];
+                robot.heading = robot.heading.map(|_| pose.heading);
+                if self.is_red {
+                    robot.velocity = robot.velocity.map(|[vx, vy]| [-vx, -vy]);
+                }
+                robot
+            })
+            .collect();
+        Some(others::message(listed, t - at))
     }
 }
 
@@ -256,6 +287,41 @@ mod tests {
                     "{t1} {b:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn five_other_robots_come_ten_times_a_second_on_the_field() {
+        for is_red in [false, true] {
+            let sim = DriveSim::new(is_red);
+            let mut values = 0;
+            let mut ids = std::collections::BTreeSet::new();
+            for i in 0..(DURATION_S * 100.0) as usize {
+                let t = i as f64 / 100.0;
+                let Some(robots) = sim.robots(Some(t - 0.01), t) else {
+                    continue;
+                };
+                values += 1;
+                if !matches!(sim.state(t).mode, DriveMode::Human | DriveMode::Ai) {
+                    assert!(robots.robots.is_empty(), "{t}");
+                    continue;
+                }
+                let lost_and_found = (17.0..17.6).contains(&t);
+                assert_eq!(robots.robots.len(), 5 - usize::from(lost_and_found), "{t}");
+                for robot in &robots.robots {
+                    ids.insert(robot.id);
+                    let [x, y] = robot.position;
+                    assert!(
+                        (0.3..16.2).contains(&x) && (0.3..7.8).contains(&y),
+                        "{t} {x} {y}"
+                    );
+                }
+            }
+            assert_eq!(values, (DURATION_S * others::HZ) as usize);
+            assert_eq!(
+                ids.into_iter().collect::<Vec<_>>(),
+                [11, 12, 13, 14, 15, 21]
+            );
         }
     }
 

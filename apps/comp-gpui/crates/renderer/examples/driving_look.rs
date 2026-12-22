@@ -2,7 +2,7 @@
 //! design's stills.
 //!
 //! cargo run --release -p renderer --example driving_look -- OUT_DIR [--size 1920x1080]
-//!     [--only curve,busy,human,sharp] [--red | --blue]
+//!     [--only curve,busy,human,sharp,traffic] [--red | --blue]
 //!     [renderer flags such as --robot PATH --field PATH]
 
 #[cfg(any(target_os = "macos", windows))]
@@ -15,7 +15,10 @@ fn main() {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use protocol::{DriveMode, DriveState, FieldPose, Scene, ToProducer};
+    use protocol::{
+        Bumpers, DriveMode, DriveState, FieldPose, OtherRobot, ROBOTS_VERSION, RobotContact,
+        Robots, Scene, ToProducer,
+    };
 
     use common::FakeHost;
 
@@ -24,20 +27,57 @@ fn main() {
         mode: DriveMode,
         pose: [f64; 3],
         through: &'static [[f64; 2]],
+        robots: &'static [OtherRobot],
     }
+    const fn other(
+        id: u8,
+        bumpers: Bumpers,
+        position: [f64; 2],
+        heading: Option<f64>,
+        sigma_m: f32,
+        confidence: Option<f32>,
+    ) -> OtherRobot {
+        OtherRobot {
+            id,
+            bumpers,
+            position,
+            velocity: None,
+            heading,
+            sigma_m,
+            confidence,
+            coasting: false,
+            contact: None,
+        }
+    }
+    const TRAFFIC: &[OtherRobot] = &[
+        OtherRobot {
+            contact: Some(RobotContact::Robot),
+            ..other(1, Bumpers::Red, [9.75, 2.95], Some(3.0), 0.05, Some(1.0))
+        },
+        other(2, Bumpers::Red, [8.4, 4.1], None, 0.25, Some(0.8)),
+        OtherRobot {
+            coasting: true,
+            ..other(3, Bumpers::Blue, [10.9, 1.2], Some(0.6), 0.15, Some(0.9))
+        },
+        other(4, Bumpers::Unknown, [11.4, 5.9], None, 0.7, Some(0.3)),
+        other(5, Bumpers::Blue, [8.4, 0.75], Some(0.0), 0.1, None),
+        other(6, Bumpers::Red, [12.75, 4.0], Some(1.6), 0.08, Some(0.95)),
+    ];
+    const CURVE: &[[f64; 2]] = &[
+        [7.1, 1.9],
+        [8.5, 2.12],
+        [9.8, 2.9],
+        [10.45, 4.2],
+        [10.1, 5.6],
+        [8.8, 6.4],
+    ];
     let stills = [
         Still {
             name: "curve",
             mode: DriveMode::Ai,
             pose: [7.1, 1.9, 0.12],
-            through: &[
-                [7.1, 1.9],
-                [8.5, 2.12],
-                [9.8, 2.9],
-                [10.45, 4.2],
-                [10.1, 5.6],
-                [8.8, 6.4],
-            ],
+            through: CURVE,
+            robots: &[],
         },
         Still {
             name: "busy",
@@ -52,6 +92,7 @@ fn main() {
                 [2.5, 4.2],
                 [2.4, 3.0],
             ],
+            robots: &[],
         },
         Still {
             name: "human",
@@ -64,6 +105,7 @@ fn main() {
                 [10.0, 2.8],
                 [11.2, 2.0],
             ],
+            robots: &[],
         },
         Still {
             name: "sharp",
@@ -83,6 +125,14 @@ fn main() {
                 [9.0, 3.0],
                 [10.5, 3.0],
             ],
+            robots: &[],
+        },
+        Still {
+            name: "traffic",
+            mode: DriveMode::Ai,
+            pose: [7.1, 1.9, 0.12],
+            through: CURVE,
+            robots: TRAFFIC,
         },
     ];
 
@@ -129,6 +179,15 @@ fn main() {
             pose: Some(FieldPose { x, y, heading }),
             pose_trusted: true,
         }));
+        if !still.robots.is_empty() {
+            host.send(&ToProducer::Robots(Robots {
+                version: ROBOTS_VERSION,
+                at_us: protocol::now_us(),
+                extrapolate_s: 0.0,
+                opacity: 1.0,
+                robots: still.robots.to_vec(),
+            }));
+        }
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
         let mut slot = 0;

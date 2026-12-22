@@ -4,13 +4,16 @@
 use bevy::prelude::*;
 use camera_rig::{CameraRig, CameraView, FingerId, Mode, PeekInput, RigInput, RobotPose};
 use dash_core::field::frame;
-use protocol::{DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, buttons};
+use protocol::{
+    DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, Robots, buttons,
+};
 
 use crate::centerline::Pose;
 use crate::field::Field;
 use crate::ground::Stance;
 use crate::look::CARPET_Y;
 use crate::model::{Model, ModelKey};
+use crate::others::OtherRobots;
 use crate::path_line::PathLine;
 use crate::robot_look::RobotLooks;
 use crate::sight::Sight;
@@ -37,6 +40,7 @@ pub struct HeadsUp {
     is_far: bool,
     field: Field,
     path: PathLine,
+    others: OtherRobots,
     frames: u32,
     log_camera: bool,
 }
@@ -65,6 +69,7 @@ impl HeadsUp {
             is_far: false,
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
+            others: OtherRobots::new(&layers, world),
             frames: 0,
             log_camera,
         }
@@ -95,6 +100,10 @@ impl HeadsUp {
 
     pub fn set_path(&mut self, points: &[[f32; 2]], rolling: bool) {
         self.path.set_points(points, rolling);
+    }
+
+    pub fn set_robots(&mut self, robots: &Robots) {
+        self.others.set(robots);
     }
 
     pub fn pointer(&mut self, pointer: &Pointer) {
@@ -136,7 +145,9 @@ impl HeadsUp {
             robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
             points: &seen,
         });
-        self.field.show(dt, driving, opacity, sight.as_ref(), warm_up, world);
+        self.field
+            .show(dt, driving, opacity, sight.as_ref(), warm_up, world);
+        self.others.update(dt, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,
             eye.distance(stage::vec3(view.target)),

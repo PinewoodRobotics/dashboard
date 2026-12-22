@@ -127,6 +127,71 @@ pub enum ToProducer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         painted: Option<Painted>,
     },
+    /// Replaces the other robots on the field.
+    Robots(Robots),
+}
+
+/// The layout of [`Robots`]. A producer draws no robots from a version it does not know.
+pub const ROBOTS_VERSION: u32 = 1;
+
+/// The other robots to draw, as `/dash/robots` (dash 1.1) lists them, and how much they show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Robots {
+    pub version: u32,
+    /// Wall-clock microseconds ([`now_us`]) of the value the positions are for.
+    pub at_us: u64,
+    /// How far past `at_us` a position may be carried forward by its velocity.
+    pub extrapolate_s: f32,
+    /// Of the whole set, 0 to 1: it falls while they fade out.
+    pub opacity: f32,
+    pub robots: Vec<OtherRobot>,
+}
+
+impl Robots {
+    pub fn none() -> Self {
+        Self {
+            version: ROBOTS_VERSION,
+            at_us: 0,
+            extrapolate_s: 0.0,
+            opacity: 0.0,
+            robots: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bumpers {
+    Red,
+    Blue,
+    /// Not known or not a colour of this game: drawn neutral.
+    Unknown,
+}
+
+/// A predicted contact with a robot that the HUD points out (section 9.3 of the contract).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RobotContact {
+    /// Likely to draw a foul.
+    Robot,
+    /// A hard hit on an alliance partner.
+    Partner,
+}
+
+/// Blue-origin meters, meters per second and radians.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OtherRobot {
+    /// A new id is a new robot, never the one that had another id before.
+    pub id: u8,
+    pub bumpers: Bumpers,
+    pub position: [f64; 2],
+    pub velocity: Option<[f64; 2]>,
+    pub heading: Option<f64>,
+    /// 1-sigma position error.
+    pub sigma_m: f32,
+    /// 0 to 1, `None` if not known.
+    pub confidence: Option<f32>,
+    /// No camera has seen it for a while.
+    pub coasting: bool,
+    pub contact: Option<RobotContact>,
 }
 
 /// When the host painted the frame it acks, for the producer to time its frames by.
@@ -248,6 +313,42 @@ mod tests {
             panic!("not a pointer");
         };
         assert_eq!(pointer.stamp, 1_763_000_000_000_000);
+    }
+
+    #[test]
+    fn robots_round_trip_with_their_version() {
+        let message = ToProducer::Robots(Robots {
+            version: ROBOTS_VERSION,
+            at_us: 1_763_000_000_000_000,
+            extrapolate_s: 0.3,
+            opacity: 0.5,
+            robots: vec![OtherRobot {
+                id: 7,
+                bumpers: Bumpers::Red,
+                position: [3.25, 4.5],
+                velocity: Some([1.0, -0.5]),
+                heading: None,
+                sigma_m: 0.15,
+                confidence: Some(0.8),
+                coasting: false,
+                contact: Some(RobotContact::Partner),
+            }],
+        });
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &message).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(
+            text.starts_with(r#"{"type":"Robots","version":1,"#),
+            "{text}"
+        );
+        let back: ToProducer = read_message(&mut bytes.as_slice()).unwrap().unwrap();
+        let ToProducer::Robots(robots) = back else {
+            panic!("not robots");
+        };
+        let ToProducer::Robots(sent) = message else {
+            unreachable!()
+        };
+        assert_eq!(robots, sent);
     }
 
     #[test]
