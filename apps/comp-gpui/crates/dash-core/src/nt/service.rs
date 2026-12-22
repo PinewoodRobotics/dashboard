@@ -137,7 +137,9 @@ impl NtService {
                             out.values.push(v);
                         }
                     }
-                    Event::Client(ClientEvent::Unannounced { name, .. }) => out.unpublished.push(name),
+                    Event::Client(ClientEvent::Unannounced { name, .. }) => {
+                        out.unpublished.push(name)
+                    }
                     Event::Client(_) => {}
                 }
             }
@@ -305,7 +307,8 @@ mod tests {
             self.poll();
             let probe = self.t().sent_frames()[0].clone();
             self.clock.advance_us(1000);
-            self.t().push_values(&[f(-1, 9_000_000, 2, probe[3].clone())]);
+            self.t()
+                .push_values(&[f(-1, 9_000_000, 2, probe[3].clone())]);
             self.t().push_messages(json!([
                 {"method": "announce", "params": {"name": "/m/seq", "id": 1, "type": "int", "properties": {}}},
                 {"method": "announce", "params": {"name": "/m/x", "id": 2, "type": "double", "properties": {}}},
@@ -321,13 +324,30 @@ mod tests {
         assert_eq!(h.nt.get("/m/x"), None, "nothing before any value");
         h.connect();
         assert!(h.nt.is_ready());
-        h.t().push_values(&[f(1, 100, 2, M::Int(5)), f(2, 101, 1, M::Float(2.5)), f(2, 102, 2, M::Int(3))]);
+        h.t().push_values(&[
+            f(1, 100, 2, M::Int(5)),
+            f(2, 101, 1, M::Float(2.5)),
+            f(2, 102, 2, M::Int(3)),
+        ]);
         h.poll();
         assert_eq!(h.nt.get("/m/seq"), Some(&NtValue::Int(5)));
-        assert_eq!(h.nt.get("/m/x"), Some(&NtValue::Double(3.0)), "latest value, coerced to double");
+        assert_eq!(
+            h.nt.get("/m/x"),
+            Some(&NtValue::Double(3.0)),
+            "latest value, coerced to double"
+        );
         assert!(h.nt.is_live("/m/x"));
-        let xs: Vec<_> = h.seen.iter().filter(|v| &*v.name == "/m/x").map(|v| v.value.clone()).collect();
-        assert_eq!(xs, vec![NtValue::Double(2.5), NtValue::Double(3.0)], "one update per value");
+        let xs: Vec<_> = h
+            .seen
+            .iter()
+            .filter(|v| &*v.name == "/m/x")
+            .map(|v| v.value.clone())
+            .collect();
+        assert_eq!(
+            xs,
+            vec![NtValue::Double(2.5), NtValue::Double(3.0)],
+            "one update per value"
+        );
         let e = h.nt.entry("/m/x").unwrap();
         assert_eq!(e.server_ts, 102);
         assert_eq!(e.updates, 2);
@@ -336,14 +356,19 @@ mod tests {
         h.poll();
         assert!(!h.nt.is_ready());
         assert!(!h.nt.is_live("/m/x"), "stale after disconnect");
-        assert_eq!(h.nt.get("/m/x"), Some(&NtValue::Double(3.0)), "last value kept while disconnected");
+        assert_eq!(
+            h.nt.get("/m/x"),
+            Some(&NtValue::Double(3.0)),
+            "last value kept while disconnected"
+        );
     }
 
     #[test]
     fn an_unannounced_topic_is_reported() {
         let mut h = H::new();
         h.connect();
-        h.t().push_messages(json!([{"method": "unannounce", "params": {"name": "/m/x", "id": 2}}]));
+        h.t()
+            .push_messages(json!([{"method": "unannounce", "params": {"name": "/m/x", "id": 2}}]));
         h.poll();
         assert_eq!(h.unpublished, ["/m/x"]);
     }
@@ -360,22 +385,49 @@ mod tests {
     #[test]
     fn a_command_is_sent_once_and_never_after_a_reconnect() {
         let mut h = H::new();
-        assert!(!h.nt.send_cmd(vec!["1".into(), "2".into(), "auto.select".into(), "A".into()]), "not connected");
+        assert!(
+            !h.nt.send_cmd(vec![
+                "1".into(),
+                "2".into(),
+                "auto.select".into(),
+                "A".into()
+            ]),
+            "not connected"
+        );
         h.connect();
-        assert!(h.nt.send_cmd(vec!["1".into(), "3".into(), "auto.select".into(), "A".into()]));
+        assert!(h.nt.send_cmd(vec![
+            "1".into(),
+            "3".into(),
+            "auto.select".into(),
+            "A".into()
+        ]));
         h.poll();
-        let publishes: Vec<_> = h.t().sent_messages().into_iter().filter(|m| m.method == "publish").collect();
+        let publishes: Vec<_> = h
+            .t()
+            .sent_messages()
+            .into_iter()
+            .filter(|m| m.method == "publish")
+            .collect();
         assert_eq!(publishes.len(), 1);
         assert_eq!(publishes[0].str("name"), Some("/dash/cmd"));
         assert_eq!(publishes[0].str("type"), Some("string[]"));
         let values = |h: &H| -> Vec<Vec<M>> {
-            h.t().sent_frames().into_iter().filter(|fr| fr[0] != M::Int(-1)).collect()
+            h.t()
+                .sent_frames()
+                .into_iter()
+                .filter(|fr| fr[0] != M::Int(-1))
+                .collect()
         };
         let sent = values(&h);
         assert_eq!(sent.len(), 1);
         assert_eq!(
             sent[0][3],
-            M::Array(vec![M::Str("1".into()), M::Str("3".into()), M::Str("auto.select".into()), M::Str("A".into())])
+            M::Array(vec![
+                M::Str("1".into()),
+                M::Str("3".into()),
+                M::Str("auto.select".into()),
+                M::Str("A".into())
+            ])
         );
         h.t().server_close();
         h.poll();
@@ -387,7 +439,10 @@ mod tests {
         h.t().push_values(&[f(-1, 9_000_000, 2, probe[3].clone())]);
         h.poll();
         assert!(h.nt.is_ready());
-        assert!(values(&h).is_empty(), "the reconnect re-announces the publisher but sends no value");
+        assert!(
+            values(&h).is_empty(),
+            "the reconnect re-announces the publisher but sends no value"
+        );
     }
 
     #[test]
@@ -397,5 +452,4 @@ mod tests {
         h.nt.read_only = true;
         assert!(!h.nt.send_cmd(vec!["1".into()]));
     }
-
 }

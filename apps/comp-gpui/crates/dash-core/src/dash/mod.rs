@@ -16,9 +16,13 @@ pub mod time_format;
 pub mod wire;
 
 pub use clock::Clock;
-pub use fsd::{CommandStatus, FsdAvailability, FsdCommand, FsdCommandKind, FsdCommands, FsdSendError};
-pub use model::{
-    ClockView, DashModel, FsdEnd, FsdView, Link, Notice, PathCues, PathShown, RobotView, RobotsView, Sample,
-    TrackedRobot,
+pub use fsd::{
+    CommandStatus, FsdAvailability, FsdCommand, FsdCommandKind, FsdCommands, FsdSendError,
 };
-pub use wire::{Alliance, Caps, ContactKind, DriveState, EndCue, EndReason, FsdStatus, FsdTarget, Safety, Trip};
+pub use model::{
+    ClockView, DashModel, FsdEnd, FsdView, Link, Notice, PathCues, PathShown, RobotView,
+    RobotsView, Sample, TrackedRobot,
+};
+pub use wire::{
+    Alliance, Caps, ContactKind, DriveState, EndCue, EndReason, FsdStatus, FsdTarget, Safety, Trip,
+};

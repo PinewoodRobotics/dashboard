@@ -66,7 +66,10 @@ impl Commander {
         let mut n = self.next.load(Ordering::Relaxed);
         loop {
             let next = if n >= NONCE_MAX { 1 } else { n + 1 };
-            match self.next.compare_exchange_weak(n, next, Ordering::Relaxed, Ordering::Relaxed) {
+            match self
+                .next
+                .compare_exchange_weak(n, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
                 Ok(_) => return n,
                 Err(current) => n = current,
             }
@@ -159,8 +162,12 @@ mod tests {
         };
         let mut c = Commander::new(41);
         let args = ["Left".to_string()];
-        let a = c.send(&mut wire, &model, wire::AUTO_SELECT, &args, 0).unwrap();
-        let b = c.send(&mut wire, &model, wire::AUTO_SELECT, &args, 10).unwrap();
+        let a = c
+            .send(&mut wire, &model, wire::AUTO_SELECT, &args, 0)
+            .unwrap();
+        let b = c
+            .send(&mut wire, &model, wire::AUTO_SELECT, &args, 10)
+            .unwrap();
         assert_eq!((a.nonce, b.nonce), (42, 43));
         assert_eq!(wire.sent[0], ["77", "42", "auto.select", "Left"]);
         assert_eq!(wire.sent[1], ["77", "43", "auto.select", "Left"]);
@@ -170,7 +177,10 @@ mod tests {
     #[test]
     fn nonces_stay_positive_31_bit_and_wrap_to_one() {
         let mut c = Commander::new(NONCE_MAX as u64 - 2);
-        assert_eq!([c.take_nonce(), c.take_nonce(), c.take_nonce()], [NONCE_MAX - 1, NONCE_MAX, 1]);
+        assert_eq!(
+            [c.take_nonce(), c.take_nonce(), c.take_nonce()],
+            [NONCE_MAX - 1, NONCE_MAX, 1]
+        );
         for _ in 0..50 {
             let n = Commander::from_time().take_nonce();
             assert!((1..=NONCE_MAX).contains(&n));
@@ -181,7 +191,10 @@ mod tests {
     fn clones_share_one_nonce_sequence() {
         let mut a = Commander::new(9);
         let mut b = a.clone();
-        assert_eq!([a.take_nonce(), b.take_nonce(), a.take_nonce()], [10, 11, 12]);
+        assert_eq!(
+            [a.take_nonce(), b.take_nonce(), a.take_nonce()],
+            [10, 11, 12]
+        );
     }
 
     #[test]
@@ -200,7 +213,10 @@ mod tests {
         assert_eq!(c.send(&mut wire, &m, "x", &[], 0), Err(NotSent::NoLink));
         assert!(wire.sent.is_empty(), "nothing queued");
         wire.up = false;
-        assert_eq!(c.send(&mut wire, &live(1), "x", &[], 0), Err(NotSent::Refused));
+        assert_eq!(
+            c.send(&mut wire, &live(1), "x", &[], 0),
+            Err(NotSent::Refused)
+        );
     }
 
     #[test]
@@ -211,7 +227,9 @@ mod tests {
             ..Default::default()
         };
         let mut c = Commander::new(9);
-        let sent = c.send(&mut wire, &model, wire::AUTO_SELECT, &[], 0).unwrap();
+        let sent = c
+            .send(&mut wire, &model, wire::AUTO_SELECT, &[], 0)
+            .unwrap();
         assert_eq!(answer(&sent, &model, ACK_TIMEOUT_US - 1), Answer::Waiting);
         assert_eq!(answer(&sent, &model, ACK_TIMEOUT_US), Answer::NoAnswer);
         model.apply(
@@ -221,7 +239,11 @@ mod tests {
             }),
             0,
         );
-        assert_eq!(answer(&sent, &model, 0), Answer::Waiting, "another command's ack");
+        assert_eq!(
+            answer(&sent, &model, 0),
+            Answer::Waiting,
+            "another command's ack"
+        );
         model.apply(
             Sample::Ack(Ack {
                 nonce: sent.nonce,
@@ -229,9 +251,14 @@ mod tests {
             }),
             0,
         );
-        assert_eq!(answer(&sent, &model, 0), Answer::Acked(AckResult::NotAllowed));
+        assert_eq!(
+            answer(&sent, &model, 0),
+            Answer::Acked(AckResult::NotAllowed)
+        );
 
-        let late = c.send(&mut wire, &model, wire::AUTO_SELECT, &[], 0).unwrap();
+        let late = c
+            .send(&mut wire, &model, wire::AUTO_SELECT, &[], 0)
+            .unwrap();
         model.set_connected(false);
         model.set_connected(true);
         model.apply(

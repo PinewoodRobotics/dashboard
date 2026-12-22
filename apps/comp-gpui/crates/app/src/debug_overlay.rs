@@ -24,7 +24,11 @@ pub struct TopicRow {
 fn quoted_list(items: &[String]) -> String {
     let s = format!(
         "[{}]",
-        items.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ")
+        items
+            .iter()
+            .map(|x| format!("\"{x}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     if s.chars().count() <= 80 {
         s
@@ -109,7 +113,12 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
             path.map(|p| format!("{} points", p.value.len())),
             path.and_then(|p| age(p.at_us)),
         ),
-        row(wire::AUTO_OPTIONS, "string[]", m.auto_options().map(quoted_list), None),
+        row(
+            wire::AUTO_OPTIONS,
+            "string[]",
+            m.auto_options().map(quoted_list),
+            None,
+        ),
         row(
             wire::AUTO_SELECTED,
             "string",
@@ -119,7 +128,9 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
         row(
             wire::ACK,
             "int[]",
-            m.acks().last().map(|a| format!("[{}, {}]", a.nonce, a.result.to_wire())),
+            m.acks()
+                .last()
+                .map(|a| format!("[{}, {}]", a.nonce, a.result.to_wire())),
             None,
         ),
     ];
@@ -129,7 +140,13 @@ pub fn topics(d: &MockData) -> Vec<TopicRow> {
 
 pub fn header_lines(d: &MockData, topic_count: usize) -> [String; 4] {
     let nt = &d.nt;
-    let dash = |s: &str| if s.is_empty() { "-".to_owned() } else { s.to_owned() };
+    let dash = |s: &str| {
+        if s.is_empty() {
+            "-".to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
     let rtt = if nt.rtt_us >= 0 {
         format!("{:.2} ms", nt.rtt_us as f64 / 1000.0)
     } else {
@@ -147,7 +164,11 @@ pub fn header_lines(d: &MockData, topic_count: usize) -> [String; 4] {
     };
     [
         "NT4  F3 to close".into(),
-        format!("{url}  [{}]  protocol {}", nt.state.name(), dash(&nt.protocol)),
+        format!(
+            "{url}  [{}]  protocol {}",
+            nt.state.name(),
+            dash(&nt.protocol)
+        ),
         format!(
             "rtt {rtt}  offset {} us  server time {} us",
             nt.offset_us, nt.server_time_us
@@ -227,7 +248,12 @@ fn table_row(cols: [String; 5], color: Rgba) -> Div {
         .text_color(color)
         .child(cell(name).flex_grow(3.0).flex_basis(relative(0.)).min_w_0())
         .child(cell(kind).flex_none().w(u(TYPE_W)))
-        .child(cell(value).flex_grow(2.0).flex_basis(relative(0.)).min_w_0())
+        .child(
+            cell(value)
+                .flex_grow(2.0)
+                .flex_basis(relative(0.))
+                .min_w_0(),
+        )
         .child(cell(age).flex_none().w(u(TYPE_W)))
         .child(cell(updates).flex_none().w(u(TYPE_W)))
 }
@@ -259,7 +285,9 @@ pub fn layer(data: &Entity<MockData>, window: &mut Window, cx: &mut App) -> AnyE
                 r.name.into(),
                 r.kind.into(),
                 r.value.unwrap_or_else(|| "-".into()),
-                r.age_ms.map(|a| a.to_string()).unwrap_or_else(|| "-".into()),
+                r.age_ms
+                    .map(|a| a.to_string())
+                    .unwrap_or_else(|| "-".into()),
                 "-".into(),
             ],
             if live { WHITE } else { alpha(WHITE, 0.45) },
@@ -273,7 +301,9 @@ pub fn layer(data: &Entity<MockData>, window: &mut Window, cx: &mut App) -> AnyE
         .left_0()
         .size_full()
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, window, _| crate::input::veto_swipe(window))
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            crate::input::veto_swipe(window)
+        })
         .p(u(24.))
         .child(
             div()
@@ -319,7 +349,10 @@ mod tests {
         assert!(rows.windows(2).all(|w| w[0].name < w[1].name));
         assert!(rows.iter().all(|r| r.name.starts_with("/dash/")));
         let hello = rows.iter().find(|r| r.name == wire::HELLO).unwrap();
-        assert_eq!(hello.value.as_deref(), Some("[1, 1, 2027, 0, 123456789, 1]"));
+        assert_eq!(
+            hello.value.as_deref(),
+            Some("[1, 1, 2027, 0, 123456789, 1]")
+        );
         let state = rows.iter().find(|r| r.name == wire::STATE).unwrap();
         assert_eq!(state.value.as_deref(), Some("HUMAN blue"));
         assert_eq!(quoted_list(&["a".into(), "b".into()]), "[\"a\", \"b\"]");

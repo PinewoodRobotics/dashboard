@@ -77,13 +77,22 @@ pub enum Status {
     Sending(String),
     /// Acked as applied, `/dash/auto/selected` not there yet.
     Applied(String),
-    Mismatch { choice: String, robot: String },
-    Refused { choice: String, result: AckResult },
+    Mismatch {
+        choice: String,
+        robot: String,
+    },
+    Refused {
+        choice: String,
+        result: AckResult,
+    },
     NoAnswer(String),
     RestartedBeforeAnswer(String),
     NotSent(String),
     /// The robot restarted and lost what this dashboard had confirmed.
-    Restarted { was: String, now: String },
+    Restarted {
+        was: String,
+        now: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,7 +196,11 @@ impl AutoSelect {
 
     /// The auto just tapped while the robot has not answered, else the robot's.
     pub fn active_name(&self, m: &DashModel) -> String {
-        if let Some(a) = self.attempt.as_ref().filter(|a| a.answer == Answer::Waiting) {
+        if let Some(a) = self
+            .attempt
+            .as_ref()
+            .filter(|a| a.answer == Answer::Waiting)
+        {
             return a.choice.clone();
         }
         self.robot_auto(m).unwrap_or_default()
@@ -212,13 +225,21 @@ impl AutoSelect {
 
     /// Sends the tap at once, or records why not. A tap on the same auto again is a new command
     /// with a new nonce.
-    pub fn select(&mut self, sink: &mut dyn CmdSink, m: &DashModel, choice: &str, now_us: i64) -> bool {
+    pub fn select(
+        &mut self,
+        sink: &mut dyn CmdSink,
+        m: &DashModel,
+        choice: &str,
+        now_us: i64,
+    ) -> bool {
         let choice = list_name(choice);
         if self.locked(m) {
             return false;
         }
         let args = [wire_name(&choice)];
-        let sent = self.commander.send(sink, m, wire::AUTO_SELECT, &args, now_us);
+        let sent = self
+            .commander
+            .send(sink, m, wire::AUTO_SELECT, &args, now_us);
         self.restarted_from = None;
         self.attempt = Some(Attempt {
             choice,
@@ -295,7 +316,9 @@ impl AutoSelect {
             return Status::Unavailable;
         }
         match robot {
-            Some(r) if self.confirmed.as_deref().is_some_and(|c| same_auto(c, &r)) => Status::Confirmed(r),
+            Some(r) if self.confirmed.as_deref().is_some_and(|c| same_auto(c, &r)) => {
+                Status::Confirmed(r)
+            }
             Some(r) => Status::Robot(r),
             None => Status::Nothing,
         }
@@ -358,9 +381,9 @@ impl AutoSelect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dash::command::ACK_TIMEOUT_US;
     use crate::dash::model::Sample;
     use crate::dash::wire::{Ack, DashMotion, DashState, Drive, Hello};
-    use crate::dash::command::ACK_TIMEOUT_US;
 
     const NAMES: [&str; 3] = ["Left", "Right", "Stay"];
 
@@ -431,8 +454,10 @@ mod tests {
                 0,
             );
             self.model.apply(Sample::Motion(DashMotion::default()), 0);
-            self.model.apply(Sample::AutoOptions(self.options.clone()), 0);
-            self.model.apply(Sample::AutoSelected(self.selected.clone()), 0);
+            self.model
+                .apply(Sample::AutoOptions(self.options.clone()), 0);
+            self.model
+                .apply(Sample::AutoSelected(self.selected.clone()), 0);
         }
 
         fn run_loop(&mut self) {
@@ -444,7 +469,9 @@ mod tests {
                     1
                 } else if c.name != wire::AUTO_SELECT {
                     3
-                } else if c.args.len() != 1 || !(c.args[0].is_empty() || self.options.contains(&c.args[0])) {
+                } else if c.args.len() != 1
+                    || !(c.args[0].is_empty() || self.options.contains(&c.args[0]))
+                {
                     2
                 } else if self.drive != DriveState::Parked {
                     1
@@ -454,7 +481,8 @@ mod tests {
                     0
                 };
                 if self.answers {
-                    self.model.apply(Sample::AutoSelected(self.selected.clone()), 0);
+                    self.model
+                        .apply(Sample::AutoSelected(self.selected.clone()), 0);
                     self.model.apply(
                         Sample::Ack(Ack {
                             nonce: c.nonce,
@@ -503,22 +531,37 @@ mod tests {
         tap(&mut s, &mut r, "Right", 0);
         r.run_loop();
         s.update(&r.model, ACK_TIMEOUT_US);
-        assert_eq!(s.status(&r.model, ACK_TIMEOUT_US), Status::NoAnswer("Right".into()));
+        assert_eq!(
+            s.status(&r.model, ACK_TIMEOUT_US),
+            Status::NoAnswer("Right".into())
+        );
         let button = s.button_for(&r.model, "Right", ACK_TIMEOUT_US);
-        assert_eq!((button.text, button.enabled, button.retry), ("Retry", true, true));
+        assert_eq!(
+            (button.text, button.enabled, button.retry),
+            ("Retry", true, true)
+        );
 
         r.answers = true;
         tap(&mut s, &mut r, "Right", 2 * ACK_TIMEOUT_US);
-        assert_eq!(r.delivered, 2, "the retry is a new value, so NT does not drop it");
+        assert_eq!(
+            r.delivered, 2,
+            "the retry is a new value, so NT does not drop it"
+        );
         r.run_loop();
         s.update(&r.model, 2 * ACK_TIMEOUT_US + 1);
-        assert_eq!(s.status(&r.model, 2 * ACK_TIMEOUT_US + 1), Status::Confirmed("Right".into()));
+        assert_eq!(
+            s.status(&r.model, 2 * ACK_TIMEOUT_US + 1),
+            Status::Confirmed("Right".into())
+        );
 
         tap(&mut s, &mut r, "Right", 3 * ACK_TIMEOUT_US);
         assert_eq!(r.delivered, 3);
         r.run_loop();
         s.update(&r.model, 3 * ACK_TIMEOUT_US + 1);
-        assert_eq!(s.status(&r.model, 3 * ACK_TIMEOUT_US + 1), Status::Confirmed("Right".into()));
+        assert_eq!(
+            s.status(&r.model, 3 * ACK_TIMEOUT_US + 1),
+            Status::Confirmed("Right".into())
+        );
         assert_eq!(r.applied.len(), 3, "each tap applied once");
     }
 
@@ -530,7 +573,10 @@ mod tests {
         r.publish_all();
         assert!(s.locked(&r.model));
         assert!(!tap(&mut s, &mut r, "Left", 0), "locked unless parked");
-        assert_eq!(s.button_for(&r.model, "Left", 0).text, "Locked: Robot Not Parked");
+        assert_eq!(
+            s.button_for(&r.model, "Left", 0).text,
+            "Locked: Robot Not Parked"
+        );
         assert!(r.inbox.is_empty());
 
         r.drive = DriveState::Parked;
@@ -590,7 +636,10 @@ mod tests {
         r.boot_id = 101;
         r.connect();
         s.update(&r.model, 1);
-        assert_eq!(s.status(&r.model, 1), Status::RestartedBeforeAnswer("Left".into()));
+        assert_eq!(
+            s.status(&r.model, 1),
+            Status::RestartedBeforeAnswer("Left".into())
+        );
     }
 
     #[test]

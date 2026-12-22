@@ -494,7 +494,10 @@ mod tests {
             Drive::Known(DriveState::Parked)
         );
         let added_in_1_1 = [wire::PATH_META, wire::ROBOTS, wire::FSD];
-        for s in wire::STRUCTS.iter().filter(|s| !added_in_1_1.contains(&s.topic)) {
+        for s in wire::STRUCTS
+            .iter()
+            .filter(|s| !added_in_1_1.contains(&s.topic))
+        {
             let NtValue::Raw(b) = first(&format!("NT:/.schema/struct:{}", s.name)) else {
                 panic!()
             };

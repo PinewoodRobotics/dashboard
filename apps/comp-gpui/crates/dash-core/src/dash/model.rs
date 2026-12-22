@@ -5,9 +5,9 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::wire::{
-    self, Ack, Alliance, Caps, ContactKind, DashClock, DashFsd, DashMotion, DashPathMeta, DashRobot,
-    DashState, Drive, DriveState, EndCue, EndReason, FsdStatus, FsdTarget, Hello, Period, Safety,
-    StructTopic, Trip,
+    self, Ack, Alliance, Caps, ContactKind, DashClock, DashFsd, DashMotion, DashPathMeta,
+    DashRobot, DashState, Drive, DriveState, EndCue, EndReason, FsdStatus, FsdTarget, Hello,
+    Period, Safety, StructTopic, Trip,
 };
 use crate::autos::Pose;
 use crate::nt::NtValue;
@@ -258,7 +258,10 @@ impl Notice {
         match self {
             Notice::NoContract => "Robot has no dashboard contract".into(),
             Notice::WrongMajor(n) => {
-                format!("Robot speaks dash {n}, this dashboard speaks {}", wire::CORE_MAJOR)
+                format!(
+                    "Robot speaks dash {n}, this dashboard speaks {}",
+                    wire::CORE_MAJOR
+                )
             }
             Notice::DriveUnset => "Contract fault: drive state 0".into(),
             Notice::DriveUnknown(n) => format!("Unknown drive state {n}"),
@@ -309,7 +312,8 @@ pub struct DashModel {
     fsd_fresh: bool,
     fsd_check: Option<(i64, i64)>,
     pending_end: Option<PendingEnd>,
-    fsd_end: Option<FsdEnd>,    auto_options: Option<Vec<String>>,
+    fsd_end: Option<FsdEnd>,
+    auto_options: Option<Vec<String>>,
     auto_options_fresh: bool,
     auto_selected: Option<String>,
     auto_selected_fresh: bool,
@@ -389,7 +393,14 @@ impl DashModel {
 
     /// [`Self::ingest`] with the value's raw NT server timestamp, which pairs path and meta,
     /// meta and robots, and state and `/dash/fsd` values published in one robot loop.
-    pub fn ingest_at(&mut self, topic: &str, type_str: &str, value: &NtValue, at_us: i64, server_us: i64) {
+    pub fn ingest_at(
+        &mut self,
+        topic: &str,
+        type_str: &str,
+        value: &NtValue,
+        at_us: i64,
+        server_us: i64,
+    ) {
         if let Some(name) = topic.strip_prefix("/.schema/struct:") {
             self.check_schema(name, value);
             return;
@@ -441,19 +452,28 @@ impl DashModel {
             return self.decode_struct(s, type_str, value);
         }
         let sample = match (topic, value) {
-            (wire::HELLO, NtValue::IntArray(v)) if type_str == "int[]" => Hello::decode(v).map(Sample::Hello),
+            (wire::HELLO, NtValue::IntArray(v)) if type_str == "int[]" => {
+                Hello::decode(v).map(Sample::Hello)
+            }
             (wire::AUTO_OPTIONS, NtValue::StringArray(v)) => Some(Sample::AutoOptions(v.clone())),
             (wire::AUTO_SELECTED, NtValue::String(s)) if type_str == "string" => {
                 Some(Sample::AutoSelected(s.clone()))
             }
-            (wire::ACK, NtValue::IntArray(v)) if type_str == "int[]" => Ack::decode(v).map(Sample::Ack),
+            (wire::ACK, NtValue::IntArray(v)) if type_str == "int[]" => {
+                Ack::decode(v).map(Sample::Ack)
+            }
             (wire::HELLO | wire::AUTO_OPTIONS | wire::AUTO_SELECTED | wire::ACK, _) => None,
             _ => return None,
         };
         sample.or_else(|| self.fault(topic))
     }
 
-    fn decode_struct(&mut self, s: &StructTopic, type_str: &str, value: &NtValue) -> Option<Sample> {
+    fn decode_struct(
+        &mut self,
+        s: &StructTopic,
+        type_str: &str,
+        value: &NtValue,
+    ) -> Option<Sample> {
         if self.bad_schemas.contains(s.topic) {
             return None;
         }
@@ -564,7 +584,11 @@ impl DashModel {
                 at_us,
                 noticed_us: self.now_us,
             };
-            match self.fsd.as_ref().filter(|f| self.fsd_fresh && f.server_us == server_us) {
+            match self
+                .fsd
+                .as_ref()
+                .filter(|f| self.fsd_fresh && f.server_us == server_us)
+            {
                 Some(f) => {
                     let reason = f.value.ended;
                     self.end_fsd(p, Some(reason));
@@ -631,7 +655,8 @@ impl DashModel {
         if self.metas.len() > METAS_KEPT {
             self.metas.pop_front();
         }
-        self.safety_seen.retain(|(t, _)| self.now_us - *t < SAFETY_HOLD_US);
+        self.safety_seen
+            .retain(|(t, _)| self.now_us - *t < SAFETY_HOLD_US);
         self.safety_seen.push_back((self.now_us, meta.safety));
         if self.path.is_some() && self.path_server_us == server_us {
             self.pair(meta);
@@ -659,7 +684,10 @@ impl DashModel {
 
     fn take_clock(&mut self, clock: DashClock, at_us: i64) {
         let before = self.clock_view();
-        self.clock = Some(Timed { value: clock, at_us });
+        self.clock = Some(Timed {
+            value: clock,
+            at_us,
+        });
         self.clock_blend = None;
         let (Some(b), Some(a)) = (before, self.clock_view()) else {
             return;
@@ -703,7 +731,9 @@ impl DashModel {
 
     /// The robot's hello on this connection, when it speaks this dashboard's major.
     pub fn hello(&self) -> Option<&Hello> {
-        self.hello.as_ref().filter(|_| self.hello_fresh && self.compatible())
+        self.hello
+            .as_ref()
+            .filter(|_| self.hello_fresh && self.compatible())
     }
 
     pub fn boot_id(&self) -> Option<i64> {
@@ -853,7 +883,10 @@ impl DashModel {
         } else if !self.robots_fresh || self.hello().is_none() {
             at = i64::MIN;
         } else {
-            at = at.min(self.motion_arrived_us.map_or(i64::MIN, |t| t + STALE_AFTER_US));
+            at = at.min(
+                self.motion_arrived_us
+                    .map_or(i64::MIN, |t| t + STALE_AFTER_US),
+            );
         }
         if let Some(t) = self.robots_unpublished_us {
             at = at.min(t);
@@ -883,7 +916,12 @@ impl DashModel {
         if opacity <= 0.0 {
             return RobotsView::default();
         }
-        let contact = self.metas.iter().rev().find(|m| m.server_us == r.server_us).map(|m| m.value);
+        let contact = self
+            .metas
+            .iter()
+            .rev()
+            .find(|m| m.server_us == r.server_us)
+            .map(|m| m.value);
         let dt = (self.now_us - r.at_us).clamp(0, ROBOTS_EXTRAPOLATE_MAX_US) as f64 / 1e6;
         let robots = r
             .value
@@ -948,7 +986,9 @@ impl DashModel {
         if !self.is_live() {
             return PathShown::Nothing;
         }
-        let held = self.shown_pair().filter(|p| p.server_us != self.path_server_us);
+        let held = self
+            .shown_pair()
+            .filter(|p| p.server_us != self.path_server_us);
         let rolling = || {
             let (points, at_us) = match (held, &self.path) {
                 (Some(p), _) => (&p.path, p.at_us),
@@ -998,15 +1038,21 @@ impl DashModel {
         let mut out = Vec::new();
         if self.connected {
             match self.hello.filter(|_| self.hello_fresh) {
-                Some(h) if h.core_major != wire::CORE_MAJOR => out.push(Notice::WrongMajor(h.core_major)),
-                None if self.now_us - self.connected_at_us >= HELLO_WAIT_US => out.push(Notice::NoContract),
+                Some(h) if h.core_major != wire::CORE_MAJOR => {
+                    out.push(Notice::WrongMajor(h.core_major))
+                }
+                None if self.now_us - self.connected_at_us >= HELLO_WAIT_US => {
+                    out.push(Notice::NoContract)
+                }
                 _ => {}
             }
         }
         match self.drive {
             Some(Drive::Unset) => out.push(Notice::DriveUnset),
             Some(Drive::Unknown(n)) => out.push(Notice::DriveUnknown(n)),
-            Some(Drive::Known(DriveState::Fsd)) if !self.has_fsd() => out.push(Notice::FsdWithoutCapability),
+            Some(Drive::Known(DriveState::Fsd)) if !self.has_fsd() => {
+                out.push(Notice::FsdWithoutCapability)
+            }
             _ => {}
         }
         let caps = self.caps();
@@ -1024,7 +1070,9 @@ impl DashModel {
             }
             if caps.path_meta
                 && !self.meta_seen
-                && self.first_path_us.is_some_and(|t| self.now_us - t >= OPTIONAL_WAIT_US)
+                && self
+                    .first_path_us
+                    .is_some_and(|t| self.now_us - t >= OPTIONAL_WAIT_US)
             {
                 faults.insert(wire::PATH_META.to_owned());
             }
@@ -1050,7 +1098,8 @@ mod tests {
     use super::*;
     use crate::dash::wire::{AckResult, CAP_FSD};
 
-    const _: () = assert!(wire::CAP_FSD | wire::CAP_ROBOTS | wire::CAP_FSD_CMD | wire::CAP_PATH_META == 15);
+    const _: () =
+        assert!(wire::CAP_FSD | wire::CAP_ROBOTS | wire::CAP_FSD_CMD | wire::CAP_PATH_META == 15);
 
     const MS: i64 = 1_000;
 
@@ -1106,7 +1155,11 @@ mod tests {
 
         fn path(&mut self, n: usize) {
             let points: Vec<[f32; 2]> = (0..n).map(|k| [k as f32, 0.0]).collect();
-            self.put(wire::PATH, "struct:DashPathPoint[]", NtValue::Raw(wire::encode_path(&points)));
+            self.put(
+                wire::PATH,
+                "struct:DashPathPoint[]",
+                NtValue::Raw(wire::encode_path(&points)),
+            );
         }
 
         fn later(&mut self, ms: i64) {
@@ -1119,11 +1172,23 @@ mod tests {
     fn every_topic_decodes_from_the_robots_bytes() {
         let mut r = Robot::connected(CAP_FSD);
         r.drive(3);
-        r.put(wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![2, 1, 0x87, 0]));
+        r.put(
+            wire::CLOCK,
+            "struct:DashClock",
+            NtValue::Raw(vec![2, 1, 0x87, 0]),
+        );
         r.motion();
         r.path(16);
-        r.put(wire::AUTO_OPTIONS, "string[]", NtValue::StringArray(vec!["Left".into(), "Right".into()]));
-        r.put(wire::AUTO_SELECTED, "string", NtValue::String("Left".into()));
+        r.put(
+            wire::AUTO_OPTIONS,
+            "string[]",
+            NtValue::StringArray(vec!["Left".into(), "Right".into()]),
+        );
+        r.put(
+            wire::AUTO_SELECTED,
+            "string",
+            NtValue::String("Left".into()),
+        );
         r.put(wire::ACK, "int[]", NtValue::IntArray(vec![42, 0]));
         let m = &r.m;
         assert_eq!(m.hello().map(|h| (h.boot_id, h.has_fsd())), Some((7, true)));
@@ -1165,7 +1230,11 @@ mod tests {
             now: 0,
         };
         r.m.set_connected(true);
-        r.put(wire::HELLO, "int[]", NtValue::IntArray(vec![2, 0, 2027, 0, 7, 0]));
+        r.put(
+            wire::HELLO,
+            "int[]",
+            NtValue::IntArray(vec![2, 0, 2027, 0, 7, 0]),
+        );
         r.drive(3);
         r.motion();
         assert_eq!(r.m.drive_state(), None);
@@ -1184,8 +1253,15 @@ mod tests {
         assert_eq!(r.m.notices(), [Notice::NoContract]);
         assert_eq!(r.m.drive_state(), None, "no data is never read as anything");
 
-        r.put(wire::HELLO, "int[]", NtValue::IntArray(vec![1, 0, 2027, 0, 7]));
-        assert_eq!(r.m.notices(), [Notice::NoContract, Notice::Fault(wire::HELLO.into())]);
+        r.put(
+            wire::HELLO,
+            "int[]",
+            NtValue::IntArray(vec![1, 0, 2027, 0, 7]),
+        );
+        assert_eq!(
+            r.m.notices(),
+            [Notice::NoContract, Notice::Fault(wire::HELLO.into())]
+        );
     }
 
     #[test]
@@ -1193,15 +1269,31 @@ mod tests {
         let mut r = Robot::connected(0);
         r.put(wire::STATE, "struct:DashState", state(3, 1));
         r.put(wire::STATE, "struct:DashState", NtValue::Raw(vec![4, 1, 0]));
-        assert_eq!(r.m.drive_state(), Some(DriveState::Human), "the bad value is dropped");
+        assert_eq!(
+            r.m.drive_state(),
+            Some(DriveState::Human),
+            "the bad value is dropped"
+        );
         r.put(wire::CLOCK, "raw", NtValue::Raw(vec![2, 1, 0x87, 0]));
         assert_eq!(r.m.clock(), None);
-        r.put("/.schema/struct:DashMotion", "structschema", NtValue::Raw(b"double x;double y".to_vec()));
+        r.put(
+            "/.schema/struct:DashMotion",
+            "structschema",
+            NtValue::Raw(b"double x;double y".to_vec()),
+        );
         r.motion();
         assert_eq!(r.m.motion(), None);
-        r.put("/.schema/struct:DashPathPoint", "structschema", NtValue::Raw(b"float x; float y".to_vec()));
+        r.put(
+            "/.schema/struct:DashPathPoint",
+            "structschema",
+            NtValue::Raw(b"float x; float y".to_vec()),
+        );
         r.path(3);
-        assert_eq!(r.m.path().unwrap().value.len(), 3, "whitespace does not matter");
+        assert_eq!(
+            r.m.path().unwrap().value.len(),
+            3,
+            "whitespace does not matter"
+        );
         let faults: Vec<&str> = r.m.faults().collect();
         assert_eq!(faults, [wire::CLOCK, wire::MOTION, wire::STATE]);
     }
@@ -1232,7 +1324,11 @@ mod tests {
 
         let mut r = Robot::connected(0);
         r.drive(5);
-        assert_eq!(r.m.drive_state(), Some(DriveState::Fsd), "still the truth about who drives");
+        assert_eq!(
+            r.m.drive_state(),
+            Some(DriveState::Fsd),
+            "still the truth about who drives"
+        );
         assert_eq!(r.m.notices(), [Notice::FsdWithoutCapability]);
     }
 
@@ -1247,7 +1343,11 @@ mod tests {
         r.later(1);
         assert_eq!(r.m.link(), Link::Stale);
         let held = r.m.robot();
-        assert_eq!(held.state, Some(DriveState::Fault), "a mid-match disable keeps the field up");
+        assert_eq!(
+            held.state,
+            Some(DriveState::Fault),
+            "a mid-match disable keeps the field up"
+        );
         assert!(!held.pose_is_live);
         assert_eq!(held.pose.unwrap().x, 2.0, "not advanced while stale");
         r.m.set_connected(false);
@@ -1271,7 +1371,11 @@ mod tests {
     fn the_clock_is_smooth_between_ticks_and_estimated_without_the_link() {
         let mut r = Robot::connected(0);
         r.motion();
-        r.put(wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![2, 1, 100, 0]));
+        r.put(
+            wire::CLOCK,
+            "struct:DashClock",
+            NtValue::Raw(vec![2, 1, 100, 0]),
+        );
         r.later(400);
         let v = r.m.clock_view().unwrap();
         assert!((v.left_s - 99.6).abs() < 1e-9 && !v.estimated);
@@ -1279,7 +1383,10 @@ mod tests {
         r.later(300);
         r.motion();
         r.later(400);
-        assert!((r.m.clock_view().unwrap().left_s - 98.9).abs() < 1e-9, "no hold for a late tick");
+        assert!(
+            (r.m.clock_view().unwrap().left_s - 98.9).abs() < 1e-9,
+            "no hold for a late tick"
+        );
         r.motion();
         r.later(300);
         assert_eq!(r.m.clock_view().unwrap().left_s, 98.75, "a lost tick does");
@@ -1290,10 +1397,18 @@ mod tests {
         assert!((v.left_s - 94.6).abs() < 1e-9);
 
         let mut r = Robot::connected(0);
-        r.put(wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![2, 0, 3, 0]));
+        r.put(
+            wire::CLOCK,
+            "struct:DashClock",
+            NtValue::Raw(vec![2, 0, 3, 0]),
+        );
         r.later(5000);
         assert_eq!(r.m.clock_view().unwrap().left_s, 3.0, "stopped");
-        r.put(wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![0, 0, 0xFF, 0xFF]));
+        r.put(
+            wire::CLOCK,
+            "struct:DashClock",
+            NtValue::Raw(vec![0, 0, 0xFF, 0xFF]),
+        );
         assert_eq!(r.m.clock_view(), None, "no clock, no timer");
     }
 
@@ -1336,12 +1451,19 @@ mod tests {
                 let Some(v) = r.m.clock_view() else { continue };
                 assert!(v.running && !v.estimated);
                 let truth = 120.0 - (now - start) as f64 / 1e6;
-                assert!((v.left_s - truth).abs() < 0.05, "{} s off at {now}", v.left_s - truth);
+                assert!(
+                    (v.left_s - truth).abs() < 0.05,
+                    "{} s off at {now}",
+                    v.left_s - truth
+                );
                 if let Some(before) = shown {
                     let step = before - v.left_s;
                     let frame = frame_us as f64 / 1e6;
                     assert!(step > 0.0, "held or went back by {step} at {now}");
-                    assert!((step - frame).abs() <= frame, "jumped {step} s in one frame at {now}");
+                    assert!(
+                        (step - frame).abs() <= frame,
+                        "jumped {step} s in one frame at {now}"
+                    );
                 }
                 shown = Some(v.left_s);
             }
@@ -1362,7 +1484,11 @@ mod tests {
         assert!(r.m.clock_view().unwrap().estimated);
         r.motion();
         r.put(wire::CLOCK, "struct:DashClock", clock_tick(57));
-        assert_eq!(r.m.clock_view().unwrap().left_s, 57.0, "no easing out of an estimate");
+        assert_eq!(
+            r.m.clock_view().unwrap().left_s,
+            57.0,
+            "no easing out of an estimate"
+        );
     }
 
     #[test]
@@ -1370,13 +1496,20 @@ mod tests {
         let mut r = Robot::connected(CAP_FSD);
         r.motion();
         r.drive(4);
-        assert_eq!(r.m.path_shown(), PathShown::AutoAhead, "no /dash/path on this connection");
+        assert_eq!(
+            r.m.path_shown(),
+            PathShown::AutoAhead,
+            "no /dash/path on this connection"
+        );
         r.path(16);
         assert!(matches!(r.m.path_shown(), PathShown::Rolling(p) if p.len() == 16));
         r.drive(5);
         assert!(matches!(r.m.path_shown(), PathShown::Rolling(_)));
         r.drive(3);
-        assert!(matches!(r.m.path_shown(), PathShown::Rolling(_)), "grey ghost");
+        assert!(
+            matches!(r.m.path_shown(), PathShown::Rolling(_)),
+            "grey ghost"
+        );
         for parked in [1, 2, 6, 7, 8] {
             r.drive(parked);
             assert_eq!(r.m.path_shown(), PathShown::Nothing);
@@ -1387,7 +1520,11 @@ mod tests {
         r.later(101);
         assert_eq!(r.m.path_shown(), PathShown::Nothing, "older than 0.5 s");
         r.path(0);
-        assert_eq!(r.m.path_shown(), PathShown::Nothing, "planner running, no plan");
+        assert_eq!(
+            r.m.path_shown(),
+            PathShown::Nothing,
+            "planner running, no plan"
+        );
 
         let mut r = Robot::connected(0);
         r.motion();
@@ -1395,7 +1532,11 @@ mod tests {
         r.path(16);
         assert!(matches!(r.m.path_shown(), PathShown::Rolling(_)));
         r.drive(3);
-        assert_eq!(r.m.path_shown(), PathShown::Nothing, "the auto path says nothing about FSD");
+        assert_eq!(
+            r.m.path_shown(),
+            PathShown::Nothing,
+            "the auto path says nothing about FSD"
+        );
         r.drive(4);
         r.later(600);
         assert_eq!(r.m.path_shown(), PathShown::Nothing, "the link is stale");
@@ -1419,7 +1560,9 @@ mod tests {
     }
 
     fn hex(s: &str) -> Vec<u8> {
-        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+        s.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
     }
 
     const ROBOT_7: &str = "07 01 D8 04 31 01 0F FD 80 08 5A 02";
@@ -1435,20 +1578,40 @@ mod tests {
         }
 
         fn robots(&mut self, bytes: &str, server_us: i64) {
-            self.put_at(wire::ROBOTS, "struct:DashRobot[]", NtValue::Raw(hex(bytes)), server_us);
+            self.put_at(
+                wire::ROBOTS,
+                "struct:DashRobot[]",
+                NtValue::Raw(hex(bytes)),
+                server_us,
+            );
         }
 
         fn meta(&mut self, bytes: &str, server_us: i64) {
-            self.put_at(wire::PATH_META, "struct:DashPathMeta", NtValue::Raw(hex(bytes)), server_us);
+            self.put_at(
+                wire::PATH_META,
+                "struct:DashPathMeta",
+                NtValue::Raw(hex(bytes)),
+                server_us,
+            );
         }
 
         fn path_at(&mut self, n: usize, server_us: i64) {
             let points: Vec<[f32; 2]> = (0..n).map(|k| [k as f32, 0.0]).collect();
-            self.put_at(wire::PATH, "struct:DashPathPoint[]", NtValue::Raw(wire::encode_path(&points)), server_us);
+            self.put_at(
+                wire::PATH,
+                "struct:DashPathPoint[]",
+                NtValue::Raw(wire::encode_path(&points)),
+                server_us,
+            );
         }
 
         fn fsd(&mut self, bytes: &str, server_us: i64) {
-            self.put_at(wire::FSD, "struct:DashFsd", NtValue::Raw(hex(bytes)), server_us);
+            self.put_at(
+                wire::FSD,
+                "struct:DashFsd",
+                NtValue::Raw(hex(bytes)),
+                server_us,
+            );
         }
 
         fn drive_at(&mut self, drive: u8, server_us: i64) {
@@ -1478,7 +1641,13 @@ mod tests {
         r.path(16);
         r.live_for(3000);
         r.path(16);
-        assert_eq!(r.m.caps(), Caps { fsd: true, ..Default::default() });
+        assert_eq!(
+            r.m.caps(),
+            Caps {
+                fsd: true,
+                ..Default::default()
+            }
+        );
         assert_eq!(r.m.robots(), RobotsView::default());
         assert_eq!(r.m.fsd(), None);
         assert_eq!(r.m.path_cues(), None, "no PATH_META: drawn without cues");
@@ -1486,7 +1655,11 @@ mod tests {
         assert_eq!(r.m.notices(), [], "nothing is reported missing");
         r.drive_at(3, 2);
         let end = r.m.fsd_end().unwrap();
-        assert_eq!((end.seq, end.to, end.reason), (1, DriveState::Human, None), "no FSD_CMD: no wait");
+        assert_eq!(
+            (end.seq, end.to, end.reason),
+            (1, DriveState::Human, None),
+            "no FSD_CMD: no wait"
+        );
         assert_eq!(end.cue(), EndCue::FallingChime);
     }
 
@@ -1499,8 +1672,14 @@ mod tests {
         let v = r.m.robots();
         assert_eq!((v.robots.len(), v.opacity), (2, 1.0));
         let a = v.robots[0];
-        assert_eq!((a.id, a.alliance, a.position_m), (7, Alliance::Red, [12.4, 3.05]));
-        assert_eq!((a.heading_rad, a.confidence, a.coasting, a.contact), (None, Some(0.9), false, None));
+        assert_eq!(
+            (a.id, a.alliance, a.position_m),
+            (7, Alliance::Red, [12.4, 3.05])
+        );
+        assert_eq!(
+            (a.heading_rad, a.confidence, a.coasting, a.contact),
+            (None, Some(0.9), false, None)
+        );
         let b = v.robots[1];
         assert!(b.coasting && b.velocity_mps.is_none() && b.sigma_m == 12.75);
 
@@ -1508,10 +1687,17 @@ mod tests {
         r.motion();
         let a = r.m.robots().robots[0];
         assert!((a.position_m[0] - 12.55).abs() < 1e-9 && (a.position_m[1] - 3.02).abs() < 1e-9);
-        assert_eq!(r.m.robots().robots[1].position_m, [0.0, 8.1], "no extrapolation without velocity");
+        assert_eq!(
+            r.m.robots().robots[1].position_m,
+            [0.0, 8.1],
+            "no extrapolation without velocity"
+        );
         r.later(300);
         r.motion();
-        assert!((r.m.robots().robots[0].position_m[0] - 12.85).abs() < 1e-9, "at most 0.3 s ahead");
+        assert!(
+            (r.m.robots().robots[0].position_m[0] - 12.85).abs() < 1e-9,
+            "at most 0.3 s ahead"
+        );
 
         r.later(100);
         r.motion();
@@ -1525,7 +1711,10 @@ mod tests {
 
         r.robots("", 2);
         let v = r.m.robots();
-        assert!(v.robots.is_empty() && v.opacity == 1.0, "perception runs, tracking nobody");
+        assert!(
+            v.robots.is_empty() && v.opacity == 1.0,
+            "perception runs, tracking nobody"
+        );
     }
 
     #[test]
@@ -1539,7 +1728,10 @@ mod tests {
         r.later(100);
         assert_eq!(r.m.link(), Link::Stale);
         r.later(100);
-        assert!((r.m.robots().opacity - 0.5).abs() < 1e-6, "fades from the moment the link went stale");
+        assert!(
+            (r.m.robots().opacity - 0.5).abs() < 1e-6,
+            "fades from the moment the link went stale"
+        );
 
         let mut r = Robot::connected(15);
         r.motion();
@@ -1553,19 +1745,34 @@ mod tests {
         r.m.set_connected(true);
         r.put(wire::HELLO, "int[]", hello(7, 15));
         r.motion();
-        assert!(r.m.robots().robots.is_empty(), "an earlier connection's robots are not drawn");
+        assert!(
+            r.m.robots().robots.is_empty(),
+            "an earlier connection's robots are not drawn"
+        );
 
         let mut r = Robot::connected(15);
         r.motion();
         r.robots(ROBOT_7, 1);
         r.m.unpublish(wire::ROBOTS);
         r.later(100);
-        assert!((r.m.robots().opacity - 0.5).abs() < 1e-6, "an unpublished topic fades at once");
+        assert!(
+            (r.m.robots().opacity - 0.5).abs() < 1e-6,
+            "an unpublished topic fades at once"
+        );
 
         let mut r = Robot::connected(15);
         r.motion();
         r.robots(ROBOT_7, 1);
-        for (drive, drawn) in [(1, false), (2, true), (3, true), (4, true), (5, true), (6, false), (7, false), (8, false)] {
+        for (drive, drawn) in [
+            (1, false),
+            (2, true),
+            (3, true),
+            (4, true),
+            (5, true),
+            (6, false),
+            (7, false),
+            (8, false),
+        ] {
             r.drive(drive);
             assert_eq!(!r.m.robots().robots.is_empty(), drawn, "drive {drive}");
         }
@@ -1606,25 +1813,44 @@ mod tests {
         r.motion();
         r.meta(META_ROBOT_7, 200);
         r.path_at(4, 200);
-        assert_eq!(r.m.path_cues().unwrap().contact_for_us, 100 * MS, "meta first pairs too");
+        assert_eq!(
+            r.m.path_cues().unwrap().contact_for_us,
+            100 * MS,
+            "meta first pairs too"
+        );
         assert_eq!(rolling_len(&r.m), Some(4));
 
         r.later(100);
         r.motion();
         r.path_at(8, 300);
-        assert_eq!(rolling_len(&r.m), Some(4), "the last pair is held while its meta is in a later flush");
-        assert_eq!(r.m.path_cues().unwrap().meta.contact_kind, ContactKind::Robot);
+        assert_eq!(
+            rolling_len(&r.m),
+            Some(4),
+            "the last pair is held while its meta is in a later flush"
+        );
+        assert_eq!(
+            r.m.path_cues().unwrap().meta.contact_kind,
+            ContactKind::Robot
+        );
         r.later(199);
         r.motion();
         assert_eq!(rolling_len(&r.m), Some(4));
         r.later(1);
-        assert_eq!(rolling_len(&r.m), Some(8), "after 0.2 s the path is drawn without cues");
+        assert_eq!(
+            rolling_len(&r.m),
+            Some(8),
+            "after 0.2 s the path is drawn without cues"
+        );
         assert_eq!(r.m.path_cues(), None);
         r.meta(META_EMPTY, 300);
         let cues = r.m.path_cues().unwrap();
         assert!(!cues.meta.has_contact() && cues.contact_for_us == 0);
         r.meta(META_STEERED, 301);
-        assert_eq!(r.m.path_cues().unwrap().meta, DashPathMeta::decode(&hex(META_EMPTY)).unwrap(), "1 us off never pairs");
+        assert_eq!(
+            r.m.path_cues().unwrap().meta,
+            DashPathMeta::decode(&hex(META_EMPTY)).unwrap(),
+            "1 us off never pairs"
+        );
     }
 
     #[test]
@@ -1638,7 +1864,11 @@ mod tests {
         r.meta(META_EMPTY, 101);
         let cues = r.m.path_cues().unwrap();
         assert_eq!(cues.meta.safety, Safety::None);
-        assert_eq!(cues.safety_held, Safety::Stopped, "a step-in overtaken in one flush is still seen");
+        assert_eq!(
+            cues.safety_held,
+            Safety::Stopped,
+            "a step-in overtaken in one flush is still seen"
+        );
         assert_eq!(r.m.safety_steps(), 1);
         r.later(499);
         r.motion();
@@ -1647,7 +1877,11 @@ mod tests {
         assert_eq!(r.m.path_cues().unwrap().safety_held, Safety::Stopped);
         assert_eq!(r.m.safety_steps(), 2);
         r.later(1);
-        assert_eq!(r.m.path_cues().unwrap().safety_held, Safety::Steered, "held 0.5 s");
+        assert_eq!(
+            r.m.path_cues().unwrap().safety_held,
+            Safety::Steered,
+            "held 0.5 s"
+        );
     }
 
     #[test]
@@ -1655,14 +1889,27 @@ mod tests {
         let mut r = Robot::connected(15);
         r.motion();
         r.live_for(3000);
-        assert!(!r.m.notices().contains(&Notice::Fault(wire::PATH_META.into())), "no path, no fault");
+        assert!(
+            !r.m.notices()
+                .contains(&Notice::Fault(wire::PATH_META.into())),
+            "no path, no fault"
+        );
         r.path_at(16, 1);
         r.live_for(1900);
-        assert!(!r.m.notices().contains(&Notice::Fault(wire::PATH_META.into())));
+        assert!(
+            !r.m.notices()
+                .contains(&Notice::Fault(wire::PATH_META.into()))
+        );
         r.live_for(100);
-        assert!(r.m.notices().contains(&Notice::Fault(wire::PATH_META.into())));
+        assert!(
+            r.m.notices()
+                .contains(&Notice::Fault(wire::PATH_META.into()))
+        );
         r.meta(META_EMPTY, 2);
-        assert!(!r.m.notices().contains(&Notice::Fault(wire::PATH_META.into())));
+        assert!(
+            !r.m.notices()
+                .contains(&Notice::Fault(wire::PATH_META.into()))
+        );
     }
 
     #[test]
@@ -1677,7 +1924,11 @@ mod tests {
         assert_eq!(v.robots[1].contact, None);
         r.robots(ROBOT_7, 200);
         r.meta(META_ROBOT_7, 201);
-        assert_eq!(r.m.robots().robots[0].contact, None, "no other pairing is allowed");
+        assert_eq!(
+            r.m.robots().robots[0].contact,
+            None,
+            "no other pairing is allowed"
+        );
     }
 
     #[test]
@@ -1691,8 +1942,20 @@ mod tests {
         r.fsd("12 9C DC 05 58 02 00 80 00", 5);
         r.drive_at(5, 5);
         let f = r.m.fsd().unwrap();
-        assert_eq!((f.status, f.trip, f.stance, f.ended, f.live), (FsdStatus::Arrived, Trip::Errand, -100, EndReason::None, true));
-        assert_eq!(f.target.map(|t| (t.x_m, t.y_m, t.heading_rad)), Some((15.0, 6.0, None)));
+        assert_eq!(
+            (f.status, f.trip, f.stance, f.ended, f.live),
+            (
+                FsdStatus::Arrived,
+                Trip::Errand,
+                -100,
+                EndReason::None,
+                true
+            )
+        );
+        assert_eq!(
+            f.target.map(|t| (t.x_m, t.y_m, t.heading_rad)),
+            Some((15.0, 6.0, None))
+        );
         assert_eq!(r.m.notices(), []);
         r.later(500);
         assert!(!r.m.fsd().unwrap().live, "read-only and dimmed while stale");
@@ -1710,7 +1973,10 @@ mod tests {
         let n = r.m.notices();
         assert!(n.contains(&Notice::UnknownFsdStatus(4)) && n.contains(&Notice::UnknownTrip(15)));
         assert!(n.contains(&Notice::FsdValueClamped));
-        assert!(!n.contains(&Notice::Fault(wire::FSD.into())), "a later minor's values are not a fault");
+        assert!(
+            !n.contains(&Notice::Fault(wire::FSD.into())),
+            "a later minor's values are not a fault"
+        );
     }
 
     #[test]
@@ -1723,7 +1989,11 @@ mod tests {
         r.later(50);
         r.drive_at(3, 2);
         r.later(100);
-        assert_eq!(r.m.notices(), [], "arrived and stopped: HUMAN with the same timestamp");
+        assert_eq!(
+            r.m.notices(),
+            [],
+            "arrived and stopped: HUMAN with the same timestamp"
+        );
         r.fsd("00 3C 00 00 00 00 00 80 05", 3);
         r.later(100);
         assert_eq!(r.m.notices(), []);
@@ -1732,8 +2002,16 @@ mod tests {
         r.later(99);
         assert_eq!(r.m.notices(), [], "waiting for a state of its timestamp");
         r.later(1);
-        assert_eq!(r.m.notices(), [Notice::Fault(wire::FSD.into())], "DRIVING outside FSD, checked against the newest drive");
-        assert_eq!(r.m.fsd().unwrap().status, FsdStatus::Driving, "still drawn as received");
+        assert_eq!(
+            r.m.notices(),
+            [Notice::Fault(wire::FSD.into())],
+            "DRIVING outside FSD, checked against the newest drive"
+        );
+        assert_eq!(
+            r.m.fsd().unwrap().status,
+            FsdStatus::Driving,
+            "still drawn as received"
+        );
     }
 
     #[test]
@@ -1742,7 +2020,11 @@ mod tests {
         r.motion();
         r.drive_at(3, 1);
         r.fsd("00 00 00 00 00 00 00 80 03", 1);
-        assert_eq!(r.m.fsd_end(), None, "an ended seen at subscribe time is history only");
+        assert_eq!(
+            r.m.fsd_end(),
+            None,
+            "an ended seen at subscribe time is history only"
+        );
         assert_eq!(r.m.fsd().unwrap().ended, EndReason::NoRoute);
 
         r.drive_at(5, 2);
@@ -1752,14 +2034,21 @@ mod tests {
         r.later(50);
         r.fsd("00 D8 00 00 00 00 00 80 01", 3);
         let end = r.m.fsd_end().unwrap();
-        assert_eq!((end.seq, end.reason, end.cue()), (1, Some(EndReason::DriverTakeover), EndCue::FallingChime));
+        assert_eq!(
+            (end.seq, end.reason, end.cue()),
+            (1, Some(EndReason::DriverTakeover), EndCue::FallingChime)
+        );
 
         r.drive_at(5, 4);
         r.fsd("01 D8 00 00 00 00 00 80 00", 4);
         r.fsd("00 D8 00 00 00 00 00 80 01", 5);
         r.drive_at(3, 5);
         let end = r.m.fsd_end().unwrap();
-        assert_eq!((end.seq, end.reason), (2, Some(EndReason::DriverTakeover)), "two takeovers in a row");
+        assert_eq!(
+            (end.seq, end.reason),
+            (2, Some(EndReason::DriverTakeover)),
+            "two takeovers in a row"
+        );
 
         r.drive_at(5, 6);
         r.fsd("01 00 00 00 00 00 00 80 00", 6);
@@ -1769,7 +2058,11 @@ mod tests {
         assert_eq!(r.m.fsd_end().unwrap().seq, 2);
         r.later(1);
         let end = r.m.fsd_end().unwrap();
-        assert_eq!((end.seq, end.to, end.reason, end.cue()), (3, DriveState::Fault, None, EndCue::FallingChime), "reason unknown");
+        assert_eq!(
+            (end.seq, end.to, end.reason, end.cue()),
+            (3, DriveState::Fault, None, EndCue::FallingChime),
+            "reason unknown"
+        );
 
         r.drive_at(5, 8);
         r.fsd("00 00 00 00 00 00 00 80 07", 9);
@@ -1778,14 +2071,22 @@ mod tests {
         r.drive_at(5, 10);
         r.fsd("00 00 00 00 00 00 00 80 06", 11);
         r.drive_at(1, 11);
-        assert_eq!(r.m.fsd_end().unwrap().cue(), EndCue::Nothing, "DISABLED: the drive state covers it");
+        assert_eq!(
+            r.m.fsd_end().unwrap().cue(),
+            EndCue::Nothing,
+            "DISABLED: the drive state covers it"
+        );
 
         r.drive_at(5, 12);
         r.m.set_connected(false);
         r.m.set_connected(true);
         r.put(wire::HELLO, "int[]", hello(7, 15));
         r.drive_at(3, 13);
-        assert_eq!(r.m.fsd_end().unwrap().seq, 5, "a change across a reconnect was not observed");
+        assert_eq!(
+            r.m.fsd_end().unwrap().seq,
+            5,
+            "a change across a reconnect was not observed"
+        );
     }
 
     #[test]
@@ -1801,13 +2102,19 @@ mod tests {
         r.m.set_connected(true);
         r.put(wire::HELLO, "int[]", hello(8, 15));
         r.motion();
-        assert!(r.m.robots_value().is_none() && r.m.fsd_value().is_none() && r.m.path_meta().is_none());
+        assert!(
+            r.m.robots_value().is_none() && r.m.fsd_value().is_none() && r.m.path_meta().is_none()
+        );
     }
 
     #[test]
     fn options_are_kept_but_not_live_after_link_loss() {
         let mut r = Robot::connected(0);
-        r.put(wire::AUTO_OPTIONS, "string[]", NtValue::StringArray(vec!["A".into()]));
+        r.put(
+            wire::AUTO_OPTIONS,
+            "string[]",
+            NtValue::StringArray(vec!["A".into()]),
+        );
         assert!(r.m.auto_live());
         r.m.set_connected(false);
         assert!(!r.m.auto_live());

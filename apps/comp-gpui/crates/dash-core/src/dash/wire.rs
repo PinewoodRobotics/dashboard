@@ -307,7 +307,9 @@ impl DashClock {
 
     /// An unknown period reads as NONE, as the robot's own decoder does.
     pub fn decode(b: &[u8]) -> Option<Self> {
-        let &[period, running, lo, hi] = b else { return None };
+        let &[period, running, lo, hi] = b else {
+            return None;
+        };
         Some(Self {
             period: match period {
                 1 => Period::Auto,
@@ -388,7 +390,11 @@ pub fn decode_path(b: &[u8]) -> Option<Vec<[f32; 2]>> {
         .chunks_exact(8)
         .map(|p| [f32_at(p, 0), f32_at(p, 4)])
         .collect();
-    points.iter().flatten().all(|v| v.is_finite()).then_some(points)
+    points
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite())
+        .then_some(points)
 }
 
 pub fn encode_path(points: &[[f32; 2]]) -> Vec<u8> {
@@ -512,7 +518,11 @@ impl Safety {
     }
 
     pub fn stronger(self, other: Self) -> Self {
-        if other.to_wire() > self.to_wire() { other } else { self }
+        if other.to_wire() > self.to_wire() {
+            other
+        } else {
+            self
+        }
     }
 }
 
@@ -534,7 +544,18 @@ pub struct DashPathMeta {
 
 impl DashPathMeta {
     pub fn decode(b: &[u8]) -> Option<Self> {
-        let &[_, _, _, _, kinds, contact_track, contact_t_20ms, disagree_cm, conf_pct] = b else {
+        let &[
+            _,
+            _,
+            _,
+            _,
+            kinds,
+            contact_track,
+            contact_t_20ms,
+            disagree_cm,
+            conf_pct,
+        ] = b
+        else {
             return None;
         };
         Some(Self {
@@ -554,7 +575,12 @@ impl DashPathMeta {
         out.extend_from_slice(&self.contact_x_cm.to_le_bytes());
         out.extend_from_slice(&self.contact_y_cm.to_le_bytes());
         out.push((self.contact_kind.to_wire() & 0x0F) | (self.safety.to_wire() << 4));
-        out.extend([self.contact_track, self.contact_t_20ms, self.disagree_cm, self.conf_pct]);
+        out.extend([
+            self.contact_track,
+            self.contact_t_20ms,
+            self.disagree_cm,
+            self.conf_pct,
+        ]);
         out
     }
 
@@ -565,13 +591,17 @@ impl DashPathMeta {
     /// Blue-origin metres of the first predicted contact.
     pub fn contact_point_m(&self) -> Option<[f64; 2]> {
         self.has_contact().then(|| {
-            [f64::from(self.contact_x_cm) / 100.0, f64::from(self.contact_y_cm) / 100.0]
+            [
+                f64::from(self.contact_x_cm) / 100.0,
+                f64::from(self.contact_y_cm) / 100.0,
+            ]
         })
     }
 
     /// Seconds after the value's timestamp.
     pub fn contact_after_s(&self) -> Option<f64> {
-        self.has_contact().then(|| f64::from(self.contact_t_20ms) * 0.02)
+        self.has_contact()
+            .then(|| f64::from(self.contact_t_20ms) * 0.02)
     }
 
     /// The `/dash/robots` id to highlight: only for a robot or partner contact.
@@ -605,7 +635,21 @@ impl DashRobot {
     pub const SIZE: usize = 12;
 
     pub fn decode(b: &[u8]) -> Option<Self> {
-        let &[id, alliance, _, _, _, _, vx, vy, heading, sigma_5cm, conf_pct, age_ds] = b else {
+        let &[
+            id,
+            alliance,
+            _,
+            _,
+            _,
+            _,
+            vx,
+            vy,
+            heading,
+            sigma_5cm,
+            conf_pct,
+            age_ds,
+        ] = b
+        else {
             return None;
         };
         Some(Self {
@@ -627,7 +671,11 @@ impl DashRobot {
         out.extend([self.id, self.alliance.to_wire()]);
         out.extend_from_slice(&self.x_cm.to_le_bytes());
         out.extend_from_slice(&self.y_cm.to_le_bytes());
-        out.extend([self.vx_dmps as u8, self.vy_dmps as u8, self.heading_2deg as u8]);
+        out.extend([
+            self.vx_dmps as u8,
+            self.vy_dmps as u8,
+            self.heading_2deg as u8,
+        ]);
         out.extend([self.sigma_5cm, self.conf_pct, self.age_ds]);
         out
     }
@@ -639,8 +687,12 @@ impl DashRobot {
 
     /// Field m/s. -128 on either component is unknown.
     pub fn velocity_mps(&self) -> Option<[f64; 2]> {
-        (self.vx_dmps != NO_VELOCITY && self.vy_dmps != NO_VELOCITY)
-            .then(|| [f64::from(self.vx_dmps) / 10.0, f64::from(self.vy_dmps) / 10.0])
+        (self.vx_dmps != NO_VELOCITY && self.vy_dmps != NO_VELOCITY).then(|| {
+            [
+                f64::from(self.vx_dmps) / 10.0,
+                f64::from(self.vy_dmps) / 10.0,
+            ]
+        })
     }
 
     /// Radians, WPILib frame. -128 and anything outside -90 to 89 are unknown. Never infer it
@@ -1078,7 +1130,10 @@ mod tests {
                 ..Default::default()
             })
         );
-        assert_eq!(decode_path(&hex("00 00 80 3F 00 00 00 40")), Some(vec![[1.0, 2.0]]));
+        assert_eq!(
+            decode_path(&hex("00 00 80 3F 00 00 00 40")),
+            Some(vec![[1.0, 2.0]])
+        );
     }
 
     /// The bytes `ByteBuffer` (little-endian, as WPILib's struct serializer sets it) writes in the
@@ -1103,12 +1158,18 @@ mod tests {
             }
         }
         assert_eq!(DashState::decode(&[0, 1]).unwrap().drive, Drive::Unset);
-        assert_eq!(DashState::decode(&[99, 1]).unwrap().drive, Drive::Unknown(99));
+        assert_eq!(
+            DashState::decode(&[99, 1]).unwrap().drive,
+            Drive::Unknown(99)
+        );
         assert_eq!(DashState::decode(&[3, 7]).unwrap().is_red, None);
         assert_eq!(DashState::decode(&[3]), None);
         assert_eq!(DashState::decode(&[3, 1, 0]), None);
 
-        assert_eq!(DashClock::decode(&[0, 0, 0xFF, 0xFF]), Some(DashClock::NONE));
+        assert_eq!(
+            DashClock::decode(&[0, 0, 0xFF, 0xFF]),
+            Some(DashClock::NONE)
+        );
         assert!(!DashClock::NONE.has_clock());
         let auto = DashClock {
             period: Period::Auto,
@@ -1117,7 +1178,10 @@ mod tests {
         };
         assert_eq!(auto.encode(), vec![1, 1, 15, 0]);
         assert_eq!(DashClock::decode(&auto.encode()), Some(auto));
-        assert_eq!(DashClock::decode(&[2, 0, 0x2C, 0x01]).unwrap().remaining_s, 300);
+        assert_eq!(
+            DashClock::decode(&[2, 0, 0x2C, 0x01]).unwrap().remaining_s,
+            300
+        );
         assert_eq!(DashClock::decode(&[1, 1, 0]), None);
 
         let m = DashMotion {
@@ -1140,11 +1204,17 @@ mod tests {
         nan[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
         assert_eq!(DashMotion::decode(&nan), None);
 
-        let path: Vec<[f32; 2]> = (0..16).map(|k| [k as f32 * 0.25, 4.0 - k as f32 * 0.1]).collect();
+        let path: Vec<[f32; 2]> = (0..16)
+            .map(|k| [k as f32 * 0.25, 4.0 - k as f32 * 0.1])
+            .collect();
         let bytes = encode_path(&path);
         assert_eq!(bytes.len(), 128);
         assert_eq!(decode_path(&bytes), Some(path));
-        assert_eq!(decode_path(&[]), Some(Vec::new()), "planner running, no plan");
+        assert_eq!(
+            decode_path(&[]),
+            Some(Vec::new()),
+            "planner running, no plan"
+        );
         assert_eq!(decode_path(&bytes[..12]), None);
     }
 
@@ -1169,18 +1239,29 @@ mod tests {
             "enum {NONE=0,DRIVING=1,ARRIVED=2,UNREACHABLE=3} uint8 status:4;enum {NONE=0,ERRAND=1,GOTO_THEN_STOP=2} uint8 trip:4;int8 offense;int16 x_cm;int16 y_cm;int16 heading_mrad;enum {NONE=0,DRIVER_TAKEOVER=1,GAVE_UP=2,NO_ROUTE=3,INPUT_LOST=4,REACHED=5,DISABLED=6,SAFETY_GAVE_UP=7,CLEARED=8} uint8 ended",
         ];
         for (s, exact) in STRUCTS.iter().zip(exact) {
-            assert_eq!(s.schema, exact, "{} is the spec's string byte for byte", s.name);
+            assert_eq!(
+                s.schema, exact,
+                "{} is the spec's string byte for byte",
+                s.name
+            );
         }
         assert_eq!(STRUCTS.len(), 7);
         assert_eq!(struct_topic(ROBOTS).unwrap().type_str, "struct:DashRobot[]");
         assert_eq!(struct_topic(FSD).unwrap().size, 9);
         assert!(!same_schema("float x;float y", "float x;double y"));
-        assert_eq!(struct_topic(PATH).unwrap().type_str, "struct:DashPathPoint[]");
+        assert_eq!(
+            struct_topic(PATH).unwrap().type_str,
+            "struct:DashPathPoint[]"
+        );
     }
 
     #[test]
     fn hello_caps_bits() {
-        let caps = |c| Hello::decode(&[1, 1, 2027, 0, 123456789, c]).unwrap().caps();
+        let caps = |c| {
+            Hello::decode(&[1, 1, 2027, 0, 123456789, c])
+                .unwrap()
+                .caps()
+        };
         assert_eq!(caps(0), Caps::default());
         assert_eq!(
             caps(1),
@@ -1200,7 +1281,10 @@ mod tests {
             }
         );
         let lone = caps(4);
-        assert!(!lone.fsd_cmd && lone.fsd_cmd_without_fsd, "bit 2 is ignored without bit 0");
+        assert!(
+            !lone.fsd_cmd && lone.fsd_cmd_without_fsd,
+            "bit 2 is ignored without bit 0"
+        );
         assert!(caps(2).robots && !caps(2).fsd);
         assert!(caps(8).path_meta && !caps(8).fsd, "independent of FSD");
         assert_eq!(caps(15 | 1 << 40), caps(15), "reserved bits are ignored");
@@ -1229,11 +1313,40 @@ mod tests {
     #[test]
     fn path_meta_golden_bytes() {
         let cases = [
-            ("F4 01 FA 00 02 07 3C 12 FF", meta((500, 250), ContactKind::Robot, Safety::None, 7, 60, 18)),
-            ("00 00 00 00 20 00 00 07 FF", meta((0, 0), ContactKind::None, Safety::Steered, 0, 0, 7)),
-            ("36 01 F3 02 41 00 14 FF FF", meta((310, 755), ContactKind::Structure, Safety::Stopped, 0, 20, 255)),
-            ("DB 03 66 00 33 03 94 FE FF", meta((987, 102), ContactKind::Partner, Safety::FallbackPlanner, 3, 148, 254)),
-            ("00 00 00 00 00 00 00 FF FF", meta((0, 0), ContactKind::None, Safety::None, 0, 0, 255)),
+            (
+                "F4 01 FA 00 02 07 3C 12 FF",
+                meta((500, 250), ContactKind::Robot, Safety::None, 7, 60, 18),
+            ),
+            (
+                "00 00 00 00 20 00 00 07 FF",
+                meta((0, 0), ContactKind::None, Safety::Steered, 0, 0, 7),
+            ),
+            (
+                "36 01 F3 02 41 00 14 FF FF",
+                meta(
+                    (310, 755),
+                    ContactKind::Structure,
+                    Safety::Stopped,
+                    0,
+                    20,
+                    255,
+                ),
+            ),
+            (
+                "DB 03 66 00 33 03 94 FE FF",
+                meta(
+                    (987, 102),
+                    ContactKind::Partner,
+                    Safety::FallbackPlanner,
+                    3,
+                    148,
+                    254,
+                ),
+            ),
+            (
+                "00 00 00 00 00 00 00 FF FF",
+                meta((0, 0), ContactKind::None, Safety::None, 0, 0, 255),
+            ),
         ];
         for (bytes, want) in cases {
             assert_eq!(DashPathMeta::decode(&hex(bytes)), Some(want), "{bytes}");
@@ -1248,16 +1361,30 @@ mod tests {
         assert_eq!(structure.contact_robot_id(), None);
         assert_eq!(structure.disagreement_m(), None, "255 is unknown");
         let none = DashPathMeta::decode(&hex("00 00 00 00 20 00 00 07 FF")).unwrap();
-        assert_eq!((none.contact_point_m(), none.contact_after_s()), (None, None));
+        assert_eq!(
+            (none.contact_point_m(), none.contact_after_s()),
+            (None, None)
+        );
 
         let unknown = DashPathMeta::decode(&hex("00 00 00 00 F4 05 00 FF FF")).unwrap();
         assert_eq!(unknown.contact_kind, ContactKind::Unknown(4));
         assert_eq!(unknown.safety, Safety::Unknown(15));
-        assert_eq!(unknown.contact_robot_id(), None, "no robot highlighted for an unknown kind");
-        assert_eq!(Safety::Stopped.stronger(Safety::Unknown(5)), Safety::Unknown(5), "ranked above STOPPED");
+        assert_eq!(
+            unknown.contact_robot_id(),
+            None,
+            "no robot highlighted for an unknown kind"
+        );
+        assert_eq!(
+            Safety::Stopped.stronger(Safety::Unknown(5)),
+            Safety::Unknown(5),
+            "ranked above STOPPED"
+        );
         assert_eq!(Safety::Steered.stronger(Safety::Slowed), Safety::Steered);
         assert_eq!(DashPathMeta::decode(&hex("00 00 00 00 00 00 00 FF")), None);
-        assert_eq!(DashPathMeta::decode(&hex("00 00 00 00 00 00 00 FF FF 00")), None);
+        assert_eq!(
+            DashPathMeta::decode(&hex("00 00 00 00 00 00 00 FF FF 00")),
+            None
+        );
     }
 
     #[test]
@@ -1286,18 +1413,34 @@ mod tests {
         assert!((a.age_s() - 0.2).abs() < 1e-9);
 
         let b = DashRobot::decode(&hex("0C 02 00 00 2A 03 80 80 A6 FF 23 FF")).unwrap();
-        assert_eq!((b.id, b.alliance, b.position_m()), (12, Alliance::Blue, [0.0, 8.1]));
+        assert_eq!(
+            (b.id, b.alliance, b.position_m()),
+            (12, Alliance::Blue, [0.0, 8.1])
+        );
         assert_eq!(b.velocity_mps(), None, "velocity unknown");
-        assert!((b.heading_rad().unwrap() - (-180f64).to_radians()).abs() < 1e-9, "179 deg is -90 steps");
+        assert!(
+            (b.heading_rad().unwrap() - (-180f64).to_radians()).abs() < 1e-9,
+            "179 deg is -90 steps"
+        );
         assert!(b.sigma_saturated() && (b.sigma_m() - 12.75).abs() < 1e-9);
         assert_eq!(b.confidence(), Some(0.35));
         assert!(b.age_saturated() && (b.age_s() - 25.5).abs() < 1e-9);
 
         let c = DashRobot::decode(&hex("C8 00 FB FF 90 01 81 00 D3 02 64 00")).unwrap();
-        assert_eq!((c.id, c.alliance, c.position_m()), (200, Alliance::Unknown, [-0.05, 4.0]));
-        assert_eq!(c.velocity_mps(), Some([-12.7, 0.0]), "clamped, never read as unknown");
+        assert_eq!(
+            (c.id, c.alliance, c.position_m()),
+            (200, Alliance::Unknown, [-0.05, 4.0])
+        );
+        assert_eq!(
+            c.velocity_mps(),
+            Some([-12.7, 0.0]),
+            "clamped, never read as unknown"
+        );
         assert!((c.heading_rad().unwrap() - (-90f64).to_radians()).abs() < 1e-9);
-        assert_eq!((c.sigma_5cm, c.confidence(), c.age_s()), (2, Some(1.0), 0.0));
+        assert_eq!(
+            (c.sigma_5cm, c.confidence(), c.age_s()),
+            (2, Some(1.0), 0.0)
+        );
         for (r, bytes) in [
             (a, "07 01 D8 04 31 01 0F FD 80 08 5A 02"),
             (b, "0C 02 00 00 2A 03 80 80 A6 FF 23 FF"),
@@ -1319,24 +1462,43 @@ mod tests {
         assert_eq!(odd.velocity_mps(), None, "-128 on one component is unknown");
         assert_eq!(odd.heading_rad(), None, "outside -90 to 89");
         assert_eq!(odd.confidence(), None, "above 100 is unknown");
-        assert_eq!(DashRobot::decode(&hex("07 01 D8 04 31 01 0F FD 80 08 5A")), None);
+        assert_eq!(
+            DashRobot::decode(&hex("07 01 D8 04 31 01 0F FD 80 08 5A")),
+            None
+        );
     }
 
     #[test]
     fn robots_arrays_hold_0_to_8() {
-        assert_eq!(decode_robots(&[]), Some(Vec::new()), "perception runs, tracks nobody");
+        assert_eq!(
+            decode_robots(&[]),
+            Some(Vec::new()),
+            "perception runs, tracks nobody"
+        );
         let one = hex("07 01 D8 04 31 01 0F FD 80 08 5A 02");
         let eight: Vec<u8> = one.iter().copied().cycle().take(12 * 8).collect();
         assert_eq!(decode_robots(&eight).unwrap().len(), 8);
         let nine: Vec<u8> = one.iter().copied().cycle().take(12 * 9).collect();
-        assert_eq!(decode_robots(&nine), None, "more than 8 is a contract fault");
+        assert_eq!(
+            decode_robots(&nine),
+            None,
+            "more than 8 is a contract fault"
+        );
         assert_eq!(decode_robots(&one[..11]), None);
         assert_eq!(decode_robots(&eight[..13]), None);
         let robots = decode_robots(&eight).unwrap();
         assert_eq!(encode_robots(&robots), eight);
     }
 
-    fn fsd(status: FsdStatus, trip: Trip, offense: i8, x: i16, y: i16, h: i16, ended: EndReason) -> DashFsd {
+    fn fsd(
+        status: FsdStatus,
+        trip: Trip,
+        offense: i8,
+        x: i16,
+        y: i16,
+        h: i16,
+        ended: EndReason,
+    ) -> DashFsd {
         DashFsd {
             status,
             trip,
@@ -1355,26 +1517,71 @@ mod tests {
         use Trip as T;
         const NO: i16 = NO_HEADING_MRAD;
         let cases = [
-            ("00 00 00 00 00 00 00 80 00", fsd(S::None, T::None, 0, 0, 0, NO, E::None)),
-            ("01 00 00 00 00 00 00 80 00", fsd(S::Driving, T::None, 0, 0, 0, NO, E::None)),
-            ("11 00 D8 04 31 01 00 80 00", fsd(S::Driving, T::Errand, 0, 1240, 305, NO, E::None)),
-            ("21 3C D8 04 31 01 23 06 00", fsd(S::Driving, T::GotoThenStop, 60, 1240, 305, 1571, E::None)),
-            ("12 9C DC 05 58 02 00 80 00", fsd(S::Arrived, T::Errand, -100, 1500, 600, NO, E::None)),
-            ("01 9C 00 00 00 00 00 80 00", fsd(S::Driving, T::None, -100, 0, 0, NO, E::None)),
-            ("22 3C D8 04 31 01 23 06 05", fsd(S::Arrived, T::GotoThenStop, 60, 1240, 305, 1571, E::Reached)),
-            ("00 3C 00 00 00 00 00 80 05", fsd(S::None, T::None, 60, 0, 0, NO, E::Reached)),
-            ("23 00 2C 01 EE 02 DD F9 00", fsd(S::Unreachable, T::GotoThenStop, 0, 300, 750, -1571, E::None)),
-            ("00 00 00 00 00 00 00 80 03", fsd(S::None, T::None, 0, 0, 0, NO, E::NoRoute)),
-            ("00 D8 00 00 00 00 00 80 01", fsd(S::None, T::None, -40, 0, 0, NO, E::DriverTakeover)),
-            ("00 D8 00 00 00 00 00 80 06", fsd(S::None, T::None, -40, 0, 0, NO, E::Disabled)),
-            ("00 3C 00 00 00 00 00 80 07", fsd(S::None, T::None, 60, 0, 0, NO, E::SafetyGaveUp)),
-            ("00 00 00 00 00 00 00 80 08", fsd(S::None, T::None, 0, 0, 0, NO, E::Cleared)),
+            (
+                "00 00 00 00 00 00 00 80 00",
+                fsd(S::None, T::None, 0, 0, 0, NO, E::None),
+            ),
+            (
+                "01 00 00 00 00 00 00 80 00",
+                fsd(S::Driving, T::None, 0, 0, 0, NO, E::None),
+            ),
+            (
+                "11 00 D8 04 31 01 00 80 00",
+                fsd(S::Driving, T::Errand, 0, 1240, 305, NO, E::None),
+            ),
+            (
+                "21 3C D8 04 31 01 23 06 00",
+                fsd(S::Driving, T::GotoThenStop, 60, 1240, 305, 1571, E::None),
+            ),
+            (
+                "12 9C DC 05 58 02 00 80 00",
+                fsd(S::Arrived, T::Errand, -100, 1500, 600, NO, E::None),
+            ),
+            (
+                "01 9C 00 00 00 00 00 80 00",
+                fsd(S::Driving, T::None, -100, 0, 0, NO, E::None),
+            ),
+            (
+                "22 3C D8 04 31 01 23 06 05",
+                fsd(S::Arrived, T::GotoThenStop, 60, 1240, 305, 1571, E::Reached),
+            ),
+            (
+                "00 3C 00 00 00 00 00 80 05",
+                fsd(S::None, T::None, 60, 0, 0, NO, E::Reached),
+            ),
+            (
+                "23 00 2C 01 EE 02 DD F9 00",
+                fsd(S::Unreachable, T::GotoThenStop, 0, 300, 750, -1571, E::None),
+            ),
+            (
+                "00 00 00 00 00 00 00 80 03",
+                fsd(S::None, T::None, 0, 0, 0, NO, E::NoRoute),
+            ),
+            (
+                "00 D8 00 00 00 00 00 80 01",
+                fsd(S::None, T::None, -40, 0, 0, NO, E::DriverTakeover),
+            ),
+            (
+                "00 D8 00 00 00 00 00 80 06",
+                fsd(S::None, T::None, -40, 0, 0, NO, E::Disabled),
+            ),
+            (
+                "00 3C 00 00 00 00 00 80 07",
+                fsd(S::None, T::None, 60, 0, 0, NO, E::SafetyGaveUp),
+            ),
+            (
+                "00 00 00 00 00 00 00 80 08",
+                fsd(S::None, T::None, 0, 0, 0, NO, E::Cleared),
+            ),
         ];
         for (bytes, want) in cases {
             assert_eq!(DashFsd::decode(&hex(bytes)), Some(want), "{bytes}");
             assert_eq!(want.encode(), hex(bytes));
         }
-        assert_eq!(DashFsd::decode(&hex("00 00 00 00 00 00 00 80 00")), Some(DashFsd::START));
+        assert_eq!(
+            DashFsd::decode(&hex("00 00 00 00 00 00 00 80 00")),
+            Some(DashFsd::START)
+        );
 
         let pin = DashFsd::decode(&hex("21 3C D8 04 31 01 23 06 00")).unwrap();
         let t = pin.target().unwrap();
@@ -1382,14 +1589,25 @@ mod tests {
         assert!((t.heading_rad.unwrap() - 1.571).abs() < 1e-9);
         assert_eq!(pin.stance(), 60);
         let errand = DashFsd::decode(&hex("11 00 D8 04 31 01 00 80 00")).unwrap();
-        assert_eq!(errand.target().unwrap().heading_rad, None, "the robot picks");
+        assert_eq!(
+            errand.target().unwrap().heading_rad,
+            None,
+            "the robot picks"
+        );
         assert_eq!(DashFsd::START.target(), None, "no trip, no pin");
 
         let odd = DashFsd::decode(&hex("F4 7F 00 00 00 00 10 27 FF")).unwrap();
-        assert_eq!((odd.status, odd.trip, odd.ended), (S::Unknown(4), T::Unknown(15), E::Unknown(255)));
+        assert_eq!(
+            (odd.status, odd.trip, odd.ended),
+            (S::Unknown(4), T::Unknown(15), E::Unknown(255))
+        );
         assert_eq!(odd.stance(), 100, "127 shown clamped");
         assert!(odd.out_of_range());
-        assert_eq!(odd.target().unwrap().heading_rad, Some(f64::from(HEADING_MRAD_MAX) / 1000.0), "10000 mrad shown clamped");
+        assert_eq!(
+            odd.target().unwrap().heading_rad,
+            Some(f64::from(HEADING_MRAD_MAX) / 1000.0),
+            "10000 mrad shown clamped"
+        );
         assert!(!pin.out_of_range());
         assert_eq!(DashFsd::decode(&hex("00 00 00 00 00 00 00 80")), None);
     }
@@ -1399,7 +1617,16 @@ mod tests {
         use EndReason as E;
         assert_eq!(
             E::PRECEDENCE,
-            [E::Disabled, E::DriverTakeover, E::InputLost, E::SafetyGaveUp, E::Cleared, E::NoRoute, E::GaveUp, E::Reached]
+            [
+                E::Disabled,
+                E::DriverTakeover,
+                E::InputLost,
+                E::SafetyGaveUp,
+                E::Cleared,
+                E::NoRoute,
+                E::GaveUp,
+                E::Reached
+            ]
         );
         for b in 0..=255u8 {
             assert_eq!(E::from_wire(b).to_wire(), b);
@@ -1408,7 +1635,13 @@ mod tests {
         for e in [E::DriverTakeover, E::Reached, E::Cleared] {
             assert_eq!(e.cue(), EndCue::FallingChime, "{e:?}");
         }
-        for e in [E::GaveUp, E::NoRoute, E::InputLost, E::SafetyGaveUp, E::Unknown(9)] {
+        for e in [
+            E::GaveUp,
+            E::NoRoute,
+            E::InputLost,
+            E::SafetyGaveUp,
+            E::Unknown(9),
+        ] {
             assert_eq!(e.cue(), EndCue::FallingChimeUrgent, "{e:?}");
         }
     }
@@ -1429,21 +1662,43 @@ mod tests {
                     assert_eq!(v(s, t, E::None).conforms_with(d), Some(fsd));
                 }
             }
-            assert_eq!(v(S::Arrived, T::Errand, E::None).conforms_with(d), Some(fsd));
-            assert_eq!(v(S::Arrived, T::GotoThenStop, E::Reached).conforms_with(d), Some(d == D::Human));
-            assert_eq!(v(S::Unreachable, T::None, E::None).conforms_with(d), Some(false));
-            assert_eq!(v(S::Arrived, T::None, E::None).conforms_with(d), Some(false));
+            assert_eq!(
+                v(S::Arrived, T::Errand, E::None).conforms_with(d),
+                Some(fsd)
+            );
+            assert_eq!(
+                v(S::Arrived, T::GotoThenStop, E::Reached).conforms_with(d),
+                Some(d == D::Human)
+            );
+            assert_eq!(
+                v(S::Unreachable, T::None, E::None).conforms_with(d),
+                Some(false)
+            );
+            assert_eq!(
+                v(S::Arrived, T::None, E::None).conforms_with(d),
+                Some(false)
+            );
             assert_eq!(v(S::Unknown(4), T::None, E::None).conforms_with(d), None);
         }
-        assert_eq!(v(S::Arrived, T::Errand, E::Reached).conforms_with(D::Fsd), Some(false));
-        assert_eq!(v(S::Arrived, T::GotoThenStop, E::None).conforms_with(D::Human), Some(false));
+        assert_eq!(
+            v(S::Arrived, T::Errand, E::Reached).conforms_with(D::Fsd),
+            Some(false)
+        );
+        assert_eq!(
+            v(S::Arrived, T::GotoThenStop, E::None).conforms_with(D::Human),
+            Some(false)
+        );
     }
 
     #[test]
     fn hello_needs_six_elements_and_ignores_more() {
         let hello = Hello::decode(&[1, 0, 2027, 0, 123456789, 0]).unwrap();
         assert_eq!((hello.boot_id, hello.has_fsd()), (123456789, false));
-        assert!(Hello::decode(&[1, 0, 2027, 0, 123456789, 1]).unwrap().has_fsd());
+        assert!(
+            Hello::decode(&[1, 0, 2027, 0, 123456789, 1])
+                .unwrap()
+                .has_fsd()
+        );
         assert!(Hello::decode(&[1, 0, 2027, 0, 7, 3, 9]).unwrap().has_fsd());
         assert_eq!(Hello::decode(&[1, 0, 2027, 0, 123456789]), None);
     }

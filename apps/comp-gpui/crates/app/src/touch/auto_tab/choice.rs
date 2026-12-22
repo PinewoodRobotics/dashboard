@@ -163,7 +163,17 @@ mod tests {
         .into_iter()
         .map(|st| choice(st).tone)
         .collect();
-        assert_eq!(good, [Tone::Good, Tone::Wait, Tone::Wait, Tone::Idle, Tone::Wait, Tone::Bad]);
+        assert_eq!(
+            good,
+            [
+                Tone::Good,
+                Tone::Wait,
+                Tone::Wait,
+                Tone::Idle,
+                Tone::Wait,
+                Tone::Bad
+            ]
+        );
     }
 
     #[test]
@@ -181,13 +191,20 @@ mod tests {
             robot: NONE.into(),
         });
         assert_eq!(c.status, "Not confirmed: the robot has No Auto");
-        assert!(choice(Status::RestartedBeforeAnswer("Left".into())).status.contains("restarted"));
+        assert!(
+            choice(Status::RestartedBeforeAnswer("Left".into()))
+                .status
+                .contains("restarted")
+        );
     }
 
     #[test]
     fn disconnected_never_looks_confirmed() {
         let c = choice(Status::NoLink(Some("Left".into())));
-        assert_eq!((c.label, c.name.as_str(), c.icon), ("Auto on the robot", "Left", "unplug"));
+        assert_eq!(
+            (c.label, c.name.as_str(), c.icon),
+            ("Auto on the robot", "Left", "unplug")
+        );
         assert_eq!(choice(Status::NoLink(None)).status, "No robot connection");
     }
 

@@ -78,7 +78,11 @@ pub struct NtSource {
 impl NtSource {
     /// Clears the fixture values and starts connecting. Overrides win over the
     /// saved connection settings, as Godot's `--nt-host` / `--nt-port` do.
-    pub fn start(data: &mut MockData, host_override: Option<String>, port_override: Option<u16>) -> Self {
+    pub fn start(
+        data: &mut MockData,
+        host_override: Option<String>,
+        port_override: Option<u16>,
+    ) -> Self {
         Self::start_with(data, nt::spawn(Clock::real()), host_override, port_override)
     }
 
@@ -110,7 +114,10 @@ impl NtSource {
 
     fn sync_settings(&mut self, data: &MockData) {
         let c = &data.connection;
-        let host = self.host_override.clone().unwrap_or_else(|| c.nt.host.trim().to_owned());
+        let host = self
+            .host_override
+            .clone()
+            .unwrap_or_else(|| c.nt.host.trim().to_owned());
         let port = self.port_override.unwrap_or(c.nt.port);
         let want = (host, port, f64::from(c.reconnect_timeout_s));
         let nt = self.nt.borrow();
@@ -140,7 +147,8 @@ impl NtSource {
         let offset = nt.offset_us();
         for v in pumped.values.iter().filter(|v| is_dash_topic(&v.name)) {
             let at = model_now - (nt_now - value_time(v.server_ts, offset, nt_now));
-            data.dash.ingest_at(&v.name, &v.type_str, &v.value, at, v.server_ts);
+            data.dash
+                .ingest_at(&v.name, &v.type_str, &v.value, at, v.server_ts);
         }
         for topic in pumped.unpublished.iter().filter(|t| is_dash_topic(t)) {
             data.dash.unpublish(topic);
@@ -188,7 +196,12 @@ mod tests {
             let (events, ev_rx) = mpsc::channel();
             let mut data = MockData::new(crate::mock::Scenario::PreMatch);
             let src = NtSource::start_with(&mut data, NtService::new(tx, ev_rx), None, None);
-            Self { data, src, cmds, events }
+            Self {
+                data,
+                src,
+                cmds,
+                events,
+            }
         }
 
         fn sent(&self) -> Vec<Command> {
@@ -252,7 +265,10 @@ mod tests {
             .flat_map(|g| g.topics)
             .collect();
         assert!(subscribed.contains(&wire::STATE.to_string()));
-        assert!(subscribed.iter().all(|t| is_dash_topic(t)), "{subscribed:?}");
+        assert!(
+            subscribed.iter().all(|t| is_dash_topic(t)),
+            "{subscribed:?}"
+        );
     }
 
     #[test]
@@ -260,7 +276,11 @@ mod tests {
         let mut l = Live::new();
         l.set_state(State::Ready);
         l.values(&[
-            (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 0, 2027, 0, 9, 1])),
+            (
+                wire::HELLO,
+                "int[]",
+                NtValue::IntArray(vec![1, 0, 2027, 0, 9, 1]),
+            ),
             (wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2])),
             ("/FMSInfo/FMSControlData", "int", NtValue::Int(0x38)),
         ]);
@@ -269,16 +289,32 @@ mod tests {
         assert!(l.data.dash.has_fsd());
         l.set_state(State::Backoff);
         assert!(!l.data.nt_connected());
-        assert_eq!(l.data.drive.state, Some(DriveState::Fsd), "held through link loss");
+        assert_eq!(
+            l.data.drive.state,
+            Some(DriveState::Fsd),
+            "held through link loss"
+        );
     }
 
     #[test]
     fn timestamps_go_through_time_sync_unless_they_cannot_be_right() {
         assert_eq!(value_time(5_000_000, None, 9_000_000), 9_000_000);
         assert_eq!(value_time(5_000_000, Some(3_980_000), 9_000_000), 8_980_000);
-        assert_eq!(value_time(5_000_000, Some(4_010_000), 9_000_000), 9_000_000, "ahead, within 50 ms");
-        assert_eq!(value_time(5_000_000, Some(4_100_000), 9_000_000), 9_000_000, "too far ahead");
-        assert_eq!(value_time(5_000, Some(0), 9_000_000), 9_000_000, "microseconds read as nanoseconds");
+        assert_eq!(
+            value_time(5_000_000, Some(4_010_000), 9_000_000),
+            9_000_000,
+            "ahead, within 50 ms"
+        );
+        assert_eq!(
+            value_time(5_000_000, Some(4_100_000), 9_000_000),
+            9_000_000,
+            "too far ahead"
+        );
+        assert_eq!(
+            value_time(5_000, Some(0), 9_000_000),
+            9_000_000,
+            "microseconds read as nanoseconds"
+        );
     }
 
     #[test]
@@ -288,13 +324,20 @@ mod tests {
         l.data.request_reconnect();
         assert_eq!(l.sent(), [Command::Reconnect]);
         l.src.tick(&mut l.data);
-        assert!(!l.sent().contains(&Command::Reconnect), "sent once, not on later ticks");
+        assert!(
+            !l.sent().contains(&Command::Reconnect),
+            "sent once, not on later ticks"
+        );
     }
 
     #[test]
     fn diagnostics_follow_the_client() {
         let mut l = Live::new();
-        assert_eq!(l.data.nt.rows()[2], ("Server", "10.47.65.2:5810".to_string()), "configured server before any report");
+        assert_eq!(
+            l.data.nt.rows()[2],
+            ("Server", "10.47.65.2:5810".to_string()),
+            "configured server before any report"
+        );
         let d = Diagnostics {
             state: State::Backoff,
             host: "127.0.0.1".into(),
@@ -309,7 +352,12 @@ mod tests {
         };
         assert!(l.deliver(vec![Event::Diagnostics(Box::new(d.clone()))]));
         assert_eq!(
-            l.data.nt.rows().into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+            l.data
+                .nt
+                .rows()
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>(),
             [
                 "BACKOFF",
                 "Attempt 2 failed, retrying in 0.3 s",
@@ -319,7 +367,13 @@ mod tests {
                 "server closed"
             ]
         );
-        let busier = Diagnostics { values_total: 99, ..d };
-        assert!(!l.deliver(vec![Event::Diagnostics(Box::new(busier))]), "no redraw for unshown fields");
+        let busier = Diagnostics {
+            values_total: 99,
+            ..d
+        };
+        assert!(
+            !l.deliver(vec![Event::Diagnostics(Box::new(busier))]),
+            "no redraw for unshown fields"
+        );
     }
 }
