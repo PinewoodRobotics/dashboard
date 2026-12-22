@@ -34,7 +34,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use crate::mock::{MockData, Scenario};
-use crate::touch::{TabId, TouchStart};
+use crate::touch::{SettingsPage, TabId, TouchStart};
 use crate::windows::ScreenKind;
 
 gpui_kit::actions!(comp, [Quit]);
@@ -62,10 +62,24 @@ struct Args {
 }
 
 const USAGE: &str = "usage: comp-gpui [--demo] [--screen=both|hud|touch] [--fixture=NAME] \
-[--tab=ID] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
+[--tab=ID[/PAGE]] [--tray] [--nt-down] [--log-3d=SECONDS] [--nt-host=HOST] [--nt-port=PORT] [--windowed] [--design-size] \
 [--mouse-as-touch] [--touch-test] [--debug-overlay] [--script=STEPS] [--settings=PATH] [--mute] \
 [--replay FILE.wpilog] [--hud-display=NUMBER|NAME] [--no-stick-leds] [--stick-viewer[=SECONDS]]
 Connects to the robot of the saved settings unless --demo, --fixture, --nt-down or --replay is given.";
+
+/// `settings/visual` opens Settings on its Visual tab.
+fn parse_tab(id: &str) -> Option<(TabId, SettingsPage)> {
+    let (app, page) = match id.split_once('/') {
+        Some((app, page)) => (app, Some(page)),
+        None => (id, None),
+    };
+    let tab = TabId::parse(app)?;
+    match page {
+        None => Some((tab, SettingsPage::default())),
+        Some(p) if tab == TabId::Settings => Some((tab, SettingsPage::parse(p)?)),
+        Some(_) => None,
+    }
+}
 
 fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
     let mut args = Args {
@@ -114,8 +128,9 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
                 }
             }
             ("--tab", Some(id)) => {
-                args.touch.tab =
-                    Some(TabId::parse(id).ok_or_else(|| anyhow::anyhow!("unknown tab {id}"))?)
+                let (tab, page) = parse_tab(id).ok_or_else(|| anyhow::anyhow!("unknown tab {id}"))?;
+                args.touch.tab = Some(tab);
+                args.touch.settings_page = page;
             }
             ("--tray", None) => args.touch.tray = true,
             ("--demo", None) => {
@@ -408,6 +423,18 @@ mod tests {
         assert_eq!(parse("--stick-viewer").stick_viewer, Some(None));
         assert_eq!(parse("--stick-viewer=5").stick_viewer, Some(Some(5.0)));
         assert!(parse_args(["--stick-viewer=x".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn settings_opens_on_a_tab() {
+        use crate::touch::{SettingsPage, TabId};
+        let args = parse("--demo --tab=settings/visual");
+        assert_eq!(args.touch.tab, Some(TabId::Settings));
+        assert_eq!(args.touch.settings_page, SettingsPage::Visual);
+        assert_eq!(parse("--demo --tab=settings").touch.settings_page, SettingsPage::Connection);
+        for bad in ["--tab=visual", "--tab=auto/visual", "--tab=settings/nope"] {
+            assert!(parse_args([bad.to_owned()]).is_err(), "{bad}");
+        }
     }
 
     #[test]

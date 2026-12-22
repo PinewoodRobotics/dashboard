@@ -1,5 +1,5 @@
 //! Opens Windows' touchscreen-to-display mapping wizard (Tablet PC Settings > Setup), from a
-//! Visual tab button or a system-wide hotkey that works whichever app has focus.
+//! Settings > Visual button or a system-wide hotkey that works whichever app has focus.
 
 /// Clear of the Driver Station's keys (Enter, space, [ ] \ and the F-keys) and of Windows'
 /// own shortcuts.

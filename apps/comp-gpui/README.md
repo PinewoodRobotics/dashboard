@@ -39,7 +39,7 @@ started again; if it or the models are missing, a small note says so and the res
   for the same three files in `models` beside the executable, or in the app's `Contents/Resources/models`,
   before `models/light`. `PWRUP_MODELS=original`, or no light set, uses comp-godot's merged
   originals; `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
-- **Displays**: each window covers the display of exactly its size, or the one the Visual tab's
+- **Displays**: each window covers the display of exactly its size, or the one Settings > Visual's
   HUD Display and Touchscreen Display name. `--hud-display=N` (counting from 1) or
   `--hud-display=NAME` (part of the display's name, e.g. `sidecar` for an iPad) puts the HUD on
   another display for this run without saving it. On a display or window that is not 16:9 the HUD
@@ -570,7 +570,7 @@ Accessibility > Mouse pointer and touch) does not affect input and is left alone
    Then press both displays at once: each keeps its own rings, numbered from #0.
 2. Tap the apps button in the dock once: the tray opens once, the mouse cursor does not jump to
    the finger and nothing flashes a hover or a second click (mouse promotion suppressed).
-3. Drag the Render Scale slider in Visual Settings, scroll that page with a flick (it keeps
+3. Drag the Render Scale slider in Settings > Visual, scroll that page with a flick (it keeps
    gliding), swipe an open app down to dismiss it.
 4. With the tray open, a quick drag on an icon does nothing; hold about half a second, then drag
    it onto the dock.
@@ -643,7 +643,7 @@ been run on Windows yet.
 ### Touchscreen to display mapping
 
 Windows maps each touchscreen to a display with its Tablet PC wizard (`MultiDigiMon.exe -touch`).
-The dashboard opens it from a "Map Touchscreens" button on the Visual tab and from a system-wide
+The dashboard opens it from a "Map Touchscreens" button in Settings > Visual and from a system-wide
 hotkey, Ctrl+Alt+Shift+T (`RegisterHotKey` on its own thread, so it works whichever app has
 focus; it avoids the Driver Station's Enter, space, `[ ] \` and F-keys and Windows' own
 shortcuts). The wizard requires administrator, so a standard user gets a UAC prompt. Both are

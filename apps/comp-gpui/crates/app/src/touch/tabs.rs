@@ -1,6 +1,6 @@
 use gpui_kit::*;
 
-use super::{TabId, TouchScreen, auto_tab, howard_tab, settings_tab, visual_tab};
+use super::{TabId, TouchScreen, auto_tab, howard_tab, settings_tab};
 use crate::icons::sf;
 use crate::theme::{PANEL, WHITE, ZINC_400, u};
 use crate::widgets::{
@@ -19,7 +19,6 @@ pub fn render_tab(
         TabId::Settings => settings_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Auto => auto_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Howard => howard_tab::render(ts, key, window, cx).into_any_element(),
-        TabId::Visual => visual_tab::render(ts, key, window, cx).into_any_element(),
         TabId::Gallery => gallery(key, window, cx).into_any_element(),
     }
 }

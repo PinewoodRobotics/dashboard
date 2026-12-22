@@ -302,7 +302,10 @@ struct Screens {
 fn screens(cx: &mut TestAppContext, tab: Option<TabId>) -> Screens {
     let data = cx.update(|cx| cx.new(|_| MockData::new(Scenario::PreMatch)));
     cx.update(|cx| crate::autos::init(data.clone(), None, cx));
-    let start = TouchStart { tab, tray: false };
+    let start = TouchStart {
+        tab,
+        ..Default::default()
+    };
     let hud = cx.open_window(HUD_DESIGN.map(px), {
         let data = data.clone();
         |_, cx| HudScreen::new(data, cx)

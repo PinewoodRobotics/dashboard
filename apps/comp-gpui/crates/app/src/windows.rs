@@ -297,7 +297,7 @@ pub fn closing_for_retile(id: WindowId) -> bool {
     })
 }
 
-/// The open windows and where they went, so Re-tile (the Visual tab,
+/// The open windows and where they went, so Re-tile (Settings > Visual,
 /// Ctrl/Cmd+Shift+F) can put them back. GPUI cannot move a window to another
 /// display, so a window whose display changed is replaced by a new one.
 pub struct Tiler {

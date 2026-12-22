@@ -3,7 +3,7 @@ use dash_core::settings::{RENDER_SCALES, VisualSettings, WindowsSettings};
 use gpui_kit::*;
 
 use super::settings_tab::{header, info_box, page};
-use super::{TabId, TouchScreen, TouchStart};
+use super::{SettingsPage, TabId, TouchScreen, TouchStart};
 use crate::mock::MockData;
 use crate::settings;
 use crate::theme::{ZINC_400, u};
@@ -39,7 +39,7 @@ struct Draft {
 
 /// The draft and the saved settings it was loaded from: where the saved value
 /// changes (Save, settings read late), so does the draft, unless it was edited.
-struct DraftState {
+pub(super) struct DraftState {
     draft: Draft,
     base: Draft,
 }
@@ -146,26 +146,40 @@ fn screen_selector(
     .on_change(move |i, _, cx| on_change(SCREEN_OPTIONS[i].0, cx))
 }
 
+fn saved(ts: &TouchScreen, cx: &App) -> Draft {
+    Draft {
+        visual: ts.data.read(cx).visual.clone(),
+        windows: settings::windows(cx),
+    }
+}
+
+pub(super) fn draft_state(
+    ts: &TouchScreen,
+    key: u64,
+    window: &mut Window,
+    cx: &mut Context<TouchScreen>,
+) -> Entity<DraftState> {
+    let saved = saved(ts, cx);
+    window.use_keyed_state(("visual-draft", key), cx, |_, _| DraftState {
+        draft: saved.clone(),
+        base: saved,
+    })
+}
+
 /// VisualTab.tsx as the Godot port shows it, keeping the sections that mean
 /// something in GPUI: Rendering (Render Scale; Backdrop Blur and Log Depth are
 /// dropped), Displays (which display each window takes, Re-tile) and the
 /// renderer Diagnostics. Edits go to a draft; Save (enabled while the draft
 /// differs) persists it, Reset restores the rendering defaults at once.
-pub fn render(
+pub(super) fn render(
     ts: &TouchScreen,
     key: u64,
+    state: Entity<DraftState>,
     window: &mut Window,
     cx: &mut Context<TouchScreen>,
-) -> impl IntoElement {
+) -> Div {
     let data = ts.data.read(cx).clone();
-    let saved = Draft {
-        visual: data.visual.clone(),
-        windows: settings::windows(cx),
-    };
-    let state = window.use_keyed_state(("visual-draft", key), cx, |_, _| DraftState {
-        draft: saved.clone(),
-        base: saved.clone(),
-    });
+    let saved = saved(ts, cx);
     state.update(cx, |s, _| {
         let (d, b) = (&mut s.draft, &s.base);
         let (v, w) = (&saved.visual, &saved.windows);
@@ -265,7 +279,8 @@ pub fn render(
                 .on_tap(|_, cx| {
                     windows::retile(
                         TouchStart {
-                            tab: Some(TabId::Visual),
+                            tab: Some(TabId::Settings),
+                            settings_page: SettingsPage::Visual,
                             ..Default::default()
                         },
                         cx,

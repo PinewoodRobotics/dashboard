@@ -1,5 +1,6 @@
 mod auto_tab;
 mod chrome;
+mod connection_tab;
 mod dnd;
 mod fade;
 mod howard_tab;
@@ -7,6 +8,7 @@ mod layers;
 mod settings_tab;
 mod state;
 mod tabs;
+mod updates_tab;
 mod visual_tab;
 
 use std::rc::Rc;
@@ -16,7 +18,7 @@ use gpui_kit::*;
 
 use dash_core::settings::LayoutSettings;
 pub use howard_tab::asset as howard_asset;
-pub use state::{LayoutState, TabId};
+pub use state::{LayoutState, SettingsPage, TabId};
 
 use self::layers::{CLOSED, Layer};
 use crate::anim::Tween;
@@ -47,6 +49,7 @@ enum TrayPhase {
 pub struct TouchStart {
     pub tab: Option<TabId>,
     pub tray: bool,
+    pub settings_page: SettingsPage,
 }
 
 /// TouchscreenDashboard.tsx, laid out for a portrait screen: the home screen
@@ -101,6 +104,7 @@ impl TouchScreen {
             drawn: false,
         };
         this.state.set_layout(&crate::settings::layout(cx));
+        this.state.settings_page = start.settings_page;
         if let Some(tab) = start.tab {
             this.state.switch_tab(tab);
         }

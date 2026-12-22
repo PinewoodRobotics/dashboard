@@ -225,7 +225,7 @@ mod tests {
         assert!(s.save_now());
         let s2 = service(&dir, "settings.json");
         assert_eq!(s2.data.layout.pinned, ["howard"]);
-        assert_eq!(s2.data.layout.tray, ["visual", "auto", "settings", "howard"]);
+        assert_eq!(s2.data.layout.tray, ["settings", "auto", "howard"], "Visual Settings is part of Settings");
         assert_eq!(s2.data.visual.render_scale, 0.25);
     }
 
@@ -249,8 +249,8 @@ mod tests {
         fs::write(&legacy, json!({"rail": ["visual", "effects"], "dock": ["howard", "visual"]}).to_string()).unwrap();
         let mut s = service(&dir, "settings.json");
         assert!(s.migrate_layout_file(&legacy));
-        assert_eq!(s.data.layout.pinned, ["visual"]);
-        assert_eq!(s.data.layout.tray, ["howard", "visual", "auto", "settings"]);
+        assert_eq!(s.data.layout.pinned, ["settings"], "a pinned Visual Settings pins Settings");
+        assert_eq!(s.data.layout.tray, ["howard", "settings", "auto"]);
         assert!(!s.save_pending(), "written at once");
         assert!(legacy.exists(), "the old file is left alone");
 

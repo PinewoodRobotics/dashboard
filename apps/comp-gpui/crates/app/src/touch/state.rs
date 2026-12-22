@@ -6,7 +6,6 @@ pub enum TabId {
     Auto,
     Settings,
     Howard,
-    Visual,
     Gallery,
 }
 
@@ -20,10 +19,9 @@ impl TabId {
     pub fn info(self) -> TabInfo {
         let (label, icon) = match self {
             TabId::Auto => ("Auto Select", "auto-select"),
-            TabId::Settings => ("Connection Settings", "connection-settings"),
+            TabId::Settings => ("Settings", "settings"),
             TabId::Howard => ("Pictures of Howard", "howard"),
-            TabId::Visual => ("Visual Settings", "visual-settings"),
-            TabId::Gallery => ("Widget Gallery", "visual-settings"),
+            TabId::Gallery => ("Widget Gallery", "settings"),
         };
         TabInfo { label, icon }
     }
@@ -33,7 +31,6 @@ impl TabId {
             "auto" => TabId::Auto,
             "settings" => TabId::Settings,
             "howard" => TabId::Howard,
-            "visual" => TabId::Visual,
             "gallery" => TabId::Gallery,
             _ => return None,
         })
@@ -44,9 +41,35 @@ impl TabId {
             TabId::Auto => "auto",
             TabId::Settings => "settings",
             TabId::Howard => "howard",
-            TabId::Visual => "visual",
             TabId::Gallery => "gallery",
         }
+    }
+}
+
+/// The tabs of the Settings app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    Connection,
+    Visual,
+    Updates,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 3] = [Self::Connection, Self::Visual, Self::Updates];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connection => "Connection",
+            Self::Visual => "Visual",
+            Self::Updates => "Updates",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.label().eq_ignore_ascii_case(s))
     }
 }
 
@@ -71,6 +94,8 @@ pub struct LayoutState {
     pub pinned: Vec<TabId>,
     /// Every app, in tray order.
     pub tray: Vec<TabId>,
+    /// Kept while the dashboard runs, the Settings app closed or not.
+    pub settings_page: SettingsPage,
 }
 
 impl Default for LayoutState {
@@ -83,6 +108,7 @@ impl Default for LayoutState {
             skip_exit_anim: false,
             pinned: tabs(&layout.pinned),
             tray: tabs(&layout.tray),
+            settings_page: SettingsPage::default(),
         }
     }
 }
@@ -189,7 +215,7 @@ mod tests {
         assert_eq!(s.pinned, [Auto, Settings]);
         assert_eq!(
             s.tray,
-            [Auto, Settings, Howard, Visual],
+            [Auto, Settings, Howard],
             "the settings file knows the same apps"
         );
     }
@@ -201,9 +227,9 @@ mod tests {
             pinned: keys(pinned),
             tray: keys(tray),
         };
-        assert!(s.set_layout(&layout(&[Visual, Gallery, Visual], &[Howard, Gallery])));
-        assert_eq!(s.pinned, [Visual]);
-        assert_eq!(s.tray, [Howard, Auto, Settings, Visual]);
+        assert!(s.set_layout(&layout(&[Howard, Gallery, Howard], &[Howard, Gallery])));
+        assert_eq!(s.pinned, [Howard]);
+        assert_eq!(s.tray, [Howard, Auto, Settings]);
         assert!(
             !s.set_layout(&s.layout()),
             "an unchanged layout reports no change"
@@ -226,9 +252,9 @@ mod tests {
     fn the_active_app_toggles_home() {
         let mut s = LayoutState::default();
         s.switch_tab(Auto);
-        s.switch_tab(Visual);
-        assert_eq!(s.active_tab, Some(Visual));
-        s.switch_tab(Visual);
+        s.switch_tab(Howard);
+        assert_eq!(s.active_tab, Some(Howard));
+        s.switch_tab(Howard);
         assert_eq!(s.active_tab, None);
     }
 
@@ -244,7 +270,31 @@ mod tests {
         s.tap_app(Auto);
         assert_eq!(s.active_tab, None, "its dock icon still goes home");
         s.toggle_tray();
-        s.tap_app(Visual);
-        assert_eq!(s.active_tab, Some(Visual));
+        s.tap_app(Howard);
+        assert_eq!(s.active_tab, Some(Howard));
+    }
+
+    #[test]
+    fn a_saved_visual_settings_app_opens_settings() {
+        let mut s = LayoutState::default();
+        let layout = LayoutSettings {
+            pinned: vec!["howard".into(), "visual".into()],
+            tray: vec!["visual".into(), "auto".into()],
+        };
+        assert!(s.set_layout(&layout));
+        assert_eq!(s.pinned, [Howard, Settings]);
+        assert_eq!(s.tray, [Settings, Auto, Howard]);
+    }
+
+    #[test]
+    fn the_settings_tab_outlives_the_app() {
+        let mut s = LayoutState::default();
+        s.switch_tab(Settings);
+        s.settings_page = SettingsPage::Visual;
+        s.go_home();
+        s.switch_tab(Settings);
+        assert_eq!(s.settings_page, SettingsPage::Visual);
+        assert_eq!(SettingsPage::parse("updates"), Some(SettingsPage::Updates));
+        assert_eq!(SettingsPage::parse("gallery"), None);
     }
 }

@@ -162,7 +162,9 @@ impl StickSettings {
     }
 }
 
-pub const APPS: [&str; 4] = ["auto", "settings", "howard", "visual"];
+pub const APPS: [&str; 3] = ["auto", "settings", "howard"];
+/// Apps merged into another: Visual Settings is a tab of Settings now.
+const MERGED_APPS: [(&str, &str); 1] = [("visual", "settings")];
 pub const DEFAULT_PINNED: [&str; 2] = ["auto", "settings"];
 pub const MAX_PINNED: usize = 5;
 
@@ -182,11 +184,18 @@ impl Default for LayoutSettings {
     }
 }
 
-/// Ids in `known` only, first occurrence kept, at most `max`.
+fn merged_into(id: &str) -> &str {
+    MERGED_APPS
+        .iter()
+        .find(|(from, _)| *from == id)
+        .map_or(id, |(_, to)| to)
+}
+
+/// Ids in `known` only, merged apps renamed, first occurrence kept, at most `max`.
 fn sanitize_ids(raw: Option<&Value>, known: &[&str], max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in raw.and_then(Value::as_array).into_iter().flatten() {
-        if let Some(id) = id.as_str().filter(|id| known.contains(id))
+        if let Some(id) = id.as_str().map(merged_into).filter(|id| known.contains(id))
             && out.len() < max
             && !out.iter().any(|o| o == id)
         {
@@ -372,9 +381,9 @@ mod tests {
 
     #[test]
     fn layout_normalization() {
-        let l = n(LayoutSettings::normalize, json!({"pinned": ["visual", "visual", "auto"], "tray": ["visual", "auto"]}));
-        assert_eq!(l.pinned, ["visual", "auto"]);
-        assert_eq!(l.tray, ["visual", "auto", "settings", "howard"], "tray completed");
+        let l = n(LayoutSettings::normalize, json!({"pinned": ["howard", "howard", "auto"], "tray": ["howard", "auto"]}));
+        assert_eq!(l.pinned, ["howard", "auto"]);
+        assert_eq!(l.tray, ["howard", "auto", "settings"], "tray completed");
         let l = n(LayoutSettings::normalize, json!({"pinned": [], "tray": "junk"}));
         assert!(l.pinned.is_empty(), "an empty dock is allowed");
         assert_eq!(l.tray, APPS);
@@ -389,11 +398,50 @@ mod tests {
             "rail": ["robot3d", "effects", "howard", "auto", "record", "settings", "visual"],
             "dock": ["robot3d", "visual", "effects", "howard", "auto", "settings"],
         }));
-        assert_eq!(l.pinned, ["howard", "auto", "settings", "visual"], "more than five pinned, three of them gone");
-        assert_eq!(l.tray, ["visual", "howard", "auto", "settings"]);
+        assert_eq!(l.pinned, ["howard", "auto", "settings"], "more than five pinned, three of them gone, one merged");
+        assert_eq!(l.tray, ["settings", "howard", "auto"]);
         let l = n(LayoutSettings::normalize, json!({"rail": ["robot3d", "effects"]}));
         assert!(l.pinned.is_empty());
         assert_eq!(l.to_json(), json!({"pinned": [], "tray": APPS}), "saved under the new names");
+    }
+
+    #[test]
+    fn visual_settings_becomes_a_tab_of_settings() {
+        let layout = |pinned: Value, tray: Value| n(LayoutSettings::normalize, json!({"pinned": pinned, "tray": tray}));
+        let l = layout(json!(["howard", "visual"]), json!(["auto", "settings", "howard", "visual"]));
+        assert_eq!(l.pinned, ["howard", "settings"], "Settings takes the dock slot Visual had");
+        assert_eq!(l.tray, ["auto", "settings", "howard"]);
+
+        let l = layout(json!(["visual", "auto", "settings"]), json!(["auto", "settings", "howard", "visual"]));
+        assert_eq!(l.pinned, ["settings", "auto"], "both pinned: one Settings, in the first of their slots");
+
+        let l = layout(json!(["auto", "settings", "visual"]), json!([]));
+        assert_eq!(l.pinned, ["auto", "settings"]);
+
+        let l = layout(json!(["auto"]), json!(["visual", "howard", "auto", "settings"]));
+        assert_eq!(l.pinned, ["auto"], "unpinned stays unpinned");
+        assert_eq!(l.tray, ["settings", "howard", "auto"], "Settings takes the tray place Visual had");
+
+        let l = layout(json!(["howard", "auto"]), json!(["howard", "settings", "auto"]));
+        assert_eq!(l.pinned, ["howard", "auto"], "neither: nothing moves");
+        assert_eq!(l.tray, ["howard", "settings", "auto"]);
+
+        let old = n(LayoutSettings::normalize, json!({"rail": ["visual"], "dock": ["visual", "auto"]}));
+        assert_eq!(old.pinned, ["settings"]);
+        assert_eq!(old.tray, ["settings", "auto", "howard"]);
+
+        for raw in [
+            json!({"pinned": ["visual"], "tray": ["howard", "visual"]}),
+            json!({"pinned": ["settings", "visual"], "tray": []}),
+            json!({"pinned": [], "tray": ["visual"]}),
+            json!({"pinned": ["auto", "howard"], "tray": ["auto", "settings", "howard"]}),
+        ] {
+            let once = n(LayoutSettings::normalize, raw);
+            assert_eq!(once.normalized(), once, "idempotent");
+            let file = AppSettings::normalize(Some(&json!({"layout": once.to_json()})));
+            assert_eq!(file.layout, once, "and it saves without the old id");
+            assert!(!once.to_json().to_string().contains("visual"));
+        }
     }
 
     #[test]

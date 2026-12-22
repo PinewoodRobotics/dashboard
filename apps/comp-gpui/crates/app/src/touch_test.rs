@@ -1,5 +1,5 @@
 //! Driver-station touch check (comp-godot ui/debug/touch_test.gd), opened
-//! with `--touch-test` or [`open_all`] (Visual > Diagnostics > Touch Test).
+//! with `--touch-test` or [`open_all`] (Settings > Visual > Diagnostics > Touch Test).
 //! One layer per window, and each takes every touch on its display: a ring
 //! sits where the app thinks each finger is, with its index and position, and
 //! drags leave a trail, so a finger that is not under its ring shows an

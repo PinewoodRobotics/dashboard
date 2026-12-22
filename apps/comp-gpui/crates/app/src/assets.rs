@@ -45,12 +45,10 @@ const DOCK_SVGS: &[(&str, &str)] = dock_svgs![
     "apps",
     "auto-select",
     "auto-select-active",
-    "connection-settings",
-    "connection-settings-active",
+    "settings",
+    "settings-active",
     "howard",
     "howard-active",
-    "visual-settings",
-    "visual-settings-active",
 ];
 
 /// `dock/<name>.svg`, or for an app icon `dock/<name>-shared.svg`: the part
@@ -148,13 +146,7 @@ mod tests {
 
     #[test]
     fn every_app_has_its_dock_icons() {
-        for tab in [
-            TabId::Auto,
-            TabId::Settings,
-            TabId::Howard,
-            TabId::Visual,
-            TabId::Gallery,
-        ] {
+        for tab in [TabId::Auto, TabId::Settings, TabId::Howard, TabId::Gallery] {
             for variant in ["", "-active", "-shared"] {
                 let path = format!("dock/{}{variant}.svg", tab.info().icon);
                 let svg = dock_svg(&path).expect(&path);
