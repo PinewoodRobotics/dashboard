@@ -237,6 +237,8 @@ pub struct CameraRig {
     settings: RigSettings,
     started: bool,
     view: View,
+    /// The view the driving asks for, which waits for the fingers to lift.
+    wanted: View,
     is_red: bool,
     now: Tracked,
     /// `now` one step earlier, for the goal's velocity.
@@ -282,6 +284,7 @@ impl CameraRig {
             settings,
             started: false,
             view: View::Parked,
+            wanted: View::Parked,
             is_red: false,
             now: tracked,
             before: tracked,
@@ -306,8 +309,9 @@ impl CameraRig {
         &self.settings
     }
 
-    /// Applies at the next [`advance`](Self::advance). A finger that was down
-    /// when the driving changed does nothing more until it is put down again.
+    /// Applies at the next [`advance`](Self::advance). While a finger is down
+    /// the camera stays framed as it was, and goes over to the latest driving
+    /// once the last one lifts.
     pub fn peek(&mut self, input: PeekInput) {
         let zoom_limits = if self.view == View::Parked {
             self.settings.parked_zoom
@@ -333,11 +337,12 @@ impl CameraRig {
         if let Some(is_red) = input.is_red {
             self.is_red = is_red;
         }
-        let view = self.requested_view(input.mode);
+        let wanted = self.requested_view(input.mode);
         if !self.started {
-            self.start(view, newest);
+            self.start(wanted, newest);
             return self.view();
         }
+        let reframe = (wanted != self.view && !self.peek.is_held()).then_some(wanted);
         let elapsed = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let dt = elapsed.min(MAX_FRAME_S);
         self.cut = self
@@ -347,7 +352,7 @@ impl CameraRig {
                 ..cut
             })
             .filter(|cut| !cut.is_over(&self.settings));
-        let teleport = self.take_sample(pose, dt, view != self.view);
+        let teleport = self.take_sample(pose, dt, reframe.is_some());
         let steps = (dt / MAX_STEP_S - 1e-6).ceil().max(0.0) as u32;
         for i in 1..=steps {
             let progress = f64::from(i) / f64::from(steps);
@@ -359,14 +364,18 @@ impl CameraRig {
         if let Some(leap) = teleport {
             self.teleport(leap);
         }
-        if view != self.view {
+        if wanted != self.wanted {
+            self.wanted = wanted;
+            self.retint(wanted);
+        }
+        if let Some(view) = reframe {
             self.change_view(view);
         }
         self.view()
     }
 
     fn requested_view(&self, mode: Mode) -> View {
-        match (mode, self.view) {
+        match (mode, self.wanted) {
             (Mode::Human, _) | (Mode::Unknown, View::Human { .. }) => View::Human {
                 is_red: self.is_red,
             },
@@ -379,6 +388,7 @@ impl CameraRig {
     fn start(&mut self, view: View, pose: Option<RobotPose>) {
         self.started = true;
         self.view = view;
+        self.wanted = view;
         self.path_is_ai = view == View::Ai;
         if let Some(p) = pose {
             self.robot_seen = true;
@@ -518,25 +528,29 @@ impl CameraRig {
         self.end_peek();
         let old_goal = self.goal(self.view, &self.now);
         let old_velocity = self.goal_velocity(self.view);
-        if view != View::Parked {
-            let is_ai = view == View::Ai;
-            if self.field_opacity() == 0.0 {
-                self.path_tint = Decay::default();
-            } else {
-                self.path_tint.value += weight(self.path_is_ai) - weight(is_ai);
-            }
-            self.path_is_ai = is_ai;
-        }
         self.fade.value += self.view.field_opacity() - view.field_opacity();
         self.view = view;
         self.rebase_offset(old_goal, old_velocity);
     }
 
-    /// Hands the peek over to the offset. The view stops following the finger
-    /// at once, but a return under way keeps its speed.
+    /// The path shows the driving at once, even while the camera waits.
+    fn retint(&mut self, view: View) {
+        if view == View::Parked {
+            return;
+        }
+        let is_ai = view == View::Ai;
+        if self.field_opacity() == 0.0 {
+            self.path_tint = Decay::default();
+        } else {
+            self.path_tint.value += weight(self.path_is_ai) - weight(is_ai);
+        }
+        self.path_is_ai = is_ai;
+    }
+
+    /// Hands the peek over to the offset, with the speed of its glide or return.
     fn end_peek(&mut self) {
         let peek = std::mem::take(&mut self.peek);
-        let (turn, rate) = (peek.turn(), peek.return_rate(&self.settings));
+        let (turn, rate) = (peek.turn(), peek.rate(&self.settings));
         let base = self.unpeeked().channels();
         for channel in [DISTANCE, LOOK_AHEAD] {
             self.offset[channel].rate *= turn.zoom;
@@ -662,7 +676,8 @@ impl CameraRig {
         for o in &mut self.offset {
             o.step(self.offset_response, dt);
         }
-        self.coast.step(response_for(self.settings.turn_coast_s), dt);
+        self.coast
+            .step(response_for(self.settings.turn_coast_s), dt);
         self.path_tint.step(self.offset_response, dt);
         self.robot_turn.step(self.offset_response, dt);
         let fade_s = if self.view == View::Parked {

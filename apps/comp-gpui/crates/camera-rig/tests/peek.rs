@@ -371,20 +371,39 @@ fn a_drag_of_350_degrees_returns_10_degrees_the_short_way() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Lift {
+    Before(f64),
+    After(f64),
+}
+
 #[test]
 fn a_change_of_driver_after_a_long_turn_goes_the_short_way() {
     let p = pose(8.0, 4.0, 2.5);
     for from in MODES {
         for to in MODES.into_iter().filter(|to| *to != from) {
-            for lifted_s in [None, Some(0.0), Some(0.05), Some(0.99)] {
-                let what = format!("{from:?} to {to:?}, lifted {lifted_s:?}");
+            for lift in [
+                Lift::After(0.0),
+                Lift::After(0.5),
+                Lift::Before(0.0),
+                Lift::Before(0.05),
+                Lift::Before(0.99),
+            ] {
+                let what = format!("{from:?} to {to:?}, lifted {lift:?}");
                 let path = |degrees: f64| {
                     let mut sim = Sim::new(1000.0, input(from, p));
                     turn_by(&mut sim, degrees, input(from, p));
                     let mut views = vec![];
-                    if let Some(s) = lifted_s {
-                        sim.up(1);
-                        views.extend(sim.hold(s, input(from, p)));
+                    match lift {
+                        Lift::Before(s) => {
+                            sim.up(1);
+                            views.extend(sim.hold(s, input(from, p)));
+                        }
+                        Lift::After(s) => {
+                            views.push(sim.frame(input(to, p)));
+                            views.extend(sim.hold(s, input(to, p)));
+                            sim.up(1);
+                        }
                     }
                     views.extend(sim.hold(3.0, input(to, p)));
                     assert_smooth(&views, &what);
@@ -474,8 +493,7 @@ fn flipped(i: RigInput) -> RigInput {
     }
 }
 
-#[test]
-fn a_change_of_driver_ends_the_peek_and_ignores_the_finger_until_it_lifts() {
+fn changes_of_driving() -> Vec<(RigInput, RigInput)> {
     let p = pose(8.0, 4.0, 2.5);
     let human = input(Mode::Human, p);
     let mut changes = vec![(human, flipped(human))];
@@ -484,32 +502,63 @@ fn a_change_of_driver_ends_the_peek_and_ignores_the_finger_until_it_lifts() {
             changes.push((input(from, p), input(to, p)));
         }
     }
-    for (from, to) in changes {
+    changes
+}
+
+#[test]
+fn a_change_of_driver_leaves_the_view_to_a_held_finger_until_it_lifts() {
+    for (from, to) in changes_of_driving() {
         let what = format!("{:?} to {:?}", from.mode, to.mode);
         let mut sim = Sim::new(1000.0, from);
         sim.drag(0.25, -300.0, 60.0, from);
-        sim.down(2, 800.0, 360.0);
-        sim.slide(2, 700.0, 360.0);
-        sim.frame(from);
-        sim.up(2);
-        let before = sim.frame(from);
-        let views: Vec<_> = (0..2000)
-            .map(|n| {
-                sim.slide(1, 200.0 - f64::from(n), 360.0);
-                sim.frame(to)
-            })
-            .collect();
+        let mut unchanged = Sim::new(1000.0, from);
+        unchanged.rig = sim.rig.clone();
+        let mut views = vec![sim.view];
+        for n in 0..1500 {
+            let x = 200.0 - 0.3 * f64::from(n.min(1000));
+            let y = 360.0 + 0.2 * f64::from(n.min(1000));
+            sim.slide(1, x, y);
+            unchanged.slide(1, x, y);
+            if n == 500 {
+                sim.down(2, 800.0, 360.0);
+                sim.up(2);
+                unchanged.down(2, 800.0, 360.0);
+                unchanged.up(2);
+            }
+            let (v, same) = (sim.frame(to), unchanged.frame(from));
+            assert_same_view(&v, &same, 1e-9, 1e-9, &what);
+            views.push(v);
+        }
+        let turned = angle_between(&views[0], &views[1000]);
         assert!(
-            before.position.distance_to(views[0].position) < 0.05,
-            "{what}"
+            turned > 1.0,
+            "{what}: the finger turned the view {turned} rad"
         );
-        assert!(angle_between(&before, &views[0]) < 0.02, "{what}");
         assert_smooth(&views, &what);
-        assert_same_view(&views[1999], &settled(to), 1e-2, 1e-2, &what);
+        if to.mode != Mode::Parked {
+            let tint = (sim.view.path.color[0] - settled(to).path.color[0]).abs();
+            assert!(tint < 0.02, "{what}: the path shows the new driving");
+        }
 
         sim.up(1);
-        sim.hold(1.0, to);
-        assert_same_view(&sim.view, &settled(to), 1e-3, 1e-3, &what);
+        let start = angle_between(&sim.view, &settled(to));
+        let back = sim.hold(3.0, to);
+        views.extend(&back);
+        assert_smooth(&views[1400..], &what);
+        let left: Vec<f64> = back
+            .iter()
+            .map(|v| angle_between(v, &settled(to)))
+            .collect();
+        assert!(
+            start - left[0] > 1e-6,
+            "{what}: sets off at once, {start} then {}",
+            left[0]
+        );
+        for (ms, w) in left.windows(2).enumerate() {
+            assert!(w[1] <= w[0] + 1e-9, "{what}: turns back {ms} ms in");
+        }
+        assert_same_view(back.last().unwrap(), &settled(to), 1e-3, 1e-3, &what);
+
         sim.drag(0.25, -100.0, 0.0, to);
         sim.hold(1.0, to);
         let turned = turn(&settled(to), &sim.view).to_degrees();
@@ -517,18 +566,144 @@ fn a_change_of_driver_ends_the_peek_and_ignores_the_finger_until_it_lifts() {
     }
 }
 
+/// The largest change of speed between 1 ms frames: of position, and of rotation.
+fn worst_kick(views: &[camera_rig::CameraView]) -> (f64, f64) {
+    views
+        .windows(3)
+        .fold((0.0, 0.0), |(position, rotation), w| {
+            let residual = |f: fn(&camera_rig::CameraView) -> f64| {
+                (f(&w[2]) - 2.0 * f(&w[1]) + f(&w[0])).abs()
+            };
+            let p = residual(|v| v.position.x)
+                .max(residual(|v| v.position.y))
+                .max(residual(|v| v.position.z));
+            let r = (angle_between(&w[1], &w[2]) - angle_between(&w[0], &w[1])).abs();
+            (position.max(p), rotation.max(r))
+        })
+}
+
+#[test]
+fn a_finger_lifted_while_it_moves_after_a_change_of_driver_lets_go_as_smoothly_as_without() {
+    for (from, to) in changes_of_driving() {
+        let what = format!("{:?} to {:?}", from.mode, to.mode);
+        let release = |to: RigInput| {
+            let mut sim = Sim::new(1000.0, from);
+            sim.drag(0.25, -300.0, 60.0, from);
+            sim.hold(0.1, to);
+            let mut views = vec![];
+            for n in 1..=100 {
+                sim.slide(1, 200.0 + 2.0 * f64::from(n), 360.0 - f64::from(n));
+                let v = sim.frame(to);
+                if n > 60 {
+                    views.push(v);
+                }
+            }
+            sim.up(1);
+            views.extend(sim.hold(3.0, to));
+            assert_same_view(views.last().unwrap(), &settled(to), 1e-3, 1e-3, &what);
+            worst_kick(&views)
+        };
+        let (changed, plain) = (release(to), release(from));
+        assert!(
+            changed.0 <= plain.0 * 1.01 && changed.1 <= plain.1 * 1.01,
+            "{what}: kicks {changed:?} against {plain:?} without the change"
+        );
+    }
+}
+
+#[test]
+fn the_last_of_several_changes_of_driver_during_a_drag_is_the_one_shown_on_release() {
+    let p = pose(8.0, 4.0, 2.5);
+    let [human, ai, parked] = MODES.map(|m| input(m, p));
+    for (changes, to) in [
+        (vec![ai, parked, ai], ai),
+        (vec![parked, ai, human, parked], parked),
+        (vec![ai, parked, human], human),
+    ] {
+        let what = format!("{:?}", changes.iter().map(|i| i.mode).collect::<Vec<_>>());
+        let run = |changes: &[RigInput]| {
+            let mut sim = Sim::new(1000.0, human);
+            sim.drag(0.25, -300.0, 60.0, human);
+            for i in changes {
+                sim.hold(0.2, *i);
+            }
+            sim.hold(1.0 - 0.2 * changes.len() as f64, to);
+            sim.up(1);
+            let mut views = vec![sim.view];
+            views.extend(sim.hold(3.0, to));
+            views
+        };
+        let (several, once) = (run(&changes), run(&[]));
+        for (a, b) in several.iter().zip(&once) {
+            assert_same_view(a, b, 1e-9, 1e-9, &what);
+        }
+        assert_same_view(several.last().unwrap(), &settled(to), 1e-3, 1e-3, &what);
+    }
+}
+
+#[test]
+fn a_release_after_a_change_of_driver_is_the_same_at_60_and_120_hz() {
+    for (from, to) in changes_of_driving() {
+        for lift in [40, 120] {
+            let what = format!("{:?} to {:?}, lifted at {lift}", from.mode, to.mode);
+            let path = |fps: f64| {
+                let per_touch = (fps / 60.0).round() as u32;
+                let mut sim = Sim::new(fps, from);
+                sim.down(1, 0.0, 0.0);
+                let mut seen = vec![];
+                for n in 1..=(5.0 * fps) as u32 {
+                    let touch = n / per_touch;
+                    let on_touch = n % per_touch == 0;
+                    if on_touch && touch < lift.min(40) {
+                        let t = f64::from(touch);
+                        sim.slide(1, -9.0 * t, 2.0 * t);
+                    } else if on_touch && touch == lift {
+                        sim.up(1);
+                    }
+                    sim.frame(if touch < 20 { from } else { to });
+                    if on_touch {
+                        seen.push(sim.view);
+                    }
+                }
+                seen
+            };
+            let (reference, faster) = (path(60.0), path(120.0));
+            let mut worst = [0.0f64; 3];
+            for (n, (a, b)) in reference.iter().zip(&faster).enumerate() {
+                let apart = angle_between(a, b).to_degrees();
+                let phase = [40, 100].iter().filter(|k| n >= **k).count();
+                worst[phase] = worst[phase].max(apart);
+            }
+            // Touches reported less often than frames are drawn arrive late on average.
+            let most = [1.2, 0.1, 5e-3];
+            assert!(
+                (0..3).all(|k| worst[k] < most[k]),
+                "{what}: {worst:?} deg apart"
+            );
+            for views in [&reference, &faster] {
+                assert_same_view(views.last().unwrap(), &settled(to), 1e-3, 1e-3, &what);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_takeover_reaches_the_drivers_view_as_fast_with_a_peek_as_without() {
     let p = pose(8.0, 4.0, 2.5);
-    let mut sim = Sim::new(120.0, input(Mode::Ai, p));
-    sim.drag(0.25, -300.0, 100.0, input(Mode::Ai, p));
-    let start = angle_between(&sim.view, &settled(input(Mode::Human, p)));
-    sim.hold(
-        RigSettings::default().to_human_s * 1.1,
-        input(Mode::Human, p),
-    );
-    let left = angle_between(&sim.view, &settled(input(Mode::Human, p)));
-    assert!(left < 0.02 * start, "{left} of {start} rad left");
+    let human = input(Mode::Human, p);
+    for held_s in [0.0, 0.5] {
+        let mut sim = Sim::new(120.0, input(Mode::Ai, p));
+        sim.drag(0.25, -300.0, 100.0, input(Mode::Ai, p));
+        sim.hold(held_s, human);
+        sim.up(1);
+        let start = angle_between(&sim.view, &settled(human));
+        sim.hold(RigSettings::default().to_human_s * 1.1, human);
+        let left = angle_between(&sim.view, &settled(human));
+        assert!(
+            left < 0.02 * start,
+            "held {held_s} s: {left} of {start} rad left"
+        );
+    }
 }
 
 #[test]

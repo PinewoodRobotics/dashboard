@@ -212,16 +212,31 @@ impl Peek {
         self.turn
     }
 
-    /// Change per second of the way home, 0 while a finger or a glide moves the view.
-    pub fn return_rate(&self, s: &RigSettings) -> Turn {
-        let (from, rate) = self.returning.map_or((Turn::HOME, 0.0), |ret| {
-            let u = ret.t / s.peek_return_s;
-            (ret.from, -6.0 * u * (1.0 - u) / s.peek_return_s)
-        });
+    pub fn is_held(&self) -> bool {
+        !self.fingers.is_empty()
+    }
+
+    /// Change per second, of the glide or of the way home. A stretch's pitch
+    /// does not glide.
+    pub fn rate(&self, s: &RigSettings) -> Turn {
+        let Some(ret) = self.returning else {
+            let stretched = self.turn.pitch != self.reach;
+            return Turn {
+                yaw: GLIDE_RATE * self.pool[0],
+                pitch: if stretched {
+                    0.0
+                } else {
+                    GLIDE_RATE * self.pool[1]
+                },
+                zoom: 0.0,
+            };
+        };
+        let u = ret.t / s.peek_return_s;
+        let rate = -6.0 * u * (1.0 - u) / s.peek_return_s;
         Turn {
-            yaw: from.yaw * rate,
-            pitch: from.pitch * rate,
-            zoom: (from.zoom - 1.0) * rate,
+            yaw: ret.from.yaw * rate,
+            pitch: ret.from.pitch * rate,
+            zoom: (ret.from.zoom - 1.0) * rate,
         }
     }
 
