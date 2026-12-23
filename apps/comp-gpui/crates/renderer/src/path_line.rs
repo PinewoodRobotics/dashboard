@@ -46,6 +46,8 @@ const WIDEN_M: f64 = 0.6;
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
 const APPEAR_S: f64 = 0.125;
+/// Less than a step of an 8-bit color.
+const INVISIBLE: f64 = 0.002;
 /// Near the robot, a rolling path has bent all the way into the next after this, and a little
 /// later farther along; always before the next prediction comes 0.1 s later, so what is drawn
 /// there is never a mix of older ones.
@@ -235,6 +237,10 @@ impl PathLine {
         self.show(look, warm_up, world);
     }
 
+    pub fn is_shown(&self) -> bool {
+        self.state.ribbon.share() > INVISIBLE
+    }
+
     pub fn sight_points(&self) -> Vec<Point> {
         self.state.ribbon.sight_points()
     }
@@ -360,7 +366,11 @@ impl Ribbon {
     }
 
     fn opacity(&self, look: &camera_rig::PathLine) -> f64 {
-        look.opacity * self.presence * self.remaining
+        look.opacity * self.share()
+    }
+
+    fn share(&self) -> f64 {
+        self.presence * self.remaining
     }
 
     /// Shows `incoming` in place of the line, or returns it if the line has to fade out first.
@@ -659,6 +669,8 @@ fn distance(a: Point, b: Point) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
+#[cfg(test)]
+mod color;
 #[cfg(test)]
 mod cover;
 #[cfg(all(test, unix))]

@@ -257,6 +257,7 @@ pub struct CameraRig {
     fade: Decay,
     path_is_ai: bool,
     path_tint: Decay,
+    path_shown: bool,
     cut: Option<Cut>,
     peek: Peek,
 }
@@ -300,6 +301,7 @@ impl CameraRig {
             fade: Decay::default(),
             path_is_ai: false,
             path_tint: Decay::default(),
+            path_shown: true,
             cut: None,
             peek: Peek::default(),
         }
@@ -324,6 +326,12 @@ impl CameraRig {
     /// Lifts the fingers of a window that is gone.
     pub fn release_surface(&mut self, surface: u32) {
         self.peek.release_surface(surface);
+    }
+
+    /// Whether the last frame showed any of the path. Without one its color does
+    /// not fade, so that the next appears in the color of its driving.
+    pub fn set_path_shown(&mut self, shown: bool) {
+        self.path_shown = shown;
     }
 
     /// Moves the view on by `dt` seconds. The first call starts settled, in
@@ -367,6 +375,9 @@ impl CameraRig {
         if wanted != self.wanted {
             self.wanted = wanted;
             self.retint(wanted);
+        }
+        if !self.path_shown {
+            self.path_tint = Decay::default();
         }
         if let Some(view) = reframe {
             self.change_view(view);
