@@ -4,9 +4,9 @@ import package::renderer::look::{CARPET_Y, bump_height, clay, dithered, fogged, 
 struct Slot {
     // World x and z, yaw, scale.
     place: vec4<f32>,
-    // Opacity, fill (0 is an outline only), roundness, heading wedge.
+    // Opacity, fill (0 is an outline on a faint body), roundness, heading wedge.
     look: vec4<f32>,
-    // Linear colour, coasting.
+    // Linear alliance colour, coasting.
     tint: vec4<f32>,
     // Halo reach in meters, contact.
     extra: vec4<f32>,
@@ -22,15 +22,18 @@ struct Others {
 const HALF = 0.45;
 const CORNER = 0.1;
 const HEIGHT = 0.13;
-const RIM_M = 0.04;
-const RIM_LIGHTER = 0.4;
-const SIDE_WHEN_OUTLINED = 0.15;
-// A long arrow and a lit front bumper: a short wedge seen this flat reads as pointing sideways.
+const RIM_M = 0.06;
+// Lit from above, #1c1e21: at least three times darker than the carpet, so that a robot reads as a
+// solid thing on it whatever its alliance.
+const BODY = vec3<f32>(0.0092, 0.0105, 0.0129);
+const BODY_WHEN_OUTLINED = 0.3;
+// A long arrow and a lighter front bumper: a short wedge seen this flat reads as pointing
+// sideways.
 const WEDGE_TIP = 0.33;
 const WEDGE_BASE = -0.12;
 const WEDGE_HALF = 0.12;
-const WEDGE_LIGHTER = 0.55;
-const FRONT_LIGHTER = 0.8;
+const WEDGE_LIGHTER = 0.35;
+const FRONT_LIGHTER = 0.06;
 const DASHES = 20.0;
 const DASH_SHARE = 0.55;
 const LEAN_REACH = 0.35;
@@ -127,8 +130,7 @@ fn body_fragment(in: Body) -> @location(0) vec4<f32> {
     let round = slot.look.z;
     let coasting = slot.tint.w;
     let contact = slot.extra.y * pulse();
-    let base = slot.tint.rgb;
-    let rim_color = mix(mix(base, vec3(1.0), RIM_LIGHTER), CONTACT, contact);
+    let rim_color = mix(slot.tint.rgb, CONTACT, contact);
 
     let p = in.local;
     let inside = -bumper_edge(p, round);
@@ -138,15 +140,15 @@ fn body_fragment(in: Body) -> @location(0) vec4<f32> {
     rim *= mix(1.0, dash, coasting);
     let tip = WEDGE_TIP - p.y - abs(p.x) * (WEDGE_TIP - WEDGE_BASE) / WEDGE_HALF;
     let wedge = aa(min(tip, p.y - WEDGE_BASE)) * slot.look.w;
-    let top = lit(mix(base, vec3(1.0), WEDGE_LIGHTER * wedge), in.normal);
+    let arrow = mix(slot.tint.rgb, vec3(1.0), WEDGE_LIGHTER);
+    let top = lit(mix(BODY, arrow, wedge), in.normal);
     let front = aa(p.y - (HALF - CORNER)) * aa(HALF - CORNER - abs(p.x)) * slot.look.w;
+    let band = mix(rim_color, vec3(1.0), FRONT_LIGHTER * front);
 
     let is_side = in.side > 0.5;
-    let side = lit(mix(base, rim_color, 0.5 * (1.0 - fill)), in.normal);
-    let rim_lit = lit(mix(rim_color, vec3(1.0), FRONT_LIGHTER * front), vec3(0.0, 1.0, 0.0));
-    let side_lit = mix(side, lit(vec3(1.0), in.normal), FRONT_LIGHTER * front);
-    let color = select(mix(top, rim_lit, rim), side_lit, is_side);
-    var alpha = select(max(fill, rim), mix(SIDE_WHEN_OUTLINED, 1.0, fill), is_side);
+    let color = select(mix(top, lit(band, vec3(0.0, 1.0, 0.0)), rim), lit(band, in.normal), is_side);
+    let body = mix(BODY_WHEN_OUTLINED, 1.0, fill);
+    var alpha = select(max(body, rim), body, is_side);
     alpha *= opacity;
     if alpha < 0.01 {
         discard;
