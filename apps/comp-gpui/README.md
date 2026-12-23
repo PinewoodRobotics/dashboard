@@ -367,9 +367,9 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   It starts where the robot covers both corners of its square end, and narrower if the robot is
   beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next within 0.1 s
   near the robot; from 1 m to 3 m out it shifts to following the average of the last few, which
-  hides predictions that swing out for one update. Where the newest prediction leaves the last by
-  0.3 m sideways, the path fades out before there, never within 1.5 m of its start, until they
-  agree again. A whole route fades out before the next fades in, so only one path is ever drawn.
+  steadies predictions that swing out for one update. It is always drawn to its end: fading it out
+  where predictions disagree made that end pump in and out. A whole route fades out before the
+  next fades in, so only one path is ever drawn.
 - What it shows (`robot3d.rs`): in the autonomous period the next 3 s of the selected auto, cut
   from it where the robot is (`dash-core/src/path_ahead.rs`); while the touchscreen previews an
   auto before the match, its whole route; nothing while parked, holding, faulted or stopped. A

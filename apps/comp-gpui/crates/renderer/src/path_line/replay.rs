@@ -47,8 +47,6 @@ struct Frame {
     /// The area of the triangles that are drawn inside out, in square meters.
     flipped_m2: f64,
     detached: Option<f64>,
-    /// The share of the first `SEEN_WITHIN_M` of the path that is not drawn.
-    hidden: Option<f64>,
     /// How far from its start the ribbon is drawn.
     reach: Option<f64>,
     middle: Vec<Point>,
@@ -173,7 +171,6 @@ fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
             flipped: false,
             flipped_m2: 0.0,
             detached: None,
-            hidden: None,
             reach: None,
             middle: Vec::new(),
             valid: robot_at.is_some_and(|at| ahead(&plausible(&raw), at) >= SHOWN_M),
@@ -210,10 +207,8 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
         panic!("indices");
     };
     let positions = displayed(ribbon, mesh);
-    let (start, end) = (ribbon.start.unwrap_or(0.0), ribbon.shown_end());
+    let (start, end) = (ribbon.start.unwrap_or(0.0), ribbon.end());
     frame.reach = Some(end - start);
-    let whole = (ribbon.end() - start).min(SEEN_WITHIN_M);
-    frame.hidden = (whole > 0.0).then(|| (whole - (end - start).min(SEEN_WITHIN_M)) / whole);
     let shown = |v: u32| (start - 1e-6..=end + 1e-6).contains(&f64::from(uvs[v as usize][0]));
     let (mut one_way, mut other_way) = ((0, 0.0), (0, 0.0));
     for triangle in indices.chunks(3).filter(|t| t.iter().all(|&v| shown(v))) {
@@ -553,20 +548,8 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
             println!("pump at {t:.2} s");
         }
     }
-    let hidden: Vec<f64> = frames.iter().filter_map(|f| f.hidden).collect();
-    let hidden_ai: Vec<f64> = frames
-        .iter()
-        .filter(|f| f.ai)
-        .filter_map(|f| f.hidden)
-        .collect();
-    let hidden_percent =
-        |of: &[f64]| format!("{:.2}", 100.0 * of.iter().sum::<f64>() / of.len().max(1) as f64);
-    let per_minute = |events: &[f64]| {
-        format!(
-            "{:.1}",
-            events.len() as f64 / (compared_s / 60.0).max(1e-9)
-        )
-    };
+    let per_minute =
+        |events: &[f64]| format!("{:.1}", events.len() as f64 / (compared_s / 60.0).max(1e-9));
 
     let cpu: Vec<f64> = frames.iter().map(|f| f.cpu_us).collect();
     let mean = cpu.iter().sum::<f64>() / cpu.len() as f64;
@@ -577,8 +560,6 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
         ("seen jumps > 15 cm / min", per_minute(&seen[0].events)),
         ("seen jumps > 30 cm / min", per_minute(&seen[1].events)),
         ("end pumps > 1 m / min", per_minute(&pumps)),
-        ("first 3 m hidden %", hidden_percent(&hidden)),
-        ("  in AI %", hidden_percent(&hidden_ai)),
         ("flipped-triangle frames %", share(flipped, shown.len())),
         (
             "  over 1 cm2 %",

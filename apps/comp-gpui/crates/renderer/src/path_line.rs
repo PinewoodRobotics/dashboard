@@ -1,10 +1,10 @@
 //! The planned path: a wide, solid ribbon on the carpet, in its exact color because it is neither
 //! lit nor tone mapped. Its mesh stays where it is on the field; only where it starts moves with
 //! the robot. A rolling path bends into the next one within a few frames near the robot and
-//! settles into it farther out, rebuilt while it does, and fades out early where the newest
-//! prediction disagrees with the last; a route fades out before another fades in, so there is
-//! never more than one path to see. The inside of a sharp turn is the corner of a wide stroke, and around the tip of a U-turn the ribbon
-//! narrows, so no triangle is ever drawn inside out.
+//! settles into it farther out, rebuilt while it does; a route fades out before another fades in,
+//! so there is never more than one path to see. The inside of a sharp turn is the corner of a wide
+//! stroke, and around the tip of a U-turn the ribbon narrows, so no triangle is ever drawn inside
+//! out.
 
 use std::f64::consts::PI;
 
@@ -59,16 +59,6 @@ const STEADY_S: f64 = 0.12;
 const STEADY_FROM_M: f64 = 1.0;
 const STEADY_M: f64 = 3.0;
 const SETTLED_S: f64 = 7.0 * STEADY_S;
-/// Where the newest prediction leaves this far sideways from where the last one had the robot
-/// at about the same time, the ribbon fades out before it until predictions agree again, though
-/// never nearer the start than `LEAST_TRUSTED_M`. It pulls in quickly and lets out more slowly.
-const DISAGREE_M: f64 = 0.3;
-const SAME_TIME_S: f64 = 0.5;
-const POINT_EVERY_S: f64 = 0.2;
-const LEAST_TRUSTED_M: f64 = 1.5;
-const DISTRUST_S: f64 = 0.05;
-const TRUST_S: f64 = 0.2;
-const LET_OUT_PAST_M: f64 = 0.5;
 /// A rolling path that starts this far from the one drawn is one the robot has jumped to.
 const JUMP_M: f64 = 1.5;
 /// Less than a pixel at the robot.
@@ -189,16 +179,11 @@ struct PathState {
     /// A path that waits for the one shown to fade out.
     waiting: Option<Incoming>,
     wanted: bool,
-    /// The last rolling prediction, and the seconds since it came.
-    previous: Vec<Point>,
-    since_previous: f64,
 }
 
 struct Incoming {
     line: Centerline,
     rolling: bool,
-    /// How far along `line` it disagrees with the prediction before.
-    disagrees_at: Option<f64>,
 }
 
 impl PathLine {
@@ -265,7 +250,7 @@ impl PathLine {
         let opacity = ribbon.opacity(look);
         let [r, g, b] = look.color.map(|c| c as f32);
         let start = ribbon.start.unwrap_or(0.0);
-        let end = ribbon.shown_end();
+        let end = ribbon.end();
         let line = PathUniform {
             color: Color::srgba(r, g, b, opacity as f32).into(),
             start: start as f32,
@@ -319,27 +304,11 @@ impl PathState {
         } else {
             Centerline::new(points)
         };
-        let newest: Vec<Point> = points
-            .iter()
-            .map(|point| point.map(f64::from))
-            .filter(|point| point.iter().all(|c| c.is_finite()))
-            .collect();
-        let disagrees_at = if rolling {
-            disagreement(&self.previous, &newest, self.since_previous)
-        } else {
-            None
-        };
-        (self.previous, self.since_previous) = (if rolling { newest } else { Vec::new() }, 0.0);
         self.wanted = line.is_some();
-        self.waiting = line.map(|line| Incoming {
-            line,
-            rolling,
-            disagrees_at,
-        });
+        self.waiting = line.map(|line| Incoming { line, rolling });
     }
 
     fn step(&mut self, dt: f64, robot: Option<Pose>) {
-        self.since_previous += dt;
         if let Some(incoming) = self.waiting.take() {
             self.waiting = self.ribbon.take(incoming);
         }
@@ -349,48 +318,9 @@ impl PathState {
         self.ribbon.appear(if leaving { -step } else { step });
         if self.ribbon.bend() {
             self.ribbon.follow(robot, dt);
-            self.ribbon.trust(dt);
             self.ribbon.rebuild();
         }
     }
-}
-
-/// How far along `newest` it first leaves `DISAGREE_M` sideways from where `previous`, which came
-/// `apart_s` before, had the robot within `SAME_TIME_S` of the same time.
-fn disagreement(previous: &[Point], newest: &[Point], apart_s: f64) -> Option<f64> {
-    let last = previous.len().checked_sub(1).filter(|&last| last > 0)?;
-    let window = SAME_TIME_S / POINT_EVERY_S;
-    let mut along = 0.0;
-    let mut before: Option<(Point, f64)> = None;
-    for (k, &point) in newest.iter().enumerate() {
-        let then = k as f64 + apart_s / POINT_EVERY_S;
-        if then > last as f64 {
-            return None;
-        }
-        let from = (then - window).floor().max(0.0) as usize;
-        let to = ((then + window).ceil() as usize).min(last);
-        let off = (from..to)
-            .map(|i| from_piece(point, previous[i], previous[i + 1]))
-            .fold(f64::INFINITY, f64::min);
-        let step = before.map_or(0.0, |(at, _)| distance(at, point));
-        if off > DISAGREE_M {
-            let share = before.map_or(0.0, |(_, was)| {
-                ((DISAGREE_M - was) / (off - was).max(1e-9)).clamp(0.0, 1.0)
-            });
-            return Some(along + step * share);
-        }
-        along += step;
-        before = Some((point, off));
-    }
-    None
-}
-
-fn from_piece(point: Point, a: Point, b: Point) -> f64 {
-    let d = [b[0] - a[0], b[1] - a[1]];
-    let t = (((point[0] - a[0]) * d[0] + (point[1] - a[1]) * d[1])
-        / (d[0] * d[0] + d[1] * d[1]).max(1e-12))
-    .clamp(0.0, 1.0);
-    distance(point, [a[0] + d[0] * t, a[1] + d[1] * t])
 }
 
 struct Layer {
@@ -420,21 +350,11 @@ struct Ribbon {
     cut_off: [f64; 2],
     presence: f64,
     remaining: f64,
-    /// How far along `line` the newest prediction disagrees with the one before.
-    disagrees_at: Option<f64>,
-    /// How far past the start the ribbon is drawn, while that is short of its end.
-    trusted: Option<f64>,
 }
 
 impl Ribbon {
     fn end(&self) -> f64 {
         self.line.as_ref().map_or(0.0, Centerline::length)
-    }
-
-    fn shown_end(&self) -> f64 {
-        let start = self.start.unwrap_or(0.0);
-        self.trusted
-            .map_or(self.end(), |trusted| (start + trusted).min(self.end()))
     }
 
     fn opacity(&self, look: &camera_rig::PathLine) -> f64 {
@@ -453,28 +373,20 @@ impl Ribbon {
             return Some(incoming);
         }
         let (start, travelled) = (self.start, self.travelled);
-        let shown = self.shown_end();
-        let Some(bend) = drawn.bend_into(&incoming.line, start.unwrap_or(0.0), shown, JUMP_M)
+        let Some(bend) = drawn.bend_into(&incoming.line, start.unwrap_or(0.0), self.end(), JUMP_M)
         else {
             return Some(incoming);
         };
         let start = start.map(|start| bend.along_new(start));
         let travelled = bend.along_new(travelled);
-        let disagrees_at = incoming.disagrees_at;
-        let trusted = self.trusted.or_else(|| {
-            let start = start?;
-            let wanted = (disagrees_at? - start).max(LEAST_TRUSTED_M);
-            Some((bend.along_new(shown) - start).max(wanted))
-        });
         self.set_line(incoming, Some(bend.origins));
         if start.is_some() {
             (self.start, self.travelled) = (start, travelled);
         }
-        (self.disagrees_at, self.trusted) = (disagrees_at, trusted);
         None
     }
 
-    fn set_line(&mut self, Incoming { line, rolling, .. }: Incoming, origins: Option<Vec<Point>>) {
+    fn set_line(&mut self, Incoming { line, rolling }: Incoming, origins: Option<Vec<Point>>) {
         self.origins = origins.unwrap_or_else(|| line.points.clone());
         self.line = Some(line);
         self.rolling = rolling;
@@ -482,8 +394,6 @@ impl Ribbon {
         self.settled = false;
         self.travelled = 0.0;
         self.start = None;
-        self.disagrees_at = None;
-        self.trusted = None;
     }
 
     /// Moves `drawn` on from where `line` was drawn before toward where it is going, measured
@@ -550,24 +460,6 @@ impl Ribbon {
         let is_stub = self.end() - self.start.unwrap_or(0.0) < STUB_M;
         let change = if is_stub { -dt } else { dt } / STUB_FADE_S;
         self.remaining = (self.remaining + change).clamp(0.0, 1.0);
-    }
-
-    fn trust(&mut self, dt: f64) {
-        let start = self.start.unwrap_or(0.0);
-        let left = self.end() - start;
-        let distrusted = self
-            .disagrees_at
-            .map(|at| (at - start).max(LEAST_TRUSTED_M))
-            .filter(|&trusted| trusted < left);
-        let (wanted, rate) = match (distrusted, self.trusted) {
-            (None, None) => return,
-            (Some(wanted), Some(now)) if wanted > now => (wanted, TRUST_S),
-            (Some(wanted), _) => (wanted, DISTRUST_S),
-            (None, Some(_)) => (left + LET_OUT_PAST_M, TRUST_S),
-        };
-        let now = self.trusted.unwrap_or(left);
-        let next = wanted + (now - wanted) * (-dt / rate).exp();
-        self.trusted = (next < left).then_some(next);
     }
 
     fn rebuild(&mut self) {
@@ -1178,54 +1070,6 @@ mod tests {
         let (_, start, end) = drawn(&state);
         assert!((end[0] - 1.0).hypot(end[1] - 2.1) < 1e-3, "{end:?}");
         assert!(start[0] < 3.0, "{start:?}");
-    }
-
-    fn ahead(x: f64, aside: f32) -> Vec<[f32; 2]> {
-        (0..16)
-            .map(|k| {
-                [
-                    (x + 0.2 * k as f64) as f32,
-                    if k >= 8 { aside } else { 0.0 },
-                ]
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_prediction_that_disagrees_fades_out_past_there_until_they_agree_again() {
-        let mut state = PathState::default();
-        let mut x = 1.0;
-        let mut update = |state: &mut PathState, aside: f32| -> Vec<f64> {
-            state.set_points(&ahead(x, aside), true);
-            (0..6)
-                .map(|_| {
-                    x += 1.0 / 60.0;
-                    state.step(1.0 / 60.0, robot(x, 0.0));
-                    let ribbon = &state.ribbon;
-                    assert!(x < 1.2 || ribbon.presence * ribbon.remaining == 1.0);
-                    ribbon.shown_end() - ribbon.start.unwrap()
-                })
-                .collect()
-        };
-        for _ in 0..5 {
-            update(&mut state, 0.0);
-        }
-        let whole = state.ribbon.end() - state.ribbon.start.unwrap();
-        assert!(state.ribbon.trusted.is_none());
-        let mut shown = update(&mut state, 1.0);
-        shown.extend(update(&mut state, 0.0));
-        let released = update(&mut state, 0.0);
-        shown.extend(&released);
-        for _ in 0..4 {
-            shown.extend(update(&mut state, 0.0));
-        }
-        assert!(state.ribbon.trusted.is_none(), "{shown:?}");
-        let least = shown.iter().copied().fold(f64::INFINITY, f64::min);
-        assert!(least >= LEAST_TRUSTED_M - 1e-9 && least < 1.6, "{shown:?}");
-        assert!(released[0] < whole - 0.5, "{released:?}");
-        for pair in shown.windows(2) {
-            assert!((pair[1] - pair[0]).abs() < 0.45, "{shown:?}");
-        }
     }
 
     #[test]
