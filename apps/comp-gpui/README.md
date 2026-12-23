@@ -361,8 +361,10 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   bright highlights off to white, so a color in the code is close to that color on the screen.
   Across the carpet beyond 8 m from the camera everything fades into a dark gradient behind the
   field, so far walls recede and the floor has no hard edge. `look.rs` holds the palette: light warm
-  grays for structures, quieter gray guardrails, team colors, and the robot in three values (frame,
-  mechanisms and the brand green at three quarters of its chroma). `camera-rig`'s settings hold the
+  grays for structures, quieter gray guardrails, team colors, and the robot's driving colors: its
+  own CAD colors at 60% chroma between a dark and a light end, and the bumper in the display brand
+  green #70CD35, which shows exactly on its lit top. Parked, the robot wears its CAD colors under the
+  same light. Other robots are near-black pucks with bumpers in the field's red and blue. `camera-rig`'s settings hold the
   cameras and the path colors, which `path_line.wesl` calms a little.
 - A hub, tower, trench or wall fades out as a whole when it blocks the robot, goes down to 12% when
   it stands over the path, and is gone before the camera swings through it. A faded structure takes
