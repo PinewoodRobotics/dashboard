@@ -424,10 +424,11 @@ impl<T: Transport> Session<T> {
             now_s: now,
             enabled: robot.enabled,
             drive: robot.drive,
+            phase: self.engine.phase(),
             animated: &animated,
             still: &still,
         });
-        let pacing = Pacing::of(robot.enabled, robot.drive);
+        let pacing = Pacing::of(robot.enabled);
         self.track_pace(now, pacing, robot, !reports.is_empty());
         if !reports.is_empty() {
             if self.confirm.is_none() && !self.confirmed {
@@ -931,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn human_is_still_self_driving_animates_at_20_hz_and_disabled_at_30() {
+    fn enabled_is_still_in_every_drive_and_disabled_animates_at_30() {
         let mut b = Bench::new(FakeStick::f2(4));
         b.robot.drive = Some(DriveState::Human);
         b.robot.enabled = true;
@@ -946,14 +947,18 @@ mod tests {
         b.robot.drive = Some(DriveState::Fsd);
         b.run(0.5);
         let fsd = frames_in(&mut b, 3.0);
-        assert!((55..=61).contains(&fsd), "{fsd} frames in 3 s of FSD");
+        assert!((5..=8).contains(&fsd), "{fsd} frames in 3 s of FSD");
         b.robot.drive = Some(DriveState::Hold);
         b.robot.enabled = false;
         b.run(0.5);
         let hold = frames_in(&mut b, 3.0);
         assert!((85..=91).contains(&hold), "{hold} frames in 3 s of HOLD");
-        assert!(b.logged("FSD, enabled: animating at 20 Hz"), "{:?}", b.log);
         assert!(b.logged("HUMAN, enabled: the still look on change and every 500 ms"));
+        assert!(
+            b.logged("HOLD, not enabled: animating at 30 Hz"),
+            "{:?}",
+            b.log
+        );
     }
 
     #[test]
