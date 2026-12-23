@@ -22,6 +22,8 @@ struct FieldState {
     robot: vec4<f32>,
     // How much of each structure shows, in the order of the bake.
     shown: array<vec4<f32>, 3>,
+    // The middle of the robot's box and its yaw, then half its size.
+    robot_box: array<vec4<f32>, 2>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> state: FieldState;
 
@@ -43,6 +45,13 @@ const GLASS_ALPHA = 0.1;
 // While the field fades, the camera may pass right through it.
 const GONE_AT_M = 0.5;
 const WHOLE_AT_M = 1.5;
+// As in `sight.rs`.
+const EDGE_M = 0.15;
+const CLEAR_FROM_M = 0.1;
+const CLEAR_OVER_M = 0.5;
+const CLOSEST_STEPS = 10;
+// What is left of a surface where it has cleared for the robot.
+const CLEARED_OPACITY = 0.15;
 
 const CARPET = vec3<f32>(88.0, 92.0, 98.0) / 255.0;
 const OUTSIDE_RAILS = vec3<f32>(76.0, 79.0, 84.0) / 255.0;
@@ -105,9 +114,63 @@ fn to_screen(color: vec3<f32>, world: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> 
     return dithered(fogged(tone_mapped(color), world), pixel);
 }
 
-// Whole parts fade through their mesh tag, which holds an opacity.
+// Whole parts fade through their mesh tag, which holds an opacity in its low 16 bits and how much
+// a structure clears where it covers the robot in its high 16 bits.
 fn opacity_of(instance: u32) -> f32 {
-    return bitcast<f32>(get_tag(instance));
+    return f32(get_tag(instance) & 0xffffu) / 65535.0;
+}
+
+fn clear_of(instance: u32) -> f32 {
+    return f32(get_tag(instance) >> 16u) / 65535.0;
+}
+
+fn distance_to_box(p: vec3<f32>, half: vec3<f32>) -> f32 {
+    let q = abs(p) - half;
+    return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+fn robot_local(v: vec3<f32>) -> vec3<f32> {
+    let yaw = state.robot_box[0].w;
+    let c = cos(yaw);
+    let s = sin(yaw);
+    return vec3(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
+}
+
+// How much of a surface at `world` clears away to show the robot behind it: where the robot's
+// box, a little grown, is behind it along the view, and by more than `CLEAR_FROM_M`.
+fn clearing(world: vec3<f32>) -> f32 {
+    let middle = state.robot_box[0].xyz;
+    let half = state.robot_box[1].xyz;
+    let to_point = world - view.world_position;
+    let point_at = length(to_point);
+    var way = robot_local(to_point / point_at);
+    way = select(way, vec3(1e-6), abs(way) < vec3(1e-6));
+    let origin = robot_local(view.world_position - middle);
+    let grown = half + EDGE_M;
+    let a = (-grown - origin) / way;
+    let b = (grown - origin) / way;
+    let near = min(a, b);
+    let far = max(a, b);
+    let enter = max(max(near.x, max(near.y, near.z)), 0.0);
+    let leave = min(far.x, min(far.y, far.z));
+    if enter > leave {
+        return 0.0;
+    }
+    var span = vec2(enter, leave);
+    for (var i = 0; i < CLOSEST_STEPS; i++) {
+        let third = (span.y - span.x) / 3.0;
+        let low = distance_to_box(origin + way * (span.x + third), half);
+        let high = distance_to_box(origin + way * (span.y - third), half);
+        if low < high {
+            span.y -= third;
+        } else {
+            span.x += third;
+        }
+    }
+    let closest = distance_to_box(origin + way * (0.5 * (span.x + span.y)), half);
+    let beside = 1.0 - smoothstep(0.0, EDGE_M, closest);
+    let in_front = smoothstep(CLEAR_FROM_M, CLEAR_FROM_M + CLEAR_OVER_M, enter - point_at);
+    return beside * in_front;
 }
 
 struct StructureVertex {
@@ -124,6 +187,7 @@ struct StructureFragment {
     @location(1) normal: vec3<f32>,
     @location(2) tint: vec4<f32>,
     @location(3) @interpolate(flat) opacity: f32,
+    @location(4) @interpolate(flat) clear: f32,
 }
 
 @vertex
@@ -135,6 +199,7 @@ fn structure_vertex(in: StructureVertex) -> StructureFragment {
     out.normal = in.normal.xyz;
     out.tint = vec4(from_srgb(in.tint.rgb), in.tint.a);
     out.opacity = opacity_of(in.instance);
+    out.clear = clear_of(in.instance);
     return out;
 }
 
@@ -159,7 +224,14 @@ fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bo
     opacity *= smoothstep(GONE_AT_M, WHOLE_AT_M, distance(in.world, view.world_position));
     var shown = to_screen(color, in.world, in.clip.xy);
     @if(GHOST)
-    shown = ghosted(shown, in.world);
+    {
+        var cleared = 0.0;
+        if in.clear > 0.0 {
+            cleared = in.clear * clearing(in.world);
+        }
+        opacity *= mix(1.0, CLEARED_OPACITY, cleared);
+        shown = mix(shown, ghosted(shown, in.world), max(cleared, 1.0 - in.opacity));
+    }
     return vec4(shown, opacity);
 }
 

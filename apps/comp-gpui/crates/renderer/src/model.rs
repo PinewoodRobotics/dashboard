@@ -9,11 +9,12 @@ use anyhow::{Context as _, Result};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
+use bevy::math::Affine3A;
 use bevy::mesh::{Indices, PrimitiveTopology};
 // Not the whole prelude: its own `context` methods clash with anyhow's.
 use bevy::prelude::{
     AlphaMode, Assets, ChildOf, Color, Entity, Handle, Mat4, Material, Mesh, Mesh3d,
-    MeshMaterial3d, Name, StandardMaterial, Transform, Visibility, World, default,
+    MeshMaterial3d, Name, StandardMaterial, Transform, Vec3, Visibility, World, default,
 };
 use gltf::binary::Glb;
 
@@ -279,6 +280,34 @@ impl Model {
     /// One for each of `materials`.
     pub fn material_names(&self) -> &[Option<String>] {
         &self.material_names
+    }
+
+    /// The smallest box around every part, in the model's own frame.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut placed: Vec<Affine3A> = Vec::with_capacity(self.nodes.len());
+        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for node in &self.nodes {
+            let local = node.transform.compute_affine();
+            let at = node.parent.map_or(local, |parent| placed[parent] * local);
+            placed.push(at);
+            for part in node.mesh.iter().flat_map(|&mesh| &self.meshes[mesh]) {
+                let (middle, half) = (
+                    Vec3::from(part.aabb.center),
+                    Vec3::from(part.aabb.half_extents),
+                );
+                for corner in 0..8 {
+                    let sign = Vec3::new(
+                        if corner & 1 == 0 { -1.0 } else { 1.0 },
+                        if corner & 2 == 0 { -1.0 } else { 1.0 },
+                        if corner & 4 == 0 { -1.0 } else { 1.0 },
+                    );
+                    let point = at.transform_point3(middle + sign * half);
+                    low = low.min(point);
+                    high = high.max(point);
+                }
+            }
+        }
+        low.cmple(high).all().then_some((low, high))
     }
 
     /// The field cut up for the heads-up scene, once.

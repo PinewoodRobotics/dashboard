@@ -16,14 +16,15 @@ use crate::model::{Model, ModelKey};
 use crate::others::OtherRobots;
 use crate::path_line::PathLine;
 use crate::robot_look::RobotLooks;
-use crate::sight::Sight;
+use crate::see_through::SeeThrough;
+use crate::sight::{RobotBox, Sight};
 use crate::stage::{self, Shot, StageKind};
 use crate::view::WARM_UP_FRAMES;
 
-/// Half the bumper, and heights above the carpet between which the robot should be seen.
-const ROBOT_HALF_M: f64 = 0.4;
-const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.6];
 const ROBOT_MIDDLE_M: f32 = 0.3;
+/// Until a robot model is loaded: about the bumper, and as high as a robot that fits under the
+/// trench, in the model's frame, which has Z up.
+const ROBOT_BOUNDS: (Vec3, Vec3) = (Vec3::new(-0.44, -0.44, -0.053), Vec3::new(0.44, 0.44, 0.5));
 /// From how far the camera sees the far model instead of the near one, and from how near it goes
 /// back. The parked close-up is at 1.96 m.
 const FAR_FROM_M: f32 = 2.5;
@@ -38,6 +39,9 @@ pub struct HeadsUp {
     near: RobotLooks,
     far: RobotLooks,
     is_far: bool,
+    /// Of every robot model loaded, in the models' frame.
+    bounds: Option<(Vec3, Vec3)>,
+    see_through: SeeThrough,
     field: Field,
     path: PathLine,
     others: OtherRobots,
@@ -59,6 +63,9 @@ impl HeadsUp {
         for light in stage::spawn_lights(StageKind::Robot, &layers, world) {
             world.entity_mut(light).insert(ChildOf(robot));
         }
+        let see_through = SeeThrough::new(stage::upright(body, world), &layers, world);
+        let (low, high) = ROBOT_BOUNDS;
+        see_through.fit(low, high, world);
         Self {
             rig: CameraRig::default(),
             drive: DriveState::UNKNOWN,
@@ -67,6 +74,8 @@ impl HeadsUp {
             near: RobotLooks::default(),
             far: RobotLooks::default(),
             is_far: false,
+            bounds: None,
+            see_through,
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
             others: OtherRobots::new(&layers, world),
@@ -85,6 +94,13 @@ impl HeadsUp {
                     _ => &mut self.near,
                 };
                 looks.add_model(model, parent, &layers, world);
+                if let Some((low, high)) = model.bounds() {
+                    let (low, high) = self
+                        .bounds
+                        .map_or((low, high), |(l, h)| (l.min(low), h.max(high)));
+                    self.bounds = Some((low, high));
+                    self.see_through.fit(low, high, world);
+                }
             }
             ModelKey::Field => {
                 if let Some(parts) = model.take_field_parts() {
@@ -138,23 +154,14 @@ impl HeadsUp {
             Stance::at(place.x, place.z, robot.heading).scaled(view.field_opacity)
         });
         let raised = stance.height as f32;
-        let seen = self.seen_points(&view, raised);
         let eye = stage::vec3(view.position);
         let sight = view.robot.filter(|_| driving > 0.0).map(|robot| Sight {
             eye,
-            robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
-            points: &seen,
+            robot: robot_box(self.bounds.unwrap_or(ROBOT_BOUNDS), robot, raised),
         });
         let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
-        self.field.show(
-            dt,
-            driving,
-            standing,
-            opacity,
-            sight.as_ref(),
-            warm_up,
-            world,
-        );
+        self.field
+            .show(driving, standing, opacity, sight.as_ref(), warm_up, world);
         self.others.update(dt, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,
@@ -172,6 +179,8 @@ impl HeadsUp {
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
             looks.show((seen || warm_up).then_some(driving), opacity, light, world);
         }
+        let see_through = if warm_up { 1.0 } else { driving * opacity };
+        self.see_through.show(see_through, world);
 
         // Until there is a pose the parked view still shows the robot, but the field must not
         // show it somewhere it is not.
@@ -204,21 +213,6 @@ impl HeadsUp {
             background: BACKGROUND,
         }
     }
-
-    fn seen_points(&self, view: &CameraView, raised: f32) -> Vec<Vec3> {
-        let Some(robot) = view.robot else {
-            return Vec::new();
-        };
-        let corners = [-ROBOT_HALF_M, ROBOT_HALF_M];
-        let corners = corners.into_iter().flat_map(|x| corners.map(|y| (x, y)));
-        let robot = corners.flat_map(|(x, y)| {
-            ROBOT_SEEN_M.map(|height| on_field(robot.x + x, robot.y + y, height + raised))
-        });
-        let path = self.path.sight_points().into_iter();
-        robot
-            .chain(path.map(|[x, y]| on_field(x, y, 0.0)))
-            .collect()
-    }
 }
 
 fn see_far(is_far: bool, distance: f32, has_near: bool, has_far: bool) -> bool {
@@ -233,6 +227,19 @@ fn lean(stance: Stance, yaw: f64) -> Transform {
     let wheels = Vec3::Y * CARPET_Y;
     Transform::from_translation(wheels + Vec3::Y * stance.height as f32 - rotation * wheels)
         .with_rotation(rotation)
+}
+
+/// The box of a robot model with `bounds` where `robot` stands, `raised` above the carpet. The lean
+/// is left out.
+fn robot_box((low, high): (Vec3, Vec3), robot: RobotPose, raised: f32) -> RobotBox {
+    let cad_z_up = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
+    let pose = stage::robot_transform(robot.x, robot.y, robot.heading);
+    let middle = cad_z_up(low.midpoint(high)) + Vec3::Y * raised;
+    RobotBox {
+        middle: pose.transform_point(middle),
+        half: cad_z_up((high - low) / 2.0).abs(),
+        yaw: frame::yaw(robot.heading) as f32,
+    }
 }
 
 fn on_field(x: f64, y: f64, height: f32) -> Vec3 {

@@ -52,6 +52,7 @@ pub fn start() -> App {
         crate::robot_look::plugin,
         crate::path_line::plugin,
         crate::others::plugin,
+        crate::see_through::plugin,
     ))
     .insert_resource(GlobalAmbientLight::NONE)
     // The supervisor in the host respawns the process, which recovers from anything a lost

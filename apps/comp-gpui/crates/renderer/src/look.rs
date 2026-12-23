@@ -19,6 +19,8 @@ pub const PATH_SORT_BIAS: f32 = -2.0e4;
 pub const OTHERS_SORT_BIAS: f32 = -1.5e4;
 pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
 pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
+/// After every surface that may hide the robot, before clear panels, which do not.
+pub const SEE_THROUGH_SORT_BIAS: f32 = -3.0e3;
 pub const GLASS_DEPTH_SORT_BIAS: f32 = -1.0e3;
 
 const FIELD_DARKEST: [u8; 3] = [0x6e, 0x6e, 0x6c];
