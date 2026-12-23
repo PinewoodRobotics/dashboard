@@ -155,9 +155,17 @@ impl HeadsUp {
         });
         let raised = stance.height as f32;
         let eye = stage::vec3(view.position);
-        let sight = view.robot.filter(|_| driving > 0.0).map(|robot| Sight {
+        let bounds = self.bounds.unwrap_or(ROBOT_BOUNDS);
+        let drawn = shown
+            .filter(|_| driving > 0.0 && view.robot.is_some())
+            .map(|robot| {
+                let yaw = frame::yaw(robot.heading);
+                let body = stage::robot_transform(robot.x, robot.y, robot.heading) * lean(stance, yaw);
+                (body, yaw as f32)
+            });
+        let sight = drawn.map(|(body, yaw)| Sight {
             eye,
-            robot: robot_box(self.bounds.unwrap_or(ROBOT_BOUNDS), robot, raised),
+            robot: robot_box(bounds, body, yaw),
         });
         let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
         self.field
@@ -229,16 +237,17 @@ fn lean(stance: Stance, yaw: f64) -> Transform {
         .with_rotation(rotation)
 }
 
-/// The box of a robot model with `bounds` where `robot` stands, `raised` above the carpet. The lean
-/// is left out.
-fn robot_box((low, high): (Vec3, Vec3), robot: RobotPose, raised: f32) -> RobotBox {
-    let cad_z_up = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
-    let pose = stage::robot_transform(robot.x, robot.y, robot.heading);
-    let middle = cad_z_up(low.midpoint(high)) + Vec3::Y * raised;
+fn cad_z_up(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, v.z, -v.y)
+}
+
+/// The box of a robot model with `bounds` in `body`, the robot as it is drawn, turned by `yaw`.
+/// It stays upright where the robot leans.
+fn robot_box((low, high): (Vec3, Vec3), body: Transform, yaw: f32) -> RobotBox {
     RobotBox {
-        middle: pose.transform_point(middle),
+        middle: body.transform_point(cad_z_up(low.midpoint(high))),
         half: cad_z_up((high - low) / 2.0).abs(),
-        yaw: frame::yaw(robot.heading) as f32,
+        yaw,
     }
 }
 
