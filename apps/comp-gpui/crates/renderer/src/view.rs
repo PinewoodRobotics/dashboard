@@ -340,16 +340,15 @@ impl View {
         if self.woken.take().is_some() && self.next_due > now + period / 2 {
             return;
         }
-        self.next_due = if now > self.next_due + period {
-            now + period
+        let late = now.saturating_duration_since(self.next_due).as_secs_f64();
+        let missed = (late / period.as_secs_f64()).floor();
+        let step = self.lock.next_step_us(period);
+        let shift = Duration::from_secs_f64(step.abs() / 1e6);
+        let next = self.next_due + period.mul_f64(missed + 1.0);
+        self.next_due = if step >= 0.0 {
+            next + shift
         } else {
-            let step = self.lock.next_step_us(period);
-            let shift = Duration::from_secs_f64(step.abs() / 1e6);
-            if step >= 0.0 {
-                self.next_due + period + shift
-            } else {
-                self.next_due + period - shift
-            }
+            next - shift
         };
     }
 
@@ -436,6 +435,18 @@ mod tests {
         view.wake(input);
         view.advance(input);
         assert_eq!(view.next_due, start + period * 2);
+    }
+
+    #[test]
+    fn a_late_view_leaves_frames_out_and_stays_in_step() {
+        let (mut view, start) = view();
+        let period = view.period(start);
+        for (late, periods) in [(0.4, 1), (1.3, 2), (3.9, 4)] {
+            view.next_due = start;
+            view.advance(start + period.mul_f64(late));
+            let off = (view.next_due - start).abs_diff(period * periods);
+            assert!(off < Duration::from_micros(1), "{late}: {off:?}");
+        }
     }
 
     #[test]
