@@ -1,9 +1,10 @@
 //! Renders the heads-up view at a fixed list of shots, for comparing looks: a person driving
-//! mid-field, FSD following its path, the parked close-up, the robot under a trench and a high
-//! view of the whole field.
+//! mid-field, FSD following its path, the parked close-up, the robot under a trench, a high view
+//! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
+//! stand in the driving shots.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
-//!     [--only human,fsd,parked,trench,wide] [renderer flags such as --robot PATH --field PATH]
+//!     [--only human,fsd,parked,trench,wide,others] [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -15,8 +16,8 @@ fn main() {
     use std::time::Duration;
 
     use protocol::{
-        DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, Scene, ToProducer,
-        buttons,
+        Bumpers, DriveMode, DriveState, FieldPose, OtherRobot, Pointer, PointerKind, PointerPhase,
+        ROBOTS_VERSION, Robots, Scene, ToProducer, buttons,
     };
 
     use common::FakeHost;
@@ -27,6 +28,8 @@ fn main() {
         pose: [f64; 3],
         through: &'static [[f64; 2]],
         wide: bool,
+        /// Alliance, place, heading and confidence.
+        others: &'static [(Bumpers, [f64; 2], Option<f64>, f32)],
     }
     let shots = [
         Shot {
@@ -41,6 +44,12 @@ fn main() {
                 [11.2, 2.0],
             ],
             wide: false,
+            others: &[
+                (Bumpers::Red, [8.6, 2.5], Some(2.8), 1.0),
+                (Bumpers::Blue, [9.6, 4.7], Some(-2.2), 1.0),
+                (Bumpers::Red, [10.6, 3.3], None, 0.3),
+                (Bumpers::Blue, [7.9, 5.1], Some(-1.0), 0.3),
+            ],
         },
         Shot {
             name: "fsd",
@@ -55,6 +64,12 @@ fn main() {
                 [8.8, 6.4],
             ],
             wide: false,
+            others: &[
+                (Bumpers::Red, [9.1, 1.2], Some(2.6), 1.0),
+                (Bumpers::Blue, [8.6, 3.6], Some(-0.4), 1.0),
+                (Bumpers::Blue, [10.9, 1.9], None, 0.3),
+                (Bumpers::Red, [9.9, 4.3], Some(3.6), 0.3),
+            ],
         },
         Shot {
             name: "parked",
@@ -62,6 +77,7 @@ fn main() {
             pose: [6.4, 3.3, 0.5],
             through: &[],
             wide: false,
+            others: &[],
         },
         Shot {
             name: "trench",
@@ -69,6 +85,7 @@ fn main() {
             pose: [4.35, 0.66, 0.0],
             through: &[[4.35, 0.66], [5.4, 0.66], [6.4, 0.8], [7.4, 1.3]],
             wide: false,
+            others: &[],
         },
         Shot {
             name: "wide",
@@ -76,6 +93,20 @@ fn main() {
             pose: [8.27, 5.6, 0.0],
             through: &[],
             wide: true,
+            others: &[],
+        },
+        Shot {
+            name: "others",
+            mode: DriveMode::Human,
+            pose: [6.4, 3.3, 0.5],
+            through: &[],
+            wide: false,
+            others: &[
+                (Bumpers::Red, [7.9, 3.1], Some(2.4), 1.0),
+                (Bumpers::Blue, [8.3, 4.6], Some(-2.0), 1.0),
+                (Bumpers::Red, [9.3, 3.4], None, 0.3),
+                (Bumpers::Blue, [9.5, 5.1], Some(-1.2), 0.3),
+            ],
         },
     ];
 
@@ -137,6 +168,28 @@ fn main() {
             pose: Some(FieldPose { x, y, heading }),
             pose_trusted: true,
         }));
+        if !shot.others.is_empty() {
+            let robots = shot.others.iter().zip(1..).map(
+                |(&(bumpers, position, heading, confidence), id)| OtherRobot {
+                    id,
+                    bumpers,
+                    position,
+                    velocity: None,
+                    heading,
+                    sigma_m: 0.1,
+                    confidence: Some(confidence),
+                    coasting: false,
+                    contact: None,
+                },
+            );
+            host.send(&ToProducer::Robots(Robots {
+                version: ROBOTS_VERSION,
+                at_us: protocol::now_us(),
+                extrapolate_s: 0.3,
+                opacity: 1.0,
+                robots: robots.collect(),
+            }));
+        }
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
         let mut slot = 0;
