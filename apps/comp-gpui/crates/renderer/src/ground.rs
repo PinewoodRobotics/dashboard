@@ -14,7 +14,7 @@ const LEVEL_FROM_M: f64 = 2.5;
 const LEVEL_AT_M: f64 = 2.95;
 
 const SAMPLES: usize = 32;
-/// Each stance is the mean over this much to either side. The bumper clears the wheels by 9 mm,
+/// Each stance is the mean over this much to either side. The bumper clears the wheels by 15 mm,
 /// which covers the 3 mm that the mean cuts off the ridge.
 const SMOOTHING_M: f64 = 0.15;
 const SMOOTHING_STEPS: i32 = 8;
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn the_bumper_never_sinks_into_the_bump() {
-        const BUMPER_ABOVE_WHEELS_M: f64 = 0.0094;
+        const BUMPER_ABOVE_WHEELS_M: f64 = 0.0155;
         for heading in HEADINGS {
             let (sin, cos) = heading.sin_cos();
             for x in across_the_bump(0.01) {

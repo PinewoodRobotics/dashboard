@@ -22,8 +22,8 @@ use crate::view::WARM_UP_FRAMES;
 
 /// Half the bumper, and heights above the carpet between which the robot should be seen.
 const ROBOT_HALF_M: f64 = 0.4;
-const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.6];
-const ROBOT_MIDDLE_M: f32 = 0.3;
+const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.45];
+const ROBOT_MIDDLE_M: f32 = 0.25;
 /// From how far the camera sees the far model instead of the near one, and from how near it goes
 /// back. The parked close-up is at 1.96 m.
 const FAR_FROM_M: f32 = 2.5;
