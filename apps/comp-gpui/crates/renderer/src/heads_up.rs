@@ -15,19 +15,24 @@ use crate::look::{BACKGROUND, CARPET_Y};
 use crate::model::{Model, ModelKey};
 use crate::others::OtherRobots;
 use crate::path_line::PathLine;
-use crate::robot_look::RobotLooks;
-use crate::sight::Sight;
+use crate::robot_look::{BUMPER_MATERIAL, RobotLooks};
+use crate::sight::{Outline, RobotBox, Sight};
 use crate::stage::{self, Shot, StageKind};
 use crate::view::WARM_UP_FRAMES;
 
-/// Half the bumper, and heights above the carpet between which the robot should be seen.
-const ROBOT_HALF_M: f64 = 0.4;
-const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.45];
 const ROBOT_MIDDLE_M: f32 = 0.25;
+/// Until a robot model is loaded: about the bumper, and as high as a robot that fits under the
+/// trench, in the model's frame, which has Z up.
+const ROBOT_BOUNDS: (Vec3, Vec3) = (Vec3::new(-0.44, -0.44, -0.053), Vec3::new(0.44, 0.44, 0.5));
 /// From how far the camera sees the far model instead of the near one, and from how near it goes
 /// back. The parked close-up is at 1.96 m.
 const FAR_FROM_M: f32 = 2.5;
 const NEAR_FROM_M: f32 = 2.2;
+/// Of the bumper, until a model with one is loaded, also in the model's frame.
+const BUMPER_BOUNDS: (Vec3, Vec3) = (Vec3::new(-0.44, -0.44, -0.04), Vec3::new(0.44, 0.44, 0.09));
+/// The robot's outline is drawn this far inside the edges of its bumper, at the top, so that it
+/// stays off whatever the robot touches.
+const OUTLINE_INSET_M: f32 = 0.02;
 
 pub struct HeadsUp {
     rig: CameraRig,
@@ -38,6 +43,9 @@ pub struct HeadsUp {
     near: RobotLooks,
     far: RobotLooks,
     is_far: bool,
+    /// Of every robot model loaded, in the models' frame.
+    bounds: Option<(Vec3, Vec3)>,
+    bumper: Option<(Vec3, Vec3)>,
     field: Field,
     path: PathLine,
     others: OtherRobots,
@@ -67,6 +75,8 @@ impl HeadsUp {
             near: RobotLooks::default(),
             far: RobotLooks::default(),
             is_far: false,
+            bounds: None,
+            bumper: None,
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
             others: OtherRobots::new(&layers, world),
@@ -85,6 +95,13 @@ impl HeadsUp {
                     _ => &mut self.near,
                 };
                 looks.add_model(model, parent, &layers, world);
+                if let Some((low, high)) = model.bounds() {
+                    let (low, high) = self
+                        .bounds
+                        .map_or((low, high), |(l, h)| (l.min(low), h.max(high)));
+                    self.bounds = Some((low, high));
+                }
+                self.bumper = model.bounds_of(BUMPER_MATERIAL).or(self.bumper);
             }
             ModelKey::Field => {
                 if let Some(parts) = model.take_field_parts() {
@@ -138,20 +155,29 @@ impl HeadsUp {
             Stance::at(place.x, place.z, robot.heading).scaled(view.field_opacity)
         });
         let raised = stance.height as f32;
-        let seen = self.seen_points(&view, raised);
         let eye = stage::vec3(view.position);
-        let sight = view.robot.filter(|_| driving > 0.0).map(|robot| Sight {
+        let bounds = self.bounds.unwrap_or(ROBOT_BOUNDS);
+        let drawn = shown
+            .filter(|_| driving > 0.0 && view.robot.is_some())
+            .map(|robot| {
+                let yaw = frame::yaw(robot.heading);
+                let body =
+                    stage::robot_transform(robot.x, robot.y, robot.heading) * lean(stance, yaw);
+                (body, yaw as f32)
+            });
+        let sight = drawn.map(|(body, yaw)| Sight {
             eye,
-            robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
-            points: &seen,
+            robot: robot_box(bounds, body, yaw),
         });
+        let bumper = self.bumper.unwrap_or(BUMPER_BOUNDS);
+        let outline = drawn.map(|(body, _)| outline(bumper, body, driving * opacity));
         let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
         self.field.show(
-            dt,
             driving,
             standing,
             opacity,
             sight.as_ref(),
+            outline.as_ref(),
             warm_up,
             world,
         );
@@ -204,21 +230,6 @@ impl HeadsUp {
             background: BACKGROUND,
         }
     }
-
-    fn seen_points(&self, view: &CameraView, raised: f32) -> Vec<Vec3> {
-        let Some(robot) = view.robot else {
-            return Vec::new();
-        };
-        let corners = [-ROBOT_HALF_M, ROBOT_HALF_M];
-        let corners = corners.into_iter().flat_map(|x| corners.map(|y| (x, y)));
-        let robot = corners.flat_map(|(x, y)| {
-            ROBOT_SEEN_M.map(|height| on_field(robot.x + x, robot.y + y, height + raised))
-        });
-        let path = self.path.sight_points().into_iter();
-        robot
-            .chain(path.map(|[x, y]| on_field(x, y, 0.0)))
-            .collect()
-    }
 }
 
 fn see_far(is_far: bool, distance: f32, has_near: bool, has_far: bool) -> bool {
@@ -233,6 +244,31 @@ fn lean(stance: Stance, yaw: f64) -> Transform {
     let wheels = Vec3::Y * CARPET_Y;
     Transform::from_translation(wheels + Vec3::Y * stance.height as f32 - rotation * wheels)
         .with_rotation(rotation)
+}
+
+fn cad_z_up(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, v.z, -v.y)
+}
+
+/// The box of a robot model with `bounds` in `body`, the robot as it is drawn, turned by `yaw`.
+/// It stays upright where the robot leans.
+fn robot_box((low, high): (Vec3, Vec3), body: Transform, yaw: f32) -> RobotBox {
+    RobotBox {
+        middle: body.transform_point(cad_z_up(low.midpoint(high))),
+        half: cad_z_up((high - low) / 2.0).abs(),
+        yaw,
+    }
+}
+
+fn outline((low, high): (Vec3, Vec3), body: Transform, opacity: f32) -> Outline {
+    let middle = low.midpoint(high).with_z(high.z);
+    let half = (high - low).truncate() / 2.0 - OUTLINE_INSET_M;
+    Outline {
+        middle: body.transform_point(cad_z_up(middle)),
+        rotation: body.rotation,
+        half,
+        opacity,
+    }
 }
 
 fn on_field(x: f64, y: f64, height: f32) -> Vec3 {
@@ -299,6 +335,184 @@ fn rig_input(drive: &DriveState) -> RigInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field_parts::bodies_of;
+    use crate::field_places::Kind;
+    use crate::sight::{Block, Obstacle, Presence};
+
+    const FRAME_S: f64 = 1.0 / 60.0;
+    const CALGAMES_BOUNDS: (Vec3, Vec3) = (
+        Vec3::new(-0.444, -0.545, -0.053),
+        Vec3::new(0.446, 0.431, 0.488),
+    );
+
+    /// What the camera sees as a finger turns it all the way around a robot, after a wheel turn
+    /// and a drag up or down.
+    fn orbit(mode: DriveMode, pose: [f64; 3], wheel: f64, drag: f64) -> Vec<Sight> {
+        const STEPS: usize = 90;
+        const TURN_PX: f64 = 1030.0;
+        let [x, y, heading] = pose;
+        let input = rig_input(&DriveState {
+            mode,
+            is_red: Some(false),
+            pose: Some(FieldPose { x, y, heading }),
+            pose_trusted: true,
+        });
+        let finger = FingerId { surface: 1, id: 1 };
+        let mut rig = CameraRig::default();
+        rig.advance(FRAME_S, &input);
+        rig.peek(PeekInput::Wheel { delta_y: wheel });
+        rig.advance(FRAME_S, &input);
+        rig.peek(PeekInput::Down {
+            finger,
+            x: 0.0,
+            y: 0.0,
+        });
+        rig.peek(PeekInput::Move {
+            finger,
+            x: 0.0,
+            y: drag,
+        });
+        for _ in 0..60 {
+            rig.advance(FRAME_S, &input);
+        }
+        let sights = (0..=STEPS).map(|step| {
+            let x = TURN_PX * step as f64 / STEPS as f64;
+            rig.peek(PeekInput::Move { finger, x, y: drag });
+            let view = rig.advance(FRAME_S, &input);
+            let robot = view.robot.expect("a pose was given");
+            let body = stage::robot_transform(robot.x, robot.y, robot.heading);
+            let yaw = frame::yaw(robot.heading) as f32;
+            Sight {
+                eye: stage::vec3(view.position),
+                robot: robot_box(CALGAMES_BOUNDS, body, yaw),
+            }
+        });
+        sights.collect()
+    }
+
+    /// Orbits of robots all around the hub in the middle of `x`, zoomed all the way in, not at all and all the
+    /// way out, from the usual height and from low down.
+    fn orbits_around_the_hub(x: f64, mut see: impl FnMut(&str, bool, &Sight)) {
+        for mode in [DriveMode::Human, DriveMode::Ai] {
+            for away in [1.15, 1.5, 2.0, 2.6, 3.4, 4.4] {
+                for sixth in 0..6 {
+                    let angle = std::f64::consts::TAU * f64::from(sixth) / 6.0;
+                    let (sin, cos) = angle.sin_cos();
+                    let pose = [x + away * cos, 4.035 + away * sin, 0.7 * angle];
+                    for (wheel, drag) in [
+                        (0.0, 0.0),
+                        (-4000.0, 0.0),
+                        (4000.0, 0.0),
+                        (0.0, -200.0),
+                        (-4000.0, -200.0),
+                    ] {
+                        let name = format!("{mode:?} {away} m, {sixth}/6, {wheel}, {drag}");
+                        for sight in orbit(mode, pose, wheel, drag) {
+                            see(&name, (wheel, drag) == (0.0, 0.0), &sight);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn obstacle(kind: Kind, low: Vec3, high: Vec3) -> Obstacle {
+        let on_carpet = |(low, high): (Vec3, Vec3)| Block {
+            low: low + Vec3::Y * CARPET_Y,
+            high: high + Vec3::Y * CARPET_Y,
+        };
+        Obstacle {
+            bounds: on_carpet((low, high)),
+            bodies: bodies_of(kind, low, high)
+                .into_iter()
+                .map(on_carpet)
+                .collect(),
+            stays_whole: kind == Kind::Trench,
+        }
+    }
+
+    const BLUE_HUB_X: f64 = 4.625;
+    const RED_HUB_X: f64 = 11.915;
+
+    fn hub(from: f32, to: f32) -> Obstacle {
+        let low = Vec3::new(from, 0.003, -0.742);
+        obstacle(Kind::Hub, low, Vec3::new(to, 3.057, 0.742))
+    }
+
+    /// Whether anything of the robot's box is behind the hub, whose edges are cut off by a little
+    /// less than `CUT_OFF_M`.
+    fn is_obstructed(hub: &Obstacle, sight: &Sight) -> bool {
+        const CUT_OFF_M: f32 = 0.07;
+        const STEPS: usize = 6;
+        let robot = &sight.robot;
+        let turn = Quat::from_rotation_y(robot.yaw);
+        let at = |step: usize| 2.0 * step as f32 / STEPS as f32 - 1.0;
+        (0..=STEPS).any(|x| {
+            (0..=STEPS).any(|z| {
+                [-1.0, 0.0, 1.0].into_iter().any(|y| {
+                    let place = robot.middle + turn * (Vec3::new(at(x), y, at(z)) * robot.half);
+                    hub.bodies[0].holds(sight.eye, place, CUT_OFF_M)
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn a_hub_never_changes_while_the_robot_is_in_view() {
+        let hubs = [
+            (BLUE_HUB_X, hub(2.774, 4.258)),
+            (RED_HUB_X, hub(-4.258, -2.774)),
+        ];
+        for (x, hub) in hubs {
+            let (mut in_view, mut cleared, mut faded) = (0, 0, 0);
+            orbits_around_the_hub(x, |name, is_usual, sight| {
+                let presence = Presence::new(&hub, sight);
+                if !is_obstructed(&hub, sight) {
+                    in_view += 1;
+                    let state = (presence.opacity, presence.footprint, presence.clear);
+                    assert_eq!(state, (1.0, 0.0, 0.0), "{name}: {:?}", sight.eye);
+                }
+                if is_usual {
+                    assert_eq!(presence.opacity, 1.0, "{name}: {:?}", sight.eye);
+                }
+                cleared += usize::from(presence.clear > 0.5);
+                faded += usize::from(presence.opacity < 0.5);
+            });
+            assert!(
+                in_view > 10_000 && cleared > 100 && faded > 10,
+                "{in_view} {cleared} {faded}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trench_never_changes_but_for_the_outline() {
+        let low = Vec3::new(3.048, 0.0, -4.117);
+        let trench = obstacle(Kind::Trench, low, Vec3::new(4.242, 1.022, -2.4505));
+        let mut hiding = 0;
+        let mut check = |name: &str, sight: &Sight| {
+            let presence = Presence::new(&trench, sight);
+            let outlined = presence.outlined;
+            let whole = Presence {
+                outlined,
+                ..Presence::default()
+            };
+            assert_eq!(presence, whole, "{name}: {:?}", sight.eye);
+            assert!(!presence.is_in_parts());
+            hiding += usize::from(outlined > 0.5);
+        };
+        orbits_around_the_hub(BLUE_HUB_X, |name, _, sight| check(name, sight));
+        for x in [3.0, 4.0, 4.6, 5.2, 5.75, 6.6, 8.0] {
+            for wheel in [-4000.0, 0.0, 4000.0] {
+                for drag in [-300.0, -100.0, 0.0, 200.0] {
+                    for sight in orbit(DriveMode::Ai, [x, 0.66, 0.0], wheel, drag) {
+                        check(&format!("{x} m, {wheel}, {drag}"), &sight);
+                    }
+                }
+            }
+        }
+        assert!(hiding > 1000, "{hiding}");
+    }
 
     #[test]
     fn the_far_robot_takes_over_once_per_trip() {
@@ -317,6 +531,17 @@ mod tests {
         assert_eq!(trip(&[5.8, 2.21, 2.19, 2.21, 1.96]), (false, 2));
         assert!(!see_far(false, 5.8, true, false));
         assert!(see_far(false, 1.0, false, true));
+    }
+
+    #[test]
+    fn the_outline_lies_on_the_top_of_the_bumper() {
+        let bumper = (
+            Vec3::new(-0.444, -0.445, -0.037),
+            Vec3::new(0.445, 0.43, 0.09),
+        );
+        let outline = outline(bumper, Transform::IDENTITY, 1.0);
+        assert!((outline.middle - Vec3::new(0.0005, 0.09, 0.0075)).length() < 1e-5);
+        assert!((outline.half - Vec2::new(0.4245, 0.4175)).length() < 1e-5);
     }
 
     #[test]
