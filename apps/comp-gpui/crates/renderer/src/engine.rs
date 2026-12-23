@@ -133,12 +133,10 @@ fn copy_to_slot(view: ViewQuery<(&ViewTarget, &CopyTo)>, mut context: RenderCont
 
 /// For every thread a frame waits on. Without it macOS may run a process that has no window on
 /// the efficiency cores and coalesce its timers, and a busy CPU, such as the simulator's, takes
-/// turns with them.
+/// turns with them. Not on Windows, where they could take the CPU from FRC Driver Station.
 pub fn favor_this_thread() {
     #[cfg(target_os = "macos")]
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
-    #[cfg(windows)]
-    crate::d3d12::favor_this_thread();
 }
