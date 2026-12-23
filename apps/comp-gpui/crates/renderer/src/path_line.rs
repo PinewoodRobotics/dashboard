@@ -5,6 +5,8 @@
 //! inside of a sharp turn is the corner of a wide stroke, and around the tip of a U-turn the ribbon
 //! narrows, so no triangle is ever drawn inside out.
 
+use std::f64::consts::PI;
+
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
@@ -488,7 +490,8 @@ fn fade(start: f64, end: f64) -> f64 {
     (FADE_SHARE * (end - start)).clamp(1e-3, FADE_M)
 }
 
-fn mesh(drawn: &Centerline) -> Mesh {
+fn mesh(line: &Centerline) -> Mesh {
+    let drawn = &every_other_point(line);
     let edges = edges(drawn);
     let vertices = drawn.points.len() * (SPANS_ACROSS + 1);
     let mut positions = Vec::with_capacity(vertices);
@@ -503,10 +506,11 @@ fn mesh(drawn: &Centerline) -> Mesh {
         }
     }
     let row = SPANS_ACROSS as u32 + 1;
-    let indices = (0..drawn.points.len() as u32 - 1)
-        .flat_map(|i| (0..SPANS_ACROSS as u32).map(move |j| i * row + j))
-        .flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row])
-        .collect();
+    let rows = drawn.points.len() as u32;
+    let mut indices = Vec::with_capacity((rows as usize - 1) * SPANS_ACROSS * 6);
+    for a in (0..rows - 1).flat_map(|i| i * row..i * row + SPANS_ACROSS as u32) {
+        indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+    }
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -514,6 +518,17 @@ fn mesh(drawn: &Centerline) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Rows 4 cm apart still bend smoothly through the tightest turn and over a bump, at half the cost
+/// of one for every point of the line.
+fn every_other_point(line: &Centerline) -> Centerline {
+    let last = line.points.len() - 1;
+    let kept = (0..last).step_by(2).chain([last]);
+    Centerline::measured(
+        kept.clone().map(|i| line.points[i]).collect(),
+        kept.map(|i| line.along[i]).collect(),
+    )
 }
 
 /// The point `across` the ribbon, from 0 at its right edge through `middle` to 1 at its left.
@@ -545,29 +560,26 @@ fn edges(line: &Centerline) -> Vec<[Point; 2]> {
         .collect();
     let gaps: Vec<f64> = points
         .windows(2)
-        .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+        .map(|pair| distance(pair[0], pair[1]))
         .collect();
     for side in 0..2 {
         cut_loops(&mut edges, side, &line.along);
         let full: Vec<f64> = (0..=last)
-            .map(|i| (edges[i][side][0] - points[i][0]).hypot(edges[i][side][1] - points[i][1]))
+            .map(|i| distance(edges[i][side], points[i]))
             .collect();
         let mut most = vec![f64::INFINITY; last + 1];
         let mut aside = full.clone();
+        let mut folded: Vec<bool> = (0..last)
+            .map(|i| folds(points, &edges, &full, &aside, i, side))
+            .collect();
         for pass in 0..=UNFOLD_PASSES {
-            let mut folded = vec![false; last + 1];
-            for i in 0..last {
-                if folds(points, &edges, &full, &aside, i, side) {
-                    folded[i] = true;
-                    folded[i + 1] = true;
-                }
-            }
             if !folded.contains(&true) {
                 break;
             }
             let keep = if pass < UNFOLD_PASSES { 0.5 } else { 0.0 };
-            for i in (0..=last).filter(|&i| folded[i]) {
+            for i in (0..last).filter(|&i| folded[i]) {
                 most[i] = aside[i] * keep;
+                most[i + 1] = aside[i + 1] * keep;
             }
             for i in 1..=last {
                 most[i] = most[i].min(most[i - 1] + NARROWING * gaps[i - 1]);
@@ -575,8 +587,14 @@ fn edges(line: &Centerline) -> Vec<[Point; 2]> {
             for i in (0..last).rev() {
                 most[i] = most[i].min(most[i + 1] + NARROWING * gaps[i]);
             }
+            let mut changed = vec![false; last + 1];
             for i in 0..=last {
-                aside[i] = full[i].min(most[i]);
+                let narrowed = full[i].min(most[i]);
+                changed[i] = narrowed != aside[i];
+                aside[i] = narrowed;
+            }
+            for i in (0..last).filter(|&i| changed[i] || changed[i + 1]) {
+                folded[i] = folds(points, &edges, &full, &aside, i, side);
             }
         }
         for i in 0..=last {
@@ -598,38 +616,72 @@ fn folds(
     i: usize,
     side: usize,
 ) -> bool {
-    let half = SPANS_ACROSS / 2;
-    let vertex = |i: usize, j: usize| {
-        let share = j as f64 / half as f64 * aside[i] / full[i].max(1e-12);
-        [0, 1].map(|axis| points[i][axis] + (edges[i][side][axis] - points[i][axis]) * share)
+    const HALF: f64 = (SPANS_ACROSS / 2) as f64;
+    // Across a row, from the middle to the edge or back, its vertices are the first and on by the
+    // second at a time.
+    let row = |i: usize| -> [Point; 2] {
+        let out = aside[i] / full[i].max(1e-12) / HALF;
+        let step = [0, 1].map(|axis| (edges[i][side][axis] - points[i][axis]) * out);
+        match side {
+            0 => [
+                [0, 1].map(|axis| points[i][axis] + step[axis] * HALF),
+                step.map(|c| -c),
+            ],
+            _ => [points[i], step],
+        }
     };
-    let order = |k: usize| if side == 0 { half - k } else { k };
-    (0..half).any(|k| {
-        let [a, b, c, d] = [
-            vertex(i, order(k)),
-            vertex(i, order(k + 1)),
-            vertex(i + 1, order(k + 1)),
-            vertex(i + 1, order(k)),
-        ];
-        turn(a, b, c) > 1e-12 || turn(a, c, d) > 1e-12
-    })
+    let cross = |a: Point, b: Point| a[0] * b[1] - a[1] * b[0];
+    let ([here, u], [next, v]) = (row(i), row(i + 1));
+    let apart = [next[0] - here[0], next[1] - here[1]];
+    let (turn_u, turn_v, turn_uv) = (cross(u, apart), cross(v, apart), cross(u, v));
+    // The two triangles of the k-th quad across turn by these, which change linearly with k, so
+    // the first and the last quad tell for all.
+    [0.0, HALF - 1.0]
+        .into_iter()
+        .any(|k| turn_u + (k + 1.0) * turn_uv > 1e-12 || turn_v + k * turn_uv > 1e-12)
 }
 
 /// Cuts each loop that one edge makes within `LOOP_M` along the path down to the point where it
 /// crosses itself.
 fn cut_loops(edges: &mut [[Point; 2]], side: usize, along: &[f64]) {
+    const BLOCK: usize = 16;
     let last = edges.len() - 1;
+    let turned = turning(edges, side);
+    // Around the pieces from each multiple of `BLOCK` on. A cut moves points only to where the
+    // edge crosses itself, behind where it looks next.
+    let around: Vec<[Point; 2]> = (0..last)
+        .step_by(BLOCK)
+        .map(|from| {
+            bounds(
+                edges[from..=(from + BLOCK).min(last)]
+                    .iter()
+                    .map(|e| e[side]),
+            )
+        })
+        .collect();
     let mut a = 0;
     while a + 2 < last {
         let reach = along
             .partition_point(|&at| at <= along[a] + LOOP_M)
             .min(last)
             - 1;
-        let crossing = (a + 2..=reach).rev().find_map(|b| {
-            let segment = |i: usize| (edges[i][side], edges[i + 1][side]);
-            crossing(segment(a), segment(b)).map(|point| (b, point))
-        });
-        match crossing {
+        // A loop turns by more than half a turn, so a piece that the edge has not turned that far
+        // by cannot close one.
+        let first = turned.partition_point(|&t| t <= turned[a] + PI).max(a + 2);
+        let piece = |i: usize| (edges[i][side], edges[i + 1][side]);
+        let near = bounds([edges[a][side], edges[a + 1][side]].into_iter());
+        let mut found = None;
+        let mut b = reach;
+        while b >= first && found.is_none() {
+            let from = (b / BLOCK * BLOCK).max(first);
+            if overlap(around[b / BLOCK], near) {
+                found = (from..=b)
+                    .rev()
+                    .find_map(|c| crossing(piece(a), piece(c)).map(|point| (c, point)));
+            }
+            b = from - 1;
+        }
+        match found {
             Some((b, point)) => {
                 for edge in &mut edges[a + 1..=b] {
                     edge[side] = point;
@@ -639,6 +691,47 @@ fn cut_loops(edges: &mut [[Point; 2]], side: usize, along: &[f64]) {
             None => a += 1,
         }
     }
+}
+
+/// At least how far one edge has turned, in radians either way, by each point.
+fn turning(edges: &[[Point; 2]], side: usize) -> Vec<f64> {
+    let mut total = 0.0;
+    let mut turned = Vec::with_capacity(edges.len());
+    turned.push(0.0);
+    for three in edges.windows(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| three[k][side]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        let (cross, dot) = (u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]);
+        // The tangent of an angle is more than the angle.
+        total += if dot > 0.0 {
+            (cross.abs() / dot).min(PI)
+        } else {
+            PI
+        };
+        turned.push(total);
+    }
+    turned.push(total);
+    turned
+}
+
+fn bounds(points: impl Iterator<Item = Point>) -> [Point; 2] {
+    points.fold(
+        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+        |[low, high], p| {
+            [
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            ]
+        },
+    )
+}
+
+fn overlap([low, high]: [Point; 2], [other_low, other_high]: [Point; 2]) -> bool {
+    (0..2).all(|axis| low[axis] <= other_high[axis] && other_low[axis] <= high[axis])
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
 fn crossing((a, b): (Point, Point), (c, d): (Point, Point)) -> Option<Point> {
@@ -657,17 +750,17 @@ fn crossing((a, b): (Point, Point), (c, d): (Point, Point)) -> Option<Point> {
         .then(|| [a[0] + ab[0] * t, a[1] + ab[1] * t])
 }
 
-/// Twice the area of the triangle, positive if it runs counterclockwise.
-fn turn(a: Point, b: Point, c: Point) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
 #[cfg(all(test, unix))]
 mod replay;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Twice the area of the triangle, positive if it runs counterclockwise.
+    fn turn(a: Point, b: Point, c: Point) -> f64 {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    }
 
     const DT: f64 = 1.0 / 120.0;
 
