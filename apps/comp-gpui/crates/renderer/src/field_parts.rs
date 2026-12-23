@@ -52,13 +52,23 @@ const RAIL_FROM_M: f32 = 4.0;
 const HUB_BODY_M: [[f32; 2]; 3] = [[3.04, 4.25], [0.0, 1.83], [0.0, 0.6]];
 const TRENCH_FOOT_M: [[f32; 2]; 3] = [[3.05, 4.24], [0.0, 0.4], [2.45, 2.76]];
 const TRENCH_BEAM_M: [[f32; 2]; 3] = [[3.44, 3.85], [0.46, 0.74], [2.45, 4.12]];
+/// The solid middle of the wall at positive x; the other wall is this one turned half around. It
+/// really ends at 8.33 and 1.99. The rest makes up for how deep `sight.rs` wants a line of sight
+/// inside, and for the front of a robot being hidden before its middle.
+const WALL_PANEL_M: [[f32; 2]; 3] = [[8.25, 8.65], [0.0, 2.25], [-0.92, 0.34]];
 
 /// The blocks that stand for a structure with these bounds where it may hide a robot.
 pub fn bodies_of(kind: Kind, low: Vec3, high: Vec3) -> Vec<(Vec3, Vec3)> {
     let middle = low.midpoint(high);
+    let half = middle.x.signum();
+    let side = if kind == Kind::Wall {
+        half
+    } else {
+        middle.z.signum()
+    };
     let place = |[x, y, z]: [[f32; 2]; 3]| {
         let [near, far] = [0, 1].map(|end| Vec3::new(x[end], y[end], z[end]));
-        let sides = Vec3::new(middle.x.signum(), 1.0, middle.z.signum());
+        let sides = Vec3::new(half, 1.0, side);
         let (a, b) = (near * sides, far * sides);
         (a.min(b), a.max(b))
     };
@@ -68,7 +78,8 @@ pub fn bodies_of(kind: Kind, low: Vec3, high: Vec3) -> Vec<(Vec3, Vec3)> {
             vec![(low.with_z(-HUB_BODY_M[2][1]), high.with_z(HUB_BODY_M[2][1]))]
         }
         Kind::Trench => vec![place(TRENCH_FOOT_M), place(TRENCH_BEAM_M)],
-        Kind::Tower | Kind::Wall => vec![(low, high)],
+        Kind::Tower => vec![(low, high)],
+        Kind::Wall => vec![(low, high), place(WALL_PANEL_M)],
     }
 }
 

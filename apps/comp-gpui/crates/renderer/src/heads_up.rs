@@ -379,15 +379,19 @@ mod tests {
             let x = TURN_PX * step as f64 / STEPS as f64;
             rig.peek(PeekInput::Move { finger, x, y: drag });
             let view = rig.advance(FRAME_S, &input);
-            let robot = view.robot.expect("a pose was given");
-            let body = stage::robot_transform(robot.x, robot.y, robot.heading);
-            let yaw = frame::yaw(robot.heading) as f32;
-            Sight {
-                eye: stage::vec3(view.position),
-                robot: robot_box(CALGAMES_BOUNDS, body, yaw),
-            }
+            sight_of(&view)
         });
         sights.collect()
+    }
+
+    fn sight_of(view: &CameraView) -> Sight {
+        let robot = view.robot.expect("a pose was given");
+        let body = stage::robot_transform(robot.x, robot.y, robot.heading);
+        let yaw = frame::yaw(robot.heading) as f32;
+        Sight {
+            eye: stage::vec3(view.position),
+            robot: robot_box(CALGAMES_BOUNDS, body, yaw),
+        }
     }
 
     /// Orbits of robots all around the hub in the middle of `x`, zoomed all the way in, not at all and all the
@@ -512,6 +516,81 @@ mod tests {
             }
         }
         assert!(hiding > 1000, "{hiding}");
+    }
+
+    fn walls() -> [Obstacle; 2] {
+        let (low, high) = (
+            Vec3::new(8.251, 0.0, -4.175),
+            Vec3::new(9.228, 1.991, 4.124),
+        );
+        let turned = |v: Vec3| Vec3::new(-v.x, v.y, -v.z);
+        let (red_low, red_high) = (turned(high).with_y(0.0), turned(low).with_y(high.y));
+        [(low, high), (red_low, red_high)].map(|(low, high)| obstacle(Kind::Wall, low, high))
+    }
+
+    /// What a driver behind their wall sees of a robot `from_wall` in front of it, where the wall
+    /// is solid.
+    fn at_the_wall(mode: DriveMode, is_red: bool, from_wall: f64, heading: f64) -> Sight {
+        let (x, y) = (from_wall, frame::HALF_WIDTH_M - 0.2);
+        let turned = std::f64::consts::PI + heading;
+        let pose = if is_red {
+            [
+                2.0 * frame::HALF_LENGTH_M - x,
+                2.0 * frame::HALF_WIDTH_M - y,
+                turned,
+            ]
+        } else {
+            [x, y, heading]
+        };
+        first_sight(mode, is_red, pose)
+    }
+
+    fn first_sight(mode: DriveMode, is_red: bool, [x, y, heading]: [f64; 3]) -> Sight {
+        let input = rig_input(&DriveState {
+            mode,
+            is_red: Some(is_red),
+            pose: Some(FieldPose { x, y, heading }),
+            pose_trusted: true,
+        });
+        sight_of(&CameraRig::default().advance(FRAME_S, &input))
+    }
+
+    #[test]
+    fn a_wall_that_hides_a_third_of_the_robot_shows_its_outline() {
+        let sight = first_sight(DriveMode::Human, true, [14.426, 4.235, 0.601]);
+        let presence = Presence::new(&walls()[1], &sight);
+        assert!(presence.outlined > 0.9, "{presence:?}");
+        assert_eq!(presence.opacity, 1.0);
+    }
+
+    #[test]
+    fn a_wall_comes_to_show_the_robot_gradually_as_it_drives_up() {
+        const STEP_M: f64 = 0.005;
+        for mode in [DriveMode::Human, DriveMode::Ai] {
+            for heading in [0.0, 0.3, 0.6, 0.785] {
+                let mut before: Option<[Presence; 2]> = None;
+                for step in 0..=500 {
+                    let from_wall = 3.2 - STEP_M * f64::from(step);
+                    let [blue, red] = walls();
+                    let now = [(blue, false), (red, true)].map(|(wall, is_red)| {
+                        Presence::new(&wall, &at_the_wall(mode, is_red, from_wall, heading))
+                    });
+                    let name = format!("{mode:?} {heading} {from_wall:.3}: {now:?}");
+                    assert!((now[0].outlined - now[1].outlined).abs() < 0.01, "{name}");
+                    if let Some(before) = before {
+                        for (a, b) in before.iter().zip(&now) {
+                            assert!(b.outlined >= a.outlined - 1e-3, "{name}");
+                            assert!(b.outlined - a.outlined < 0.1, "{name}");
+                            assert!((b.clear - a.clear).abs() < 0.07, "{name}");
+                            assert_eq!(b.opacity, 1.0, "{name}");
+                        }
+                    }
+                    before = Some(now);
+                }
+                let [blue, red] = before.expect("it drove");
+                assert_eq!((blue.outlined, red.outlined), (1.0, 1.0));
+            }
+        }
     }
 
     #[test]
