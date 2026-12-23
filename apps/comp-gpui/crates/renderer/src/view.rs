@@ -17,7 +17,7 @@ use protocol::{Painted, ToHost};
 
 use crate::engine::CopyTo;
 use crate::model::ModelKey;
-use crate::pace::PaintLock;
+use crate::pace::{self, PaintLock};
 use crate::slot::{self, Slot};
 use crate::stage::{RobotPose, Shot, StageKind, ViewCamera};
 
@@ -26,6 +26,15 @@ pub const CLEAR_COLOR: Color = Color::srgb_u8(0x0b, 0x0d, 0x12);
 /// A tick this close to the deadline still renders, so timer jitter does not halve the rate of a
 /// view running at the display's.
 const SLACK: Duration = Duration::from_millis(2);
+
+/// The longest a view goes without a frame while the scene holds still. It bounds how long a
+/// change that went unnoticed could stay off the screen.
+const HELD_FOR: Duration = Duration::from_millis(500);
+/// How long a view that moves again draws as often as it was asked to, however slowly the display
+/// refreshes. The GPU has slowed down by then and frames run late, so that a paint may need the
+/// one before.
+const HURRY: Duration = Duration::from_secs(1);
+const WORK_GAIN: f64 = 0.05;
 
 /// Bevy only puts a new camera's meshes in its draw lists after the first update that renders it,
 /// so that frame is empty. It and one more are drawn but not sent.
@@ -38,6 +47,8 @@ pub struct Pending {
     pub seq: u64,
     pub input_stamp: u64,
     pub encoded_us: u64,
+    pub begun_us: u64,
+    pub work_us: Arc<AtomicU64>,
 }
 
 pub struct View {
@@ -55,7 +66,15 @@ pub struct View {
     max_ahead: usize,
     warm_up: u32,
     next_due: Instant,
-    skipped: bool,
+    /// A frame between two that are due, for a scene that moves again.
+    woken: Option<Instant>,
+    hurried_until: Instant,
+    /// The first frame whose place says where the next ones will land. One drawn at a wake is out
+    /// of turn, and one of a scene that holds still takes longer, as the GPU slows down.
+    in_step_from: u64,
+    /// The newest frame of a scene that holds still.
+    held: u64,
+    drawn: Instant,
     lock: PaintLock,
     refresh: Option<Duration>,
     last_step: Instant,
@@ -64,6 +83,10 @@ pub struct View {
     /// No frame of this generation has been sent yet.
     fresh: bool,
     encoded_us: Arc<AtomicU64>,
+    begun_us: u64,
+    /// How long a frame takes from when it begins until it is ready, on average and the last.
+    work: Duration,
+    work_us: Arc<AtomicU64>,
 }
 
 impl View {
@@ -103,7 +126,13 @@ impl View {
             max_ahead,
             warm_up: WARM_UP_FRAMES,
             next_due: now,
-            skipped: false,
+            woken: None,
+            hurried_until: now,
+            in_step_from: 0,
+            held: 0,
+            work: Duration::ZERO,
+            work_us: Arc::default(),
+            drawn: now,
             lock: PaintLock::default(),
             refresh: None,
             last_step: now,
@@ -111,6 +140,7 @@ impl View {
             drawing: None,
             fresh: true,
             encoded_us: Arc::default(),
+            begun_us: 0,
         }
     }
 
@@ -163,7 +193,14 @@ impl View {
             .remove(&ManualTextureViewHandle(self.id));
     }
 
-    pub fn ack(&mut self, generation: u32, slot: u32, seq: u64, painted: Option<Painted>) {
+    pub fn ack(
+        &mut self,
+        now: Instant,
+        generation: u32,
+        slot: u32,
+        seq: u64,
+        painted: Option<Painted>,
+    ) {
         if generation == self.generation {
             self.ring.ack(slot, seq);
             if let Some(painted) = painted {
@@ -171,15 +208,39 @@ impl View {
                     .refresh_us
                     .filter(|&us| us > 0)
                     .map(Duration::from_micros);
-                self.lock.painted(painted, self.period());
+                if seq >= self.in_step_from {
+                    self.lock.painted(painted, self.period(now));
+                    let work = Duration::from_micros(self.work_us.load(Ordering::Relaxed));
+                    self.work = self.work.mul_f64(1.0 - WORK_GAIN) + work.mul_f64(WORK_GAIN);
+                } else if seq == self.held && seq == self.seq {
+                    self.align(now);
+                }
             }
         }
     }
 
-    /// A frame more often than the display refreshes would never be shown.
-    fn period(&self) -> Duration {
+    /// Keeps a view that holds still in step with the paints, the last of which was at `paint`, so
+    /// that it is as soon as it moves again.
+    fn align(&mut self, paint: Instant) {
+        let period = self.period(paint);
+        let ahead = Duration::from_secs_f64(pace::READY_AHEAD_US / 1e6).min(period / 2);
+        let before = (ahead + self.work).as_secs_f64();
+        let periods = (before / period.as_secs_f64()).ceil();
+        self.next_due = paint + period.mul_f64(periods) - ahead - self.work + SLACK;
+    }
+
+    /// A frame more often than the display refreshes would never be shown, but it stands in for
+    /// one that is late.
+    fn period(&self, now: Instant) -> Duration {
         let asked = Duration::from_secs(1) / self.fps.max(1);
-        self.refresh.map_or(asked, |refresh| asked.max(refresh))
+        let Some(refresh) = self.refresh.filter(|&refresh| refresh > asked) else {
+            return asked;
+        };
+        if now >= self.hurried_until {
+            return refresh;
+        }
+        let frames = (refresh.as_secs_f64() / asked.as_secs_f64() + 0.1) as u32;
+        refresh / frames.max(1)
     }
 
     pub fn pointer_stamp(&mut self, stamp: u64) {
@@ -195,16 +256,23 @@ impl View {
     }
 
     pub fn due_at(&self) -> Instant {
-        self.next_due - SLACK
+        self.woken.unwrap_or(self.next_due - SLACK)
     }
 
-    pub fn begin_frame(&mut self, now: Instant, world: &mut World) -> bool {
+    pub fn begin_frame(&mut self, now: Instant, still: bool, world: &mut World) -> bool {
         let Some(slot) = self.ring.acquire(self.seq + 1) else {
             return false;
         };
         self.seq += 1;
         self.drawing = Some(slot);
-        self.skipped = false;
+        self.drawn = now;
+        self.begun_us = protocol::now_us();
+        if still {
+            self.held = self.seq;
+        }
+        if still || self.woken.is_some() {
+            self.in_step_from = self.seq + 1;
+        }
         self.advance(now);
         self.encoded_us.store(0, Ordering::Relaxed);
         let mut camera = world.entity_mut(self.camera);
@@ -218,30 +286,33 @@ impl View {
         true
     }
 
-    /// Whether the host already shows a frame of this view, so that one of an unchanged scene can
-    /// be left out.
-    pub fn has_sent(&self) -> bool {
-        !self.fresh
+    /// Whether a frame of an unchanged scene can be left out: the host already shows one, and not
+    /// for too long.
+    pub fn can_hold(&self, now: Instant) -> bool {
+        !self.fresh && now < self.drawn + HELD_FOR
     }
 
     /// Lets a frame that is due go by undrawn.
     pub fn skip(&mut self, now: Instant) {
-        self.skipped = true;
         self.advance(now);
     }
 
+    /// Draws the next frame at once. Those after it are due when they would have been, so that
+    /// they stay in step with the paints.
     pub fn wake(&mut self, now: Instant) {
-        if self.skipped {
-            self.next_due = now + SLACK;
-        }
+        self.woken = Some(now);
+        self.hurried_until = now + HURRY;
     }
 
     fn advance(&mut self, now: Instant) {
-        let period = self.period();
+        let period = self.period(now);
+        if self.woken.take().is_some() && self.next_due > now + period / 2 {
+            return;
+        }
         self.next_due = if now > self.next_due + period {
             now + period
         } else {
-            let step = self.lock.next_step_us();
+            let step = self.lock.next_step_us(period);
             let shift = Duration::from_secs_f64(step.abs() / 1e6);
             if step >= 0.0 {
                 self.next_due + period + shift
@@ -291,6 +362,8 @@ impl View {
                 seq: self.seq,
                 input_stamp: self.input_stamp,
                 encoded_us,
+                begun_us: self.begun_us,
+                work_us: self.work_us.clone(),
             },
             &self.slots[slot as usize],
         ))
@@ -301,19 +374,108 @@ impl View {
 mod tests {
     use super::*;
 
+    fn view() -> (View, Instant) {
+        let view = View::new(1, StageKind::HeadsUp, 1, &mut World::new());
+        let start = view.next_due;
+        (view, start)
+    }
+
     #[test]
-    fn only_a_skipped_frame_can_be_replaced_immediately() {
-        let mut view = View::new(1, StageKind::HeadsUp, 1, &mut World::new());
-        let start = view.due_at();
-        view.advance(start);
+    fn a_woken_view_draws_at_once_and_stays_in_step() {
+        let (mut view, start) = view();
+        let period = view.period(start);
+        view.skip(start);
+        let due = view.next_due;
+        assert_eq!(due, start + period);
+
         let input = start + Duration::from_millis(4);
+        assert!(view.due_at() > input);
         view.wake(input);
-        assert_eq!(view.due_at(), start + view.period());
-        view.skip(view.due_at());
-        let input = input + view.period();
-        view.wake(input);
-        assert_eq!(view.due_at(), input);
+        assert!(view.due_at() <= input);
         view.advance(input);
-        assert_eq!(view.due_at(), input + view.period());
+        assert_eq!(view.next_due, due);
+    }
+
+    #[test]
+    fn a_frame_due_right_after_a_woken_one_is_left_out() {
+        let (mut view, start) = view();
+        let period = view.period(start);
+        view.skip(start);
+        let input = start + Duration::from_millis(12);
+        view.wake(input);
+        view.advance(input);
+        assert_eq!(view.next_due, start + period * 2);
+    }
+
+    #[test]
+    fn a_still_view_is_drawn_again_before_long_and_a_new_one_first_of_all() {
+        let (mut view, start) = view();
+        assert!(!view.can_hold(start), "the host has no frame yet");
+        view.fresh = false;
+        view.drawn = start;
+        assert!(view.can_hold(start + Duration::from_millis(400)));
+        assert!(!view.can_hold(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_view_follows_the_display_except_right_after_it_wakes() {
+        let (mut view, start) = view();
+        view.fps = 120;
+        let mut period_on = |refresh_us, wake: bool| {
+            view.refresh = Some(Duration::from_micros(refresh_us));
+            view.hurried_until = start;
+            if wake {
+                view.wake(start);
+            }
+            let during = view.period(start).as_micros();
+            assert_eq!(
+                view.period(start + HURRY).as_micros(),
+                u128::from(refresh_us).max(8_333)
+            );
+            during
+        };
+        assert_eq!(period_on(16_667, false), 16_667);
+        assert_eq!(period_on(16_667, true), 8_333);
+        assert_eq!(period_on(16_949, true), 8_474, "in step with 59 Hz");
+        assert_eq!(period_on(10_000, true), 10_000);
+        assert_eq!(period_on(6_944, true), 8_333);
+    }
+
+    #[test]
+    fn only_frames_in_step_move_the_ones_after_them() {
+        let (mut view, start) = view();
+        view.in_step_from = 8;
+        let moved_by = |view: &mut View, seqs: std::ops::Range<u64>| {
+            let painted = Painted {
+                waited_us: 10_000,
+                refresh_us: Some(16_667),
+            };
+            for seq in seqs {
+                view.ack(start, 0, 0, seq, Some(painted));
+            }
+            view.next_due = start;
+            view.advance(start);
+            view.next_due - start - Duration::from_micros(16_667)
+        };
+        assert_eq!(moved_by(&mut view, 0..8), Duration::ZERO);
+        assert!(moved_by(&mut view, 8..12) > Duration::from_micros(100));
+    }
+
+    #[test]
+    fn a_still_view_is_in_step_when_it_moves_again() {
+        let (mut view, start) = view();
+        let refresh = Duration::from_micros(16_667);
+        view.work = Duration::from_millis(9);
+        view.seq = 5;
+        view.held = 5;
+        view.in_step_from = 6;
+        let paint = start + Duration::from_millis(100);
+        let painted = Painted {
+            waited_us: 1_000,
+            refresh_us: Some(16_667),
+        };
+        view.ack(paint, 0, 0, 5, Some(painted));
+        let ready = view.due_at() + view.work;
+        assert_eq!(paint + refresh - ready, Duration::from_micros(4_200));
     }
 }

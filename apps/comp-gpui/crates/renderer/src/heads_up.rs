@@ -43,8 +43,6 @@ pub struct HeadsUp {
     others: OtherRobots,
     frames: u32,
     log_camera: bool,
-    last_view: Option<CameraView>,
-    moved: bool,
 }
 
 impl HeadsUp {
@@ -74,8 +72,6 @@ impl HeadsUp {
             others: OtherRobots::new(&layers, world),
             frames: 0,
             log_camera,
-            last_view: None,
-            moved: true,
         }
     }
 
@@ -122,7 +118,6 @@ impl HeadsUp {
 
     pub fn step(&mut self, dt: f64, world: &mut World) -> Shot {
         let view = self.rig.advance(dt, &rig_input(&self.drive));
-        self.moved = self.last_view.replace(view) != Some(view);
         if self.log_camera {
             log_camera(&view);
         }
@@ -208,12 +203,6 @@ impl HeadsUp {
             ambient: stage::ambient(StageKind::Robot),
             background: BACKGROUND,
         }
-    }
-
-    /// Whether the last step changed anything that the entities of the scene do not show by
-    /// themselves: the camera rig's view, or the other robots, which move and pulse in shaders.
-    pub fn is_moving(&self, world: &World) -> bool {
-        self.moved || self.others.is_shown(world)
     }
 
     fn seen_points(&self, view: &CameraView, raised: f32) -> Vec<Vec3> {

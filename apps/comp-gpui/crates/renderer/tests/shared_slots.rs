@@ -441,3 +441,52 @@ fn a_finger_turns_the_heads_up_view_until_it_lifts_even_across_a_driver_change()
     host.send(&touch(1, PointerPhase::Up, 50.0));
     assert!(path_is(&mut host, 3, BLUE), "lifted");
 }
+
+#[test]
+fn a_still_scene_is_held_unchanged_and_shows_the_next_move() {
+    const HELD: Duration = Duration::from_millis(300);
+    let mut host = FakeHost::launch(RENDERER, &[]);
+    let drive = |x| {
+        ToProducer::Drive(DriveState {
+            mode: DriveMode::Ai,
+            is_red: Some(false),
+            pose: Some(FieldPose {
+                x,
+                y: 4.0,
+                heading: 0.0,
+            }),
+            pose_trusted: true,
+        })
+    };
+    host.send(&ToProducer::PlannedPath {
+        points: vec![[8.0, 4.0], [12.0, 4.0]],
+        rolling: false,
+    });
+    host.send(&drive(8.0));
+    host.open(1, Scene::HeadsUp, (640, 360), 60);
+    let ring = host.ring(1, TIMEOUT);
+
+    let deadline = Instant::now() + TIMEOUT;
+    let mut before = host.frame(1, 1, TIMEOUT);
+    let (last_moving, held) = loop {
+        let asked = Instant::now();
+        let image = ring.read(before.slot);
+        let frame = host.frame(1, 1, TIMEOUT);
+        if asked.elapsed() > HELD {
+            break (image, ring.read(frame.slot));
+        }
+        before = frame;
+        assert!(Instant::now() < deadline, "it never came to rest");
+    };
+    assert!(last_moving.rgba == held.rgba, "the held frame changed");
+
+    host.send(&drive(9.0));
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let frame = host.frame(1, 1, TIMEOUT);
+        if ring.read(frame.slot).rgba != held.rgba {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the move never showed");
+    }
+}

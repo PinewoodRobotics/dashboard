@@ -6,17 +6,25 @@ use std::time::Duration;
 
 use protocol::Painted;
 
-/// How long before the paint a frame should be ready, as a share of the time between paints. Halfway
-/// is as far as it can be from both ways to fail: a frame that runs late misses its paint, and a
-/// paint that runs late takes the frame meant for the next one.
-const READY_AHEAD: f64 = 0.5;
+/// How long before the paint a frame should be ready: enough for one that runs late, and no more,
+/// since it is this much older once it is painted.
+pub const READY_AHEAD_US: f64 = 4_200.0;
 const GAIN: f64 = 0.05;
+/// Critically damped with `GAIN`.
+const RATE_GAIN: f64 = GAIN * GAIN / 4.0;
 /// The most one frame is moved, which keeps the steps of the motion even.
 const MAX_STEP_US: f64 = 500.0;
 
 #[derive(Debug, Default)]
 pub struct PaintLock {
     shift_us: f64,
+    /// The share of a period by which the display's own is longer. Its rate is only known in whole
+    /// hertz, and Windows rounds that down: 59.94 Hz is 59.
+    longer: f64,
+}
+
+fn ready_ahead_us(grid_us: f64) -> f64 {
+    READY_AHEAD_US.min(grid_us / 2.0)
 }
 
 impl PaintLock {
@@ -28,12 +36,19 @@ impl PaintLock {
             .refresh_us
             .map_or(period_us, |refresh| period_us.min(refresh as f64));
         let waited_us = (painted.waited_us as f64).min(grid_us);
-        self.shift_us += (waited_us - READY_AHEAD * grid_us) * GAIN;
-        self.shift_us = self.shift_us.clamp(-grid_us, grid_us);
+        let mut early_us = waited_us - ready_ahead_us(grid_us);
+        // It just missed the paint before this one.
+        if early_us > grid_us / 2.0 {
+            early_us -= grid_us;
+        }
+        self.shift_us = (self.shift_us + early_us * GAIN).clamp(-grid_us, grid_us);
+        let one_hertz = painted.refresh_us.map_or(period_us, |us| us as f64) / 1e6;
+        self.longer = (self.longer + early_us * RATE_GAIN / period_us).clamp(-one_hertz, one_hertz);
     }
 
     /// How much later than one period after the last the next frame is due; negative for earlier.
-    pub fn next_step_us(&mut self) -> f64 {
+    pub fn next_step_us(&mut self, period: Duration) -> f64 {
+        self.shift_us += self.longer * period.as_secs_f64() * 1e6;
         let step = self.shift_us.clamp(-MAX_STEP_US, MAX_STEP_US);
         self.shift_us -= step;
         step
@@ -50,63 +65,84 @@ mod tests {
     struct Sim {
         lock: PaintLock,
         refresh_us: f64,
+        reported_us: u64,
         tick_us: f64,
         work_us: f64,
     }
 
     impl Sim {
-        fn new(phase_us: f64, refresh_us: f64, work_us: f64) -> Self {
+        fn new(phase_us: f64, refresh_us: f64, reported_us: u64) -> Self {
             Self {
                 lock: PaintLock::default(),
                 refresh_us,
+                reported_us,
                 tick_us: phase_us,
-                work_us,
+                work_us: 6_000.0,
             }
         }
 
-        fn waited_after(&mut self, frames: usize) -> f64 {
+        /// How long each of the painted `frames` waited.
+        fn waits(&mut self, frames: usize) -> Vec<f64> {
+            let period = PERIOD.max(Duration::from_micros(self.reported_us));
             let mut pending: Option<(f64, f64)> = None;
-            let mut painted = 0;
-            loop {
+            let mut waits = Vec::new();
+            while waits.len() < frames {
                 let ready = self.tick_us + self.work_us;
                 let paint = (ready / self.refresh_us).ceil() * self.refresh_us;
                 if let Some((before, before_paint)) = pending
                     && before_paint < paint
                 {
                     let waited = before_paint - before;
-                    painted += 1;
-                    if painted == frames {
-                        return waited;
-                    }
+                    waits.push(waited);
                     self.lock.painted(
                         Painted {
                             waited_us: waited as u64,
-                            refresh_us: Some(self.refresh_us as u64),
+                            refresh_us: Some(self.reported_us),
                         },
-                        PERIOD,
+                        period,
                     );
                 }
                 pending = Some((ready, paint));
-                self.tick_us += PERIOD.as_secs_f64() * 1e6 + self.lock.next_step_us();
+                self.tick_us += period.as_secs_f64() * 1e6 + self.lock.next_step_us(period);
+            }
+            waits
+        }
+
+        fn settles(&mut self) {
+            let waits = self.waits(600);
+            let wanted = ready_ahead_us(self.refresh_us);
+            for waited in &waits[500..] {
+                assert!((waited - wanted).abs() < 200.0, "{waited}, not {wanted}");
             }
         }
     }
 
     #[test]
-    fn frames_settle_halfway_between_paints_from_any_phase() {
-        for phase in [0.0, 1_000.0, 2_500.0, 4_000.0, 6_000.0, 8_000.0] {
-            let waited = Sim::new(phase, 8_333.0, 6_000.0).waited_after(400);
-            assert!(
-                (waited - READY_AHEAD * 8_333.0).abs() < 200.0,
-                "{phase}: {waited}"
-            );
+    fn frames_are_ready_just_ahead_of_the_paint_from_any_phase() {
+        for step in 0..16 {
+            let phase = f64::from(step) * 1_000.0;
+            Sim::new(phase, 8_333.0, 8_333).settles();
+            Sim::new(phase, 16_667.0, 16_667).settles();
         }
     }
 
     #[test]
-    fn on_a_slower_display_the_newest_frame_before_each_paint_settles() {
-        let waited = Sim::new(3_000.0, 16_667.0, 6_000.0).waited_after(400);
-        assert!((waited - READY_AHEAD * 8_333.0).abs() < 200.0, "{waited}");
+    fn a_rate_known_only_in_whole_hertz_does_not_hold_frames_off_their_place() {
+        for (refresh_hz, reported_hz) in
+            [(59.94, 59.0), (59.94, 60.0), (59.0, 59.0), (119.88, 119.0)]
+        {
+            Sim::new(3_000.0, 1e6 / refresh_hz, (1e6 / reported_hz) as u64).settles();
+        }
+    }
+
+    #[test]
+    fn a_display_reported_too_slow_still_gets_a_frame_for_every_paint() {
+        let mut sim = Sim::new(3_000.0, 1e6 / 59.94, 1_000_000 / 59);
+        sim.waits(600);
+        let from_us = sim.tick_us;
+        sim.waits(600);
+        let frames = (sim.tick_us - from_us) / sim.refresh_us;
+        assert!((frames - 600.0).abs() <= 1.0, "{frames}");
     }
 
     #[test]
@@ -121,15 +157,13 @@ mod tests {
                 PERIOD,
             );
         }
-        let steps: Vec<f64> = (0..10).map(|_| lock.next_step_us()).collect();
+        let wanted = lock.shift_us + 10.0 * lock.longer * PERIOD.as_secs_f64() * 1e6;
+        let steps: Vec<f64> = (0..10).map(|_| lock.next_step_us(PERIOD)).collect();
         assert!(
             steps.iter().all(|step| (-500.0..=0.0).contains(step)),
             "{steps:?}"
         );
         let moved: f64 = steps.iter().sum();
-        assert!(
-            (moved + 10.0 * READY_AHEAD * 8_333.0 * GAIN).abs() < 1.0,
-            "{moved}"
-        );
+        assert!((moved - wanted).abs() < 1.0, "{moved}, not {wanted}");
     }
 }

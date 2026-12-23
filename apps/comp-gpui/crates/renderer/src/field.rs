@@ -83,7 +83,7 @@ impl Pass {
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[bind_group_data(FieldKey)]
-struct FieldMaterial {
+pub struct FieldMaterial {
     #[texture(0, dimension = "3d")]
     #[sampler(1)]
     light_open: Handle<Image>,
@@ -126,7 +126,7 @@ impl FieldState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct FieldKey {
+pub struct FieldKey {
     shape: Shape,
     pass: Pass,
 }
