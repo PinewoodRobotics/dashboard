@@ -9,8 +9,8 @@ use bevy::math::{Quat, Vec2, Vec3};
 
 /// The camera swings through structures faster than they could fade once they block the view, so
 /// they go with its distance, between these two.
-const GONE_AT_M: f32 = 0.3;
-const WHOLE_AT_M: f32 = 1.0;
+const GONE_AT_M: f32 = 0.15;
+const WHOLE_AT_M: f32 = 0.5;
 /// Closer than this to the robot, a structure does not clear for it, and from this much farther it
 /// clears fully. The robot's own reach is added to both.
 const NEAR_M: f32 = 0.3;
@@ -26,7 +26,7 @@ const DEEP_M: (f32, f32) = (0.1, 0.25);
 const DEEP_SHARE: (f32, f32) = (0.3, 0.8);
 const SAMPLES: usize = 5;
 /// Surfaces this near the camera give way to it, as `field.wesl` has it.
-const DISSOLVED_BEFORE_M: f32 = 0.5;
+const DISSOLVED_BEFORE_M: f32 = 0.25;
 /// How far around the robot's box a structure still clears, fading out over that.
 #[cfg(test)]
 pub const EDGE_M: f32 = 0.15;
@@ -437,6 +437,7 @@ mod tests {
         let shader = include_str!("field.wesl");
         for line in [
             format!("const EDGE_M = {EDGE_M:?};"),
+            format!("const DISSOLVED_BEFORE_M = {DISSOLVED_BEFORE_M:?};"),
             format!("const CLEAR_FROM_M = {CLEAR_FROM_M:?};"),
             format!("const CLEAR_OVER_M = {CLEAR_OVER_M:?};"),
             format!("const CLOSEST_STEPS = {CLOSEST_STEPS};"),
@@ -683,7 +684,7 @@ mod tests {
         assert!(cleared > 0);
 
         let near = robot_at(1.05, 0.0, 0.0);
-        let close = Vec3::new(-0.75, 2.0, 0.0);
+        let close = Vec3::new(-0.7, 1.85, 0.0);
         let sight = Sight {
             eye: close,
             robot: near,
@@ -726,12 +727,12 @@ mod tests {
     fn a_structure_that_hides_the_robot_is_gone_before_the_camera_gets_to_it() {
         let robot = robot_at(2.0, 0.0, 0.0);
         let mut before = 1.0;
-        for step in 0..=60 {
-            let eye = Vec3::new(-5.0 + 0.08 * step as f32, 2.0, 0.0);
+        for step in 0..=240 {
+            let eye = Vec3::new(-5.0 + 0.02 * step as f32, 1.9, 0.0);
             let presence = settled(&hub(), &Sight { eye, robot });
             assert!((before - presence.opacity).abs() < 0.2, "{step}");
             before = presence.opacity;
-            if step == 60 {
+            if step == 240 {
                 assert_eq!((presence.opacity, presence.footprint), (0.0, 1.0));
             }
         }

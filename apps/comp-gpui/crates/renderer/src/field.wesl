@@ -49,9 +49,9 @@ const GLASS_ALPHA = 0.1;
 const GONE_AT_M = 0.5;
 const WHOLE_AT_M = 1.5;
 // A structure that does not fade gives way only right before the camera.
-const DISSOLVED_AT_M = 0.15;
+const DISSOLVED_AT_M = 0.1;
 // As in `sight.rs`.
-const DISSOLVED_BEFORE_M = 0.5;
+const DISSOLVED_BEFORE_M = 0.25;
 // As in `sight.rs`.
 const EDGE_M = 0.15;
 const CLEAR_FROM_M = 0.1;

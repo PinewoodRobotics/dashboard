@@ -371,10 +371,10 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   (`sight.rs`). Once one hides more than a quarter of the robot and stands clear of it, it clears
   where it covers the robot, down to 15%, judged per pixel against the robot's box with soft edges
   (`clearing` in `field.wesl`), the more the farther it is from the robot. It fades out as a whole
-  only while it hides the robot and the camera is within 1 m of it, gone at 0.3 m. What can hide
+  only while it hides the robot and the camera is within 0.5 m of it, gone at 0.15 m. What can hide
   the robot is the body of the hub and the foot and beam of a trench, not poles or signs
   (`bodies_of` in `field_parts.rs`); of a structure other than a trench, whatever comes within
-  0.5 m of the camera gives way to it. All of it follows where the camera and robot are, without
+  0.25 m of the camera gives way to it. All of it follows where the camera and robot are, without
   timers, so nothing pops while the camera turns around the robot. Where a structure that is drawn
   mostly solid hides the robot, it draws the robot's bumper outline over itself, a
   thin bumper-green rounded rectangle with a faint fill that fades out upward (`outline` in
