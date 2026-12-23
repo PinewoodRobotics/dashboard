@@ -284,13 +284,26 @@ impl Model {
 
     /// The smallest box around every part, in the model's own frame.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.bounds_where(|_| true)
+    }
+
+    /// The same around what is made of the material of this name.
+    pub fn bounds_of(&self, material: &str) -> Option<(Vec3, Vec3)> {
+        self.bounds_where(|index| {
+            let name = self.material_names.get(index).and_then(Option::as_deref);
+            name == Some(material)
+        })
+    }
+
+    fn bounds_where(&self, counts: impl Fn(usize) -> bool) -> Option<(Vec3, Vec3)> {
         let mut placed: Vec<Affine3A> = Vec::with_capacity(self.nodes.len());
         let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         for node in &self.nodes {
             let local = node.transform.compute_affine();
             let at = node.parent.map_or(local, |parent| placed[parent] * local);
             placed.push(at);
-            for part in node.mesh.iter().flat_map(|&mesh| &self.meshes[mesh]) {
+            let parts = node.mesh.iter().flat_map(|&mesh| &self.meshes[mesh]);
+            for part in parts.filter(|part| counts(part.material)) {
                 let (middle, half) = (
                     Vec3::from(part.aabb.center),
                     Vec3::from(part.aabb.half_extents),

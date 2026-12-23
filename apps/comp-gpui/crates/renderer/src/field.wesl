@@ -48,6 +48,10 @@ const GLASS_ALPHA = 0.1;
 // While the field fades, the camera may pass right through it.
 const GONE_AT_M = 0.5;
 const WHOLE_AT_M = 1.5;
+// A structure that does not fade gives way only right before the camera.
+const DISSOLVED_AT_M = 0.15;
+// As in `sight.rs`.
+const DISSOLVED_BEFORE_M = 0.5;
 // As in `sight.rs`.
 const EDGE_M = 0.15;
 const CLEAR_FROM_M = 0.1;
@@ -63,7 +67,7 @@ const OUTLINE_WALL_M = 0.3;
 const OUTLINE_LINE = 0.9;
 const OUTLINE_FILL = 0.06;
 const OUTLINE_LINE_PX = 0.8;
-const OUTLINE_HIDDEN = vec2<f32>(0.7, 0.98);
+const OUTLINE_HIDDEN = vec2<f32>(0.3, 0.65);
 // The bumper green of `look.rs`.
 const GREEN = vec3<f32>(112.0, 205.0, 53.0) / 255.0;
 
@@ -258,7 +262,8 @@ fn outline(world: vec3<f32>, hides: f32) -> f32 {
     let on_plane_at = -origin.y / select(way.y, 1e-6, abs(way.y) < 1e-6);
     let edge = rounded_rect(origin.xz + way.xz * on_plane_at, half);
     // Before any branch, which would leave the rate of change undefined.
-    let pixel = max(fwidth(edge), 1e-5);
+    // Toward the horizon it grows without bound, and would draw a line there.
+    let pixel = clamp(fwidth(edge), 1e-5, 0.05);
     if hides <= 0.0 || state.outline[0].w <= 0.0 {
         return 0.0;
     }
@@ -335,7 +340,9 @@ fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bo
     var opacity = in.opacity;
     @if(GLASS)
     opacity *= GLASS_ALPHA;
-    @if(FADING)
+    @if(GHOST)
+    opacity *= smoothstep(DISSOLVED_AT_M, DISSOLVED_BEFORE_M, distance(in.world, view.world_position));
+    @if(FADING && !GHOST)
     opacity *= smoothstep(GONE_AT_M, WHOLE_AT_M, distance(in.world, view.world_position));
     var shown = to_screen(color, in.world, in.clip.xy);
     @if(GHOST)
@@ -426,7 +433,11 @@ fn parked_ground_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
 
 @fragment
 fn depth_only(@location(0) world: vec3<f32>) -> @location(0) vec4<f32> {
-    if distance(world, view.world_position) < GONE_AT_M {
+    @if(GHOST)
+    let gone_at = DISSOLVED_AT_M;
+    @if(!GHOST)
+    let gone_at = GONE_AT_M;
+    if distance(world, view.world_position) < gone_at {
         discard;
     }
     return vec4<f32>(0.0);

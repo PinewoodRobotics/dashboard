@@ -3,14 +3,18 @@
 //! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
 //! stand in the driving shots. The sight shots put structures beyond, over and before the robot:
 //! the red robot in front of its hub with a path past it and with a path that has just ended, the
-//! robot under a trench and just out of it, the robot just past the hub and farther past it, and
-//! just past the hub with the camera zoomed all the way out, where the hub hides it. Prints the median GPU
+//! robot under a trench and just out of it, the robot just past the hub, a little farther, where
+//! the hub half clears for it, and farther past it, and just past the hub with the camera zoomed
+//! all the way out, where the hub hides it. Prints the median GPU
 //! and main thread time of each shot's last frames. `--orbit` turns the camera around the robot in
-//! 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png` and on.
+//! 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png` and on, after a turn of the
+//! wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving` drives the robot back and
+//! forth along its heading, for the times.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
 //!     [--only human,fsd,parked,trench,wide,others,hub-path,hub-ended,trench-under,trench-out,
-//!     near-hub,past-hub,hub-hides] [--orbit] [renderer flags such as --robot PATH]
+//!     near-hub,mid-hub,past-hub,hub-hides] [--orbit [--wheel DELTA] [--tilt PX]] [--moving]
+//!     [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -194,6 +198,17 @@ fn main() {
             others: &[],
         },
         Shot {
+            name: "mid-hub",
+            mode: DriveMode::Ai,
+            pose: [6.44, 4.035, 0.0],
+            through: &[[6.44, 4.035], [7.5, 4.035], [8.5, 4.4], [9.5, 5.0]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[],
+        },
+        Shot {
             name: "past-hub",
             mode: DriveMode::Ai,
             pose: [6.9, 4.035, 0.0],
@@ -222,6 +237,8 @@ fn main() {
     let mut size = "1920x1080".to_string();
     let mut only: Option<String> = None;
     let mut orbit = false;
+    let mut moving = false;
+    let (mut wheel, mut tilt) = (0.0, 0.0);
     let mut flags: Vec<String> = ["--max-ahead", "1", "--step-hz", "60"]
         .map(String::from)
         .to_vec();
@@ -230,6 +247,9 @@ fn main() {
             "--size" => size = args.next().expect("a size"),
             "--only" => only = args.next(),
             "--orbit" => orbit = true,
+            "--moving" => moving = true,
+            "--wheel" => wheel = args.next().expect("a delta").parse().unwrap(),
+            "--tilt" => tilt = args.next().expect("pixels").parse().unwrap(),
             _ => flags.push(arg),
         }
     }
@@ -271,12 +291,19 @@ fn main() {
             });
         }
         let [x, y, heading] = shot.pose;
-        host.send(&ToProducer::Drive(DriveState {
-            mode: shot.mode,
-            is_red: Some(shot.red),
-            pose: Some(FieldPose { x, y, heading }),
-            pose_trusted: true,
-        }));
+        let drive = |ahead: f64| {
+            ToProducer::Drive(DriveState {
+                mode: shot.mode,
+                is_red: Some(shot.red),
+                pose: Some(FieldPose {
+                    x: x + ahead * heading.cos(),
+                    y: y + ahead * heading.sin(),
+                    heading,
+                }),
+                pose_trusted: true,
+            })
+        };
+        host.send(&drive(0.0));
         if !shot.others.is_empty() {
             let robots = shot.others.iter().zip(1..).map(
                 |(&(bumpers, position, heading, confidence), id)| OtherRobot {
@@ -316,16 +343,19 @@ fn main() {
                 }
             }
             let start = 20.0;
-            if shot.zoom_out {
-                host.send(&pointer(PointerPhase::Wheel, start, 270.0, 4000.0));
+            let wheel = if shot.zoom_out { 4000.0 } else { wheel };
+            if wheel != 0.0 {
+                host.send(&pointer(PointerPhase::Wheel, start, 270.0, wheel));
                 host_frame(&mut host, ring.generation);
             }
             host.send(&pointer(PointerPhase::Down, start, 270.0, 0.0));
+            let turned = 270.0 + tilt;
+            host.send(&pointer(PointerPhase::Move, start, turned, 0.0));
             for step in 0..STEPS {
                 for sub in 1..=4 {
                     let x = start + TURN_PX * (step as f32 + sub as f32 / 4.0 - 1.0) / STEPS as f32;
                     if step > 0 {
-                        host.send(&pointer(PointerPhase::Move, x, 270.0, 0.0));
+                        host.send(&pointer(PointerPhase::Move, x, turned, 0.0));
                     }
                     host_frame(&mut host, ring.generation);
                 }
@@ -340,6 +370,9 @@ fn main() {
         let mut slot = 0;
         let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
         for index in 0..150 {
+            if moving {
+                host.send(&drive(0.3 * (index as f64 / 15.0).sin()));
+            }
             let frame = host.frame(1, ring.generation, Duration::from_secs(60));
             slot = frame.slot;
             if index >= 90 {

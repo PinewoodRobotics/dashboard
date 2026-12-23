@@ -1,20 +1,34 @@
-//! What of the field may stand between the camera and the robot. A structure fades as a whole only
-//! when the camera gets close to it. Otherwise it stays solid, and a structure that stands clear
-//! of the robot but in front of it clears where it covers the robot, fragment by fragment, in
-//! `field.wesl`, whose `clearing` is the same as the one here. One that the robot is under or
-//! close to never clears: where it hides the robot it draws the robot's outline over itself.
+//! What of the field may stand between the camera and the robot. As long as the robot is in view
+//! nothing changes. Once a structure hides it, the structure clears where it covers the robot,
+//! fragment by fragment, in `field.wesl`, whose `clearing` is the same as the one here. One that
+//! the robot is under or close to never clears: where it hides the robot it draws the robot's
+//! outline over itself. A structure that hides the robot fades as a whole only right before the
+//! camera is in it. A trench never does any of this but draw the outline.
 
 use bevy::math::{Quat, Vec2, Vec3};
 
 /// The camera swings through structures faster than they could fade once they block the view, so
 /// they go with its distance, between these two.
 const GONE_AT_M: f32 = 0.3;
-const WHOLE_AT_M: f32 = 2.0;
+const WHOLE_AT_M: f32 = 1.0;
 /// Closer than this to the robot, a structure does not clear for it, and from this much farther it
 /// clears fully. The robot's own reach is added to both.
 const NEAR_M: f32 = 0.3;
 const CLEAR_WITHIN_M: f32 = 0.4;
+/// The shares of the robot that have to be hidden for a structure to start to clear or fade, and
+/// to do so fully.
+const HIDDEN: (f32, f32) = (0.25, 0.6);
+/// The share that has to be hidden for the outline to show fully.
+const OUTLINED_AT: f32 = 0.15;
+/// How deep a line of sight has to pass inside a block to start to count as blocked, and to count
+/// fully, at most, and as shares of half the block's thickness. Corners of the CAD are cut off.
+const DEEP_M: (f32, f32) = (0.1, 0.25);
+const DEEP_SHARE: (f32, f32) = (0.3, 0.8);
+const SAMPLES: usize = 5;
+/// Surfaces this near the camera give way to it, as `field.wesl` has it.
+const DISSOLVED_BEFORE_M: f32 = 0.5;
 /// How far around the robot's box a structure still clears, fading out over that.
+#[cfg(test)]
 pub const EDGE_M: f32 = 0.15;
 /// How far in front of the robot a surface has to stand to start clearing, and over how much more
 /// it clears completely.
@@ -25,23 +39,21 @@ pub const CLEAR_OVER_M: f32 = 0.5;
 #[cfg(test)]
 pub const CLOSEST_STEPS: u32 = 10;
 
-pub struct Obstacle {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
     pub low: Vec3,
     pub high: Vec3,
 }
 
-impl Obstacle {
+impl Block {
     fn distance(&self, point: Vec3) -> f32 {
         point.distance(point.clamp(self.low, self.high))
     }
 
-    fn clearance(&self, eye: Vec3) -> f32 {
-        ((self.distance(eye) - GONE_AT_M) / (WHOLE_AT_M - GONE_AT_M)).clamp(0.0, 1.0)
-    }
-
-    fn crosses(&self, from: Vec3, to: Vec3, margin: f32) -> bool {
-        let low = self.low - Vec3::splat(margin);
-        let high = self.high + Vec3::splat(margin);
+    /// Whether the line passes this deep inside.
+    pub fn holds(&self, from: Vec3, to: Vec3, deep: f32) -> bool {
+        let low = self.low + deep;
+        let high = self.high - deep;
         let way = to - from;
         let (mut enter, mut leave) = (0.0f32, 1.0f32);
         for axis in 0..3 {
@@ -57,6 +69,56 @@ impl Obstacle {
             leave = leave.min(a.max(b));
         }
         enter <= leave
+    }
+
+    /// From 0 to 1. It goes by how deep the line passes inside, so that it comes in gradually.
+    fn blocks(&self, from: Vec3, to: Vec3) -> f32 {
+        let thickness = ((self.high - self.low) / 2.0).min_element();
+        let starts = DEEP_M.0.min(DEEP_SHARE.0 * thickness);
+        let full = DEEP_M.1.min(DEEP_SHARE.1 * thickness);
+        if !self.holds(from, to, starts) {
+            return 0.0;
+        }
+        let (mut deep, mut beyond) = (starts, full);
+        for _ in 0..8 {
+            let middle = (deep + beyond) / 2.0;
+            if self.holds(from, to, middle) {
+                deep = middle;
+            } else {
+                beyond = middle;
+            }
+        }
+        smoothstep(starts, full, beyond)
+    }
+}
+
+pub struct Obstacle {
+    pub bounds: Block,
+    /// The parts that can hide a robot, unlike poles and signs.
+    pub bodies: Vec<Block>,
+    pub stays_whole: bool,
+}
+
+impl Obstacle {
+    fn distance(&self, point: Vec3) -> f32 {
+        let distances = self.bodies.iter().map(|body| body.distance(point));
+        distances.fold(f32::INFINITY, f32::min)
+    }
+
+    /// The share of the robot that is hidden from `eye`.
+    fn hides(&self, eye: Vec3, robot: &RobotBox) -> f32 {
+        let turn = Quat::from_rotation_y(robot.yaw);
+        let at = |step: usize| 2.0 * step as f32 / (SAMPLES - 1) as f32 - 1.0;
+        let mut hidden = 0.0;
+        for x in 0..SAMPLES {
+            for z in 0..SAMPLES {
+                let aside = Vec3::new(at(x), 0.0, at(z)) * robot.half;
+                let place = robot.middle + turn * aside;
+                let blocks = self.bodies.iter().map(|body| body.blocks(eye, place));
+                hidden += blocks.fold(0.0, f32::max);
+            }
+        }
+        hidden / (SAMPLES * SAMPLES) as f32
     }
 }
 
@@ -76,6 +138,7 @@ impl RobotBox {
     }
 
     /// Of a sphere around everything that may clear for it.
+    #[cfg(test)]
     fn reach(&self) -> f32 {
         self.half.length() + EDGE_M
     }
@@ -86,15 +149,17 @@ pub struct Sight {
     pub robot: RobotBox,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Presence {
     pub opacity: f32,
     /// How much the mark it leaves on the carpet shows.
     pub footprint: f32,
-    /// Whether it may stand between the camera and the robot.
-    pub covers: bool,
-    /// How much it clears where it covers the robot, by how far it is from the robot.
+    /// How much it clears where it covers the robot.
     pub clear: f32,
+    /// How much of the robot's outline it shows where it covers the robot.
+    pub outlined: f32,
+    /// Whether the camera is so close that some of its surfaces give way.
+    pub is_close: bool,
 }
 
 impl Default for Presence {
@@ -102,8 +167,9 @@ impl Default for Presence {
         Self {
             opacity: 1.0,
             footprint: 0.0,
-            covers: false,
             clear: 0.0,
+            outlined: 0.0,
+            is_close: false,
         }
     }
 }
@@ -111,23 +177,31 @@ impl Default for Presence {
 impl Presence {
     /// Each is a function of where the camera and the robot are, with no state carried over, so
     /// nothing pops as the camera moves.
-    pub fn step(&mut self, obstacle: &Obstacle, sight: Option<&Sight>) {
-        let clearance = sight.map_or(1.0, |sight| obstacle.clearance(sight.eye));
-        self.opacity = clearance;
-        self.footprint = 1.0 - clearance;
-        let Some(Sight { eye, robot }) = sight else {
-            (self.covers, self.clear) = (false, 0.0);
-            return;
-        };
+    pub fn new(obstacle: &Obstacle, sight: &Sight) -> Self {
+        let Sight { eye, robot } = sight;
+        let share = obstacle.hides(*eye, robot);
+        let outlined = smoothstep(0.0, OUTLINED_AT, share);
+        if obstacle.stays_whole {
+            return Self {
+                outlined,
+                ..Self::default()
+            };
+        }
+        let hidden = smoothstep(HIDDEN.0, HIDDEN.1, share);
+        let gone = 1.0 - smoothstep(GONE_AT_M, WHOLE_AT_M, obstacle.distance(*eye));
         let away = obstacle.distance(robot.middle) - robot.half.length() - NEAR_M;
-        self.clear = smoothstep(0.0, CLEAR_WITHIN_M, away);
-        self.covers = obstacle.crosses(*eye, robot.middle, robot.reach());
+        Self {
+            opacity: 1.0 - gone * hidden,
+            footprint: gone * hidden,
+            clear: smoothstep(0.0, CLEAR_WITHIN_M, away) * hidden,
+            outlined,
+            is_close: obstacle.bounds.distance(*eye) < DISSOLVED_BEFORE_M,
+        }
     }
 
-    /// Whether it has to be drawn in a way that can clear in places. Where it covers the robot's
-    /// reach the clearing is already 0 at its edge, so changing how it is drawn shows nothing.
-    pub fn may_clear(&self) -> bool {
-        self.covers && self.clear > 0.0
+    /// Whether some of it may have to be drawn translucent while the rest is solid.
+    pub fn is_in_parts(&self) -> bool {
+        self.clear > 0.0 || self.is_close
     }
 }
 
@@ -162,7 +236,7 @@ pub const OUTLINE_LINE_PX: f32 = 0.8;
 /// A surface shows the outline only as far as it hides what is behind it: from not at all at
 /// the first opacity to fully at the second.
 #[cfg(test)]
-pub const OUTLINE_HIDDEN: (f32, f32) = (0.7, 0.98);
+pub const OUTLINE_HIDDEN: (f32, f32) = (0.3, 0.65);
 
 #[cfg(test)]
 fn rounded_rect(p: Vec2, half: Vec2) -> f32 {
@@ -294,14 +368,31 @@ mod tests {
 
     const HUB_LOW: Vec3 = Vec3::new(-0.6, 0.0, -0.6);
     const HUB_HIGH: Vec3 = Vec3::new(0.6, 1.8, 0.6);
-    const HUB: Obstacle = Obstacle {
-        low: HUB_LOW,
-        high: HUB_HIGH,
-    };
-    const TRENCH: Obstacle = Obstacle {
-        low: Vec3::new(-0.6, 0.0, 2.45),
-        high: Vec3::new(0.6, 0.65, 4.0),
-    };
+
+    fn obstacle(low: Vec3, high: Vec3, bodies: Vec<Block>, stays_whole: bool) -> Obstacle {
+        Obstacle {
+            bounds: Block { low, high },
+            bodies,
+            stays_whole,
+        }
+    }
+
+    fn hub() -> Obstacle {
+        let body = Block {
+            low: HUB_LOW,
+            high: HUB_HIGH,
+        };
+        obstacle(HUB_LOW, HUB_HIGH, vec![body], false)
+    }
+
+    fn trench() -> Obstacle {
+        let (low, high) = (Vec3::new(-0.6, 0.0, 2.45), Vec3::new(0.6, 0.74, 4.12));
+        let beam = Block {
+            low: Vec3::new(-0.2, 0.46, 2.45),
+            high: Vec3::new(0.2, 0.74, 4.12),
+        };
+        obstacle(low, high, vec![beam], true)
+    }
 
     fn robot_at(x: f32, z: f32, yaw: f32) -> RobotBox {
         RobotBox {
@@ -317,7 +408,8 @@ mod tests {
     }
 
     fn surface(obstacle: &Obstacle, steps: usize) -> Vec<Vec3> {
-        let size = obstacle.high - obstacle.low;
+        let Block { low, high } = obstacle.bounds;
+        let size = high - low;
         let mut points = Vec::new();
         for i in 0..=steps {
             for j in 0..=steps {
@@ -328,7 +420,7 @@ mod tests {
                         at[axis] = side;
                         at[(axis + 1) % 3] = u;
                         at[(axis + 2) % 3] = v;
-                        points.push(obstacle.low + at * size);
+                        points.push(low + at * size);
                     }
                 }
             }
@@ -337,9 +429,7 @@ mod tests {
     }
 
     fn settled(obstacle: &Obstacle, sight: &Sight) -> Presence {
-        let mut presence = Presence::default();
-        presence.step(obstacle, Some(sight));
-        presence
+        Presence::new(obstacle, sight)
     }
 
     #[test]
@@ -374,10 +464,8 @@ mod tests {
                 eye: chase(&robot, 1.0),
                 robot,
             };
-            let presence = settled(&HUB, &sight);
-            assert_eq!((presence.opacity, presence.footprint), (1.0, 0.0));
-            assert!(!presence.may_clear());
-            for point in surface(&HUB, 12) {
+            assert_eq!(settled(&hub(), &sight), Presence::default());
+            for point in surface(&hub(), 12) {
                 assert_eq!(clearing(sight.eye, point, &robot), 0.0, "{point}");
             }
         }
@@ -391,13 +479,26 @@ mod tests {
                 eye: chase(&robot, 1.0),
                 robot,
             };
-            let presence = settled(&TRENCH, &sight);
-            assert_eq!((presence.opacity, presence.clear), (1.0, 0.0), "{x}");
-            for point in surface(&TRENCH, 16) {
-                if point.y > TRENCH.high.y - 0.01 && (point.x - x).abs() < 0.44 {
-                    assert_eq!(clearing(sight.eye, point, &robot), 0.0, "{x}: {point}");
-                }
-            }
+            let presence = settled(&trench(), &sight);
+            let outlined = presence.outlined;
+            assert_eq!(
+                presence,
+                Presence {
+                    outlined,
+                    ..Presence::default()
+                },
+                "{x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trench_shows_the_outline_only_while_the_robot_is_under_it() {
+        for (x, outlined) in [(0.0, 1.0), (1.1, 0.0)] {
+            let robot = robot_at(x, 3.2, 0.0);
+            let eye = robot.middle + Vec3::new(-3.0, 2.8, 0.0);
+            let presence = settled(&trench(), &Sight { eye, robot });
+            assert_eq!(presence.outlined, outlined, "{x}");
         }
     }
 
@@ -406,8 +507,8 @@ mod tests {
         let robot = robot_at(2.0, 0.0, 0.3);
         let eye = chase(&robot, 1.0);
         let sight = Sight { eye, robot };
-        let presence = settled(&HUB, &sight);
-        assert!(presence.covers && presence.clear == 1.0);
+        let presence = settled(&hub(), &sight);
+        assert_eq!(presence.clear, 1.0);
         let seen_toward = |toward: Vec3| {
             let way = (toward - eye).normalize();
             let a = (HUB_LOW - eye) / way;
@@ -419,7 +520,7 @@ mod tests {
         assert_eq!(clearing(eye, over_robot, &robot), 1.0);
         let beside = seen_toward(robot.middle + Vec3::Z * 1.0).expect("the hub is beside it");
         assert_eq!(clearing(eye, beside, &robot), 0.0);
-        let points = surface(&HUB, 24);
+        let points = surface(&hub(), 24);
         let mut cleared = 0;
         for &point in &points {
             if clearing(eye, point, &robot) > 0.0 {
@@ -440,7 +541,7 @@ mod tests {
             eye: chase(&robot, 1.0),
             robot,
         };
-        assert!(!settled(&HUB, &sight).may_clear());
+        assert_eq!(settled(&hub(), &sight), Presence::default());
     }
 
     /// How much of each surface point shows, from a camera orbiting the robot in `steps` at the
@@ -457,7 +558,7 @@ mod tests {
                 points
                     .iter()
                     .map(|&point| {
-                        let cleared = if presence.may_clear() {
+                        let cleared = if presence.clear > 0.0 {
                             presence.clear * clearing(eye, point, robot)
                         } else {
                             0.0
@@ -484,8 +585,8 @@ mod tests {
     fn nothing_near_the_robot_changes_as_the_camera_orbits_it() {
         let beside_hub = robot_at(-1.25, 0.0, 0.3);
         let under_trench = robot_at(0.0, 3.2, 0.0);
-        for (obstacle, robot) in [(&HUB, beside_hub), (&TRENCH, under_trench)] {
-            let shown = orbit(obstacle, &robot, 360);
+        for (obstacle, robot) in [(hub(), beside_hub), (trench(), under_trench)] {
+            let shown = orbit(&obstacle, &robot, 360);
             assert!(shown.iter().flatten().all(|&shown| shown == 1.0));
         }
     }
@@ -493,12 +594,12 @@ mod tests {
     #[test]
     fn a_structure_before_the_robot_clears_smoothly_as_the_camera_orbits() {
         let robot = robot_at(2.0, 0.0, 0.3);
-        let shown = orbit(&HUB, &robot, 360);
+        let shown = orbit(&hub(), &robot, 360);
         let least = shown.iter().flatten().fold(1.0f32, |a, &b| a.min(b));
         assert!(least < 0.2, "{least}");
         let step = largest_step(&shown);
-        let finer = largest_step(&orbit(&HUB, &robot, 4 * 360));
-        let finest = largest_step(&orbit(&HUB, &robot, 16 * 360));
+        let finer = largest_step(&orbit(&hub(), &robot, 4 * 360));
+        let finest = largest_step(&orbit(&hub(), &robot, 16 * 360));
         assert!(
             finer < 0.35 * step && finest < 0.35 * finer,
             "{step} {finer} {finest}"
@@ -524,18 +625,19 @@ mod tests {
     /// How much of the outline the hub shows at each of its surface points, as `field.wesl`
     /// blends it: by how much the hub hides what is behind it there.
     fn outline_shown(eye: Vec3, robot: &RobotBox) -> Vec<(Vec3, f32)> {
-        let presence = settled(&HUB, &Sight { eye, robot: *robot });
+        let presence = settled(&hub(), &Sight { eye, robot: *robot });
         let outline_at = outline_of(robot);
-        surface(&HUB, 40)
+        surface(&hub(), 40)
             .into_iter()
             .map(|point| {
-                let cleared = if presence.may_clear() {
+                let cleared = if presence.clear > 0.0 {
                     presence.clear * clearing(eye, point, robot)
                 } else {
                     0.0
                 };
                 let opacity = presence.opacity * (1.0 + (CLEARED_OPACITY - 1.0) * cleared);
                 let shown = outline(eye, point, &outline_at, PIXEL_M) * hides(opacity);
+                let shown = presence.outlined * shown;
                 (point, shown)
             })
             .collect()
@@ -552,7 +654,7 @@ mod tests {
     fn a_hub_the_robot_is_close_to_shows_the_outline_where_it_hides_the_robot() {
         let robot = robot_at(1.15, 0.0, 0.2);
         let eye = robot.middle + Vec3::new(-6.8, 4.4, 0.6);
-        assert!(!settled(&HUB, &Sight { eye, robot }).may_clear());
+        assert_eq!(settled(&hub(), &Sight { eye, robot }).clear, 0.0);
         let shown = outline_shown(eye, &robot);
         let lines = shown.iter().filter(|(_, shown)| *shown > 0.5).count();
         assert!(lines > 0, "{lines}");
@@ -569,8 +671,8 @@ mod tests {
     fn a_hub_that_clears_or_fades_shows_no_outline_there() {
         let robot = robot_at(2.0, 0.0, 0.3);
         let eye = chase(&robot, 1.0);
-        let presence = settled(&HUB, &Sight { eye, robot });
-        assert!(presence.may_clear() && presence.clear == 1.0);
+        let presence = settled(&hub(), &Sight { eye, robot });
+        assert!(presence.clear > 0.0 && presence.clear == 1.0);
         let mut cleared = 0;
         for (point, shown) in outline_shown(eye, &robot) {
             if clearing(eye, point, &robot) > 0.6 {
@@ -581,12 +683,12 @@ mod tests {
         assert!(cleared > 0);
 
         let near = robot_at(1.05, 0.0, 0.0);
-        let close = Vec3::new(-1.0, 2.2, 0.0);
+        let close = Vec3::new(-0.75, 2.0, 0.0);
         let sight = Sight {
             eye: close,
             robot: near,
         };
-        assert!(settled(&HUB, &sight).opacity < 0.5);
+        assert_eq!(settled(&hub(), &sight).opacity, 0.0);
         let shown = outline_shown(close, &near);
         assert!(shown.iter().all(|(_, shown)| *shown == 0.0));
     }
@@ -621,16 +723,36 @@ mod tests {
     }
 
     #[test]
-    fn a_structure_is_gone_before_the_camera_gets_to_it() {
-        let mut presence = Presence::default();
-        let robot = robot_at(-1.0, 4.0, 0.0);
+    fn a_structure_that_hides_the_robot_is_gone_before_the_camera_gets_to_it() {
+        let robot = robot_at(2.0, 0.0, 0.0);
         let mut before = 1.0;
-        for step in 0..60 {
+        for step in 0..=60 {
             let eye = Vec3::new(-5.0 + 0.08 * step as f32, 2.0, 0.0);
-            presence.step(&HUB, Some(&Sight { eye, robot }));
-            assert!(before - presence.opacity < 0.06);
+            let presence = settled(&hub(), &Sight { eye, robot });
+            assert!((before - presence.opacity).abs() < 0.2, "{step}");
             before = presence.opacity;
+            if step == 60 {
+                assert_eq!((presence.opacity, presence.footprint), (0.0, 1.0));
+            }
         }
-        assert_eq!((presence.opacity, presence.footprint), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_structure_right_behind_the_camera_stays_whole() {
+        let robot = robot_at(3.0, 0.0, 0.0);
+        let eye = Vec3::new(0.65, 1.2, 0.0);
+        let presence = settled(&hub(), &Sight { eye, robot });
+        assert!(presence.is_close);
+        assert_eq!((presence.opacity, presence.clear), (1.0, 0.0));
+    }
+
+    /// Where a surface keeps too much of itself to show the robot through it, the outline shows.
+    #[test]
+    fn at_every_opacity_the_robot_or_its_outline_shows() {
+        for step in 0..=100 {
+            let opacity = step as f32 / 100.0;
+            let outline = OUTLINE_LINE * hides(opacity) * opacity;
+            assert!((1.0 - opacity).max(outline) >= 0.4, "{opacity}");
+        }
     }
 }

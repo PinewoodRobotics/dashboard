@@ -367,16 +367,19 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   green #70CD35, which shows exactly on its lit top. Parked, the robot wears its CAD colors under the
   same light. Other robots are near-black pucks with bumpers in the field's red and blue. `camera-rig`'s settings hold the
   cameras and the path colors, which `path_line.wesl` calms a little.
-- A hub, tower, trench or wall stays solid wherever the robot and the path are, and fades out as a
-  whole only as the camera gets within 2 m of it, gone at 0.3 m (`sight.rs`). One that stands in
-  front of the robot and clear of it also clears where it covers the robot, down to 15%, judged per
-  pixel against the robot's box with soft edges (`clearing` in `field.wesl`), and the more the
-  farther it is from the robot. All of it follows where the camera and robot are, without timers,
-  so nothing pops while the camera turns around the robot. One the
-  robot is under or close to, such as the trench it drives through, never clears: where field
-  geometry that is drawn solid hides the robot, it draws the robot's bumper outline over itself, a
+- A hub, tower or wall does not change at all while the robot is in view, and a trench never does
+  (`sight.rs`). Once one hides more than a quarter of the robot and stands clear of it, it clears
+  where it covers the robot, down to 15%, judged per pixel against the robot's box with soft edges
+  (`clearing` in `field.wesl`), the more the farther it is from the robot. It fades out as a whole
+  only while it hides the robot and the camera is within 1 m of it, gone at 0.3 m. What can hide
+  the robot is the body of the hub and the foot and beam of a trench, not poles or signs
+  (`bodies_of` in `field_parts.rs`); of a structure other than a trench, whatever comes within
+  0.5 m of the camera gives way to it. All of it follows where the camera and robot are, without
+  timers, so nothing pops while the camera turns around the robot. Where a structure that is drawn
+  mostly solid hides the robot, it draws the robot's bumper outline over itself, a
   thin bumper-green rounded rectangle with a faint fill that fades out upward (`outline` in
-  `field.wesl`). A faded or cleared surface, another robot and the robot itself never show it. The
+  `field.wesl`). A cleared surface, the rest of the field, another robot and the robot itself never
+  show it. The
   path is hidden behind structures like the carpet is. A faded structure
   takes the color behind it instead of its own, and clear panels draw only their front surface, so
   neither shows as a pale sheet. `field_parts.rs` finds them by position (`field_places.rs`), so it fits the
@@ -386,7 +389,7 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   on the field, which gives the soft shade beside and under structures. For the carpet they also
   hold the light without the structure that shades it most, named in `field-light-floor-caster.png`,
   so the shade of a structure fades out with it. The robot takes its light from the carpet under it
-  with every structure in place, so it stays in the trench's shade even while the trench fades.
+  with every structure in place, so it stays in the shade of a structure that has faded.
   They are baked from the 2026 field by
   `cargo run --release -p renderer --example bake_field_light -- models/light/field.glb` in about a
   minute and a half, and have to be baked again when the field model or the key light changes.
