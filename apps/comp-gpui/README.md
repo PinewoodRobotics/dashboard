@@ -100,9 +100,12 @@ behave as they did live. Other entries are ignored. The touchscreen sends no com
 
 - The reader (`crates/dash-core/src/wpilog.rs`) follows allwpilib's `datalog.adoc` 1.0. A file that
   ends inside a record, as when the robot loses power, plays up to its last whole record.
-- `crates/dash-core/src/dash/replay.rs` keeps a copy of the model every 2 s of the log, so a seek
-  replays at most 2 s of records: well under a millisecond on a 3 minute log, and the same model as
-  playing up to that moment.
+- `crates/dash-core/src/dash/replay.rs` keeps a copy of the model every 2 s of the log, none inside
+  gaps and at most about 2048 in all, so a seek replays few records: well under a millisecond on a 3
+  minute log, and the same model as playing up to that moment.
+- A hello or schemas stamped more than 7 days outside the run, as by a logger that mixes the real
+  clock with the run's, count as there from its start. Other `/dash` values more than 7 days apart
+  are refused with an error.
 - A slim line on the bottom edge shows the position. A touch on it opens the controls: play or
   pause, back 5 s, a timeline to tap or drag (who drove is marked under it: blue for AUTO and FSD,
   grey for a driver, red for disabled or E-stop), and 0.25x to 2x. They close 4 s after the last
