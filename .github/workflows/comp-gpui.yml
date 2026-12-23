@@ -41,8 +41,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS
-            os: macos-15
           - name: Windows x64
             os: windows-2025
     runs-on: ${{ matrix.os }}
@@ -65,10 +63,6 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
-
-      - name: Metal toolchain
-        if: runner.os == 'macOS'
-        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -149,7 +143,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: apps/comp-gpui -> target
-          key: ${{ matrix.target }}
+          key: ${{ matrix.target }}${{ runner.os == 'macOS' && '-test' || '' }}
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Download the models
@@ -168,6 +162,14 @@ jobs:
           Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\dxc-all"
           New-Item -ItemType Directory "$env:RUNNER_TEMP\dxc" | Out-Null
           Copy-Item "$env:RUNNER_TEMP\dxc-all\bin\${{ matrix.dxc }}\dxcompiler.dll", "$env:RUNNER_TEMP\dxc-all\bin\${{ matrix.dxc }}\dxil.dll" "$env:RUNNER_TEMP\dxc"
+
+      - name: Tests
+        if: runner.os == 'macOS'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          cargo test --locked --workspace --exclude gpui-pre-apple --exclude renderer
+          cargo test --locked -p renderer --lib --bins
 
       - name: Build
         run: cargo build --locked --release --target "${{ matrix.target }}" -p app -p renderer
