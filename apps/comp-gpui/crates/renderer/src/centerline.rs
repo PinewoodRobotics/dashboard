@@ -1,14 +1,16 @@
 //! The middle of the ribbon that shows the planned path, as field coordinates: evenly sampled and
 //! rounded off, so that a wide ribbon can follow it through sharp corners.
 
+use dash_core::field::frame::{FIELD_LENGTH_M, FIELD_WIDTH_M};
+
 const STEP_M: f64 = 0.02;
-const SMOOTHING_M: f64 = 0.18;
-/// A prediction that turns back this sharply this close to the robot only overshoots under it
-/// before it heads the other way.
-const BACKTRACK_COS: f64 = -0.34;
-const BACKTRACK_M: f64 = 0.6;
+const SMOOTHING_M: f64 = 0.15;
 /// Longer than any drive across the field; a garbled path must not exhaust memory.
-const MAX_LENGTH_M: f64 = 100.0;
+const MAX_LENGTH_M: f64 = 40.0;
+/// A path goes no farther off the field than a robot that is lost may think it is.
+const OFF_FIELD_M: f64 = 2.0;
+/// Farther than any robot drives in the 0.2 s from one point of a rolling path to the next.
+const MOST_STEP_M: f64 = 4.0;
 pub const ROBOT_HALF_M: f64 = 0.44;
 /// How far the ribbon reaches in under the robot, whose bumper then covers the cut.
 const TUCK_M: f64 = 0.12;
@@ -22,7 +24,7 @@ const HIDING: f64 = 2.0;
 const ON_PATH_M: f64 = 0.5;
 /// A robot that stands or creeps sends points this close together that scatter by centimeters in
 /// every direction. Drawn, that noise twists a ribbon this wide into knots.
-const STILL_M: f64 = 0.1;
+const STILL_M: f64 = 0.07;
 
 pub type Point = [f64; 2];
 
@@ -94,7 +96,9 @@ impl Centerline {
         let left: Vec<Point> = (0..=last)
             .map(|i| {
                 let (a, b) = (points[i.saturating_sub(1)], points[(i + 1).min(last)]);
-                let length = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-12);
+                let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2))
+                    .sqrt()
+                    .max(1e-12);
                 [-(b[1] - a[1]) / length, (b[0] - a[0]) / length]
             })
             .collect();
@@ -115,7 +119,7 @@ impl Centerline {
 
     pub fn left_at(&self, along: f64) -> Point {
         let [x, y] = self.between(&self.left, along);
-        let length = x.hypot(y).max(1e-12);
+        let length = (x * x + y * y).sqrt().max(1e-12);
         [x / length, y / length]
     }
 
@@ -143,6 +147,14 @@ impl Centerline {
     }
 
     fn nearest_ahead(&self, travelled: f64, robot: Pose, skip_cost: f64) -> f64 {
+        match self.nearest_from(travelled, [robot.x, robot.y], skip_cost) {
+            (at, distance) if distance < ON_PATH_M => at,
+            _ => travelled,
+        }
+    }
+
+    /// The point nearest `to` from `travelled` on, as how far along it is and how far from `to`.
+    fn nearest_from(&self, travelled: f64, to: Point, skip_cost: f64) -> (f64, f64) {
         const FREE_SKIP_M: f64 = 0.5;
         let mut best = (f64::INFINITY, f64::INFINITY, travelled);
         for (ends, along) in self.points.windows(2).zip(self.along.windows(2)) {
@@ -150,18 +162,14 @@ impl Centerline {
                 continue;
             }
             let earliest = (travelled - along[0]).max(0.0) / (along[1] - along[0]);
-            let (t, distance) = nearest(ends[0], ends[1], [robot.x, robot.y], earliest);
+            let (t, distance) = nearest(ends[0], ends[1], to, earliest);
             let at = along[0] + (along[1] - along[0]) * t;
             let cost = distance + skip_cost * (at - travelled - FREE_SKIP_M).max(0.0);
             if cost < best.0 {
                 best = (cost, distance, at);
             }
         }
-        if best.1 < ON_PATH_M {
-            best.2
-        } else {
-            travelled
-        }
+        (best.2, best.1)
     }
 
     /// Where to cut off a ribbon this wide so that the robot covers the cut: close to where the
@@ -211,22 +219,21 @@ impl Centerline {
     }
 
     /// Where on this path, drawn from `start` to `end`, each point of `new` comes from, so that
-    /// one can bend into the other: matched by share of the length from where `new` starts. None
-    /// if `new` starts away from this path.
-    pub fn bend_into(&self, new: &Centerline, start: f64, end: f64) -> Option<Bend> {
-        let [x, y] = new.points[0];
-        let robot = Pose { x, y, heading: 0.0 };
-        let from = self.nearest_ahead((start - ON_PATH_M).max(0.0), robot, 0.01);
-        let [fx, fy] = self.at(from);
-        if (fx - x).hypot(fy - y) > ON_PATH_M {
+    /// one can bend into the other: from where `new` starts, matched by share of the length if it
+    /// is shorter and by length if it is longer. None if `new` starts farther than `most` from
+    /// this path.
+    pub fn bend_into(&self, new: &Centerline, start: f64, end: f64, most: f64) -> Option<Bend> {
+        let (from, distance) = self.nearest_from((start - ON_PATH_M).max(0.0), new.points[0], 0.01);
+        if distance > most {
             return None;
         }
-        let scale = (end - from).max(0.0) / new.length().max(1e-9);
+        // A shorter path draws in the far end of the one before; a longer one carries it on.
+        let scale = ((end - from) / new.length().max(1e-9)).max(1.0);
         Some(Bend {
             origins: new
                 .along
                 .iter()
-                .map(|&along| self.at(from + along * scale))
+                .map(|&along| self.at((from + along * scale).min(end)))
                 .collect(),
             from,
             scale,
@@ -254,7 +261,8 @@ fn nearest(a: Point, b: Point, to: Point, earliest: f64) -> (f64, f64) {
     let squared = (dx * dx + dy * dy).max(1e-18);
     let t = ((to[0] - a[0]) * dx + (to[1] - a[1]) * dy) / squared;
     let t = t.clamp(earliest.min(1.0), 1.0);
-    (t, (to[0] - a[0] - dx * t).hypot(to[1] - a[1] - dy * t))
+    let (x, y) = (to[0] - a[0] - dx * t, to[1] - a[1] - dy * t);
+    (t, (x * x + y * y).sqrt())
 }
 
 fn distances(points: &[Point]) -> Vec<f64> {
@@ -271,14 +279,27 @@ fn distances(points: &[Point]) -> Vec<f64> {
 
 fn resample(received: &[[f32; 2]], curved: bool) -> Option<Vec<Point>> {
     const MIN_STEP_M: f64 = 1e-3;
-    let finite: Vec<Point> = received
-        .iter()
-        .map(|point| point.map(f64::from))
-        .filter(|point| point.iter().all(|c| c.is_finite()))
-        .collect();
     let apart = |a: Point, b: Point, least: f64| (a[0] - b[0]).hypot(a[1] - b[1]) >= least;
-    let mut points: Vec<Point> = Vec::with_capacity(finite.len());
-    for &point in &finite {
+    let on_field = |[x, y]: Point| {
+        (-OFF_FIELD_M..=FIELD_LENGTH_M + OFF_FIELD_M).contains(&x)
+            && (-OFF_FIELD_M..=FIELD_WIDTH_M + OFF_FIELD_M).contains(&y)
+    };
+    let mut plausible: Vec<Point> = Vec::with_capacity(received.len());
+    for point in received.iter().map(|point| point.map(f64::from)) {
+        if !point.iter().all(|c| c.is_finite()) {
+            continue;
+        }
+        let leaps = curved
+            && plausible
+                .last()
+                .is_some_and(|&last| apart(last, point, MOST_STEP_M));
+        if !on_field(point) || leaps {
+            break;
+        }
+        plausible.push(point);
+    }
+    let mut points: Vec<Point> = Vec::with_capacity(plausible.len());
+    for &point in &plausible {
         if points
             .last()
             .is_none_or(|&last| apart(point, last, STILL_M))
@@ -287,14 +308,17 @@ fn resample(received: &[[f32; 2]], curved: bool) -> Option<Vec<Point>> {
         }
     }
     // A robot that only jitters in place still has a path, so that it fades out as a stub
-    // rather than going and coming back with every update.
-    if let ([first], Some(&last)) = (&points[..], finite.last())
-        && apart(*first, last, MIN_STEP_M)
-    {
-        points.push(last);
+    // rather than going and coming back with every update. One that comes to a stop does so where
+    // the last point is.
+    if let Some(&last) = plausible.last() {
+        match points[..] {
+            [first] if apart(first, last, MIN_STEP_M) => points.push(last),
+            [_, .., ref mut end] => *end = last,
+            _ => {}
+        }
     }
     if curved && points.len() > 2 {
-        points = spline(without_backtrack(&points));
+        points = spline(&points);
     }
     let along = distances(&points);
     let length = along.last()?.min(MAX_LENGTH_M);
@@ -316,25 +340,6 @@ fn resample(received: &[[f32; 2]], curved: bool) -> Option<Vec<Point>> {
             })
             .collect(),
     )
-}
-
-/// From the last point near the start where the path turns back on itself.
-fn without_backtrack(points: &[Point]) -> &[Point] {
-    let mut along = 0.0;
-    let mut from = 0;
-    for k in 1..points.len() - 1 {
-        let [a, b, c] = [points[k - 1], points[k], points[k + 1]];
-        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
-        along += u[0].hypot(u[1]);
-        if along > BACKTRACK_M {
-            break;
-        }
-        let cos = (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-12);
-        if cos < BACKTRACK_COS {
-            from = k;
-        }
-    }
-    &points[from..]
 }
 
 /// A centripetal Catmull-Rom spline through at least two points, as far as the longest line.
@@ -478,9 +483,29 @@ mod tests {
             assert!(Centerline::new(points).is_none());
             assert!(Centerline::new_curved(points).is_none());
         }
-        let far = [[0.0, 0.0], [1e9, 0.0], [1e9, 1e9], [0.0, 1e9]];
-        assert!(line(&far).length() <= MAX_LENGTH_M + 1e-6);
-        assert!(Centerline::new_curved(&far).unwrap().length() <= MAX_LENGTH_M + 1e-6);
+        let snake: Vec<[f32; 2]> = (0..40)
+            .map(|i| [if i % 2 == 0 { 1.0 } else { 15.0 }, 1.0 + i as f32 * 0.1])
+            .collect();
+        assert!(line(&snake).length() <= MAX_LENGTH_M + 1e-6);
+    }
+
+    #[test]
+    fn a_garbled_prediction_ends_where_it_leaves_the_field_or_leaps() {
+        let garbled = [
+            [5.71, 4.0],
+            [5.8, 4.0],
+            [6.1, 3.9],
+            [-5.8e26, 0.0],
+            [5.68, 4.19],
+            [0.0, 472.5],
+        ];
+        let path = Centerline::new_curved(&garbled).unwrap();
+        assert!(path.length() < 0.5, "{}", path.length());
+        assert!(Centerline::new_curved(&[[0.0, 156.9], [0.0, 0.0], [5.0, 4.0]]).is_none());
+        let leap = Centerline::new_curved(&[[1.0, 1.0], [1.5, 1.0], [2.0, 1.0], [9.0, 1.0]]);
+        assert!((leap.unwrap().length() - 1.0).abs() < 0.05);
+        let across = Centerline::new(&[[1.0, 1.0], [15.0, 7.0]]).unwrap();
+        assert!(across.length() > 15.0);
     }
 
     #[test]
@@ -592,7 +617,7 @@ mod tests {
     fn a_replan_bends_from_where_it_starts_on_the_old_path_to_its_end() {
         let old = line(&[[0.0, 0.0], [5.0, 0.0]]);
         let new = line(&[[1.0, 0.1], [3.0, 2.0]]);
-        let origins = old.bend_into(&new, 0.9, old.length()).unwrap().origins;
+        let origins = old.bend_into(&new, 0.9, old.length(), 0.5).unwrap().origins;
         let first = origins[0];
         let last = origins[origins.len() - 1];
         assert!(
@@ -601,9 +626,10 @@ mod tests {
         );
         assert!((last[0] - 5.0).abs() < 1e-6, "{last:?}");
         assert!(origins.iter().all(|o| o[1].abs() < 1e-9));
-        let shorter = old.bend_into(&new, 0.9, 3.0).unwrap().origins;
+        let shorter = old.bend_into(&new, 0.9, 3.0, 0.5).unwrap().origins;
         assert!((shorter[shorter.len() - 1][0] - 3.0).abs() < 1e-6);
         let elsewhere = line(&[[2.0, 1.0], [4.0, 3.0]]);
-        assert!(old.bend_into(&elsewhere, 0.0, old.length()).is_none());
+        assert!(old.bend_into(&elsewhere, 0.0, old.length(), 0.5).is_none());
+        assert!(old.bend_into(&elsewhere, 0.0, old.length(), 1.5).is_some());
     }
 }

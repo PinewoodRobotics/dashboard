@@ -1,9 +1,9 @@
 //! The planned path: a wide, solid ribbon on the carpet, in its exact color because it is neither
 //! lit nor tone mapped. Its mesh stays where it is on the field; only where it starts moves with
-//! the robot. A rolling path bends into the next one, rebuilt every frame while it does; a route
-//! fades out before another fades in, so there is never more than one path to see. The inside of a
-//! sharp turn is the corner of a wide stroke, and around the tip of a U-turn the ribbon narrows,
-//! so no triangle is ever drawn inside out.
+//! the robot. A rolling path bends into the next one within a few frames, rebuilt while it does;
+//! a route fades out before another fades in, so there is never more than one path to see. The
+//! inside of a sharp turn is the corner of a wide stroke, and around the tip of a U-turn the ribbon
+//! narrows, so no triangle is ever drawn inside out.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -43,12 +43,16 @@ const WIDEN_M: f64 = 0.6;
 const STUB_M: f64 = 0.35;
 const STUB_FADE_S: f64 = 0.25;
 const APPEAR_S: f64 = 0.125;
-/// A rolling path has bent 95% of the way into the next after three times this next to the
-/// robot, and more slowly farther along, where each prediction swings more from the last.
-const BEND_S: f64 = 0.08;
-const BEND_S_PER_M: f64 = 0.08;
-const MOST_BEND_S: f64 = 0.3;
-const BENT: f64 = 1e-3;
+/// A rolling path has bent all the way into the next after this next to the robot, and a little
+/// later farther along, where each prediction swings more from the last; always before the next
+/// prediction comes 0.1 s later, so what is drawn is never a mix of older ones.
+const BEND_S: f64 = 0.06;
+const BEND_S_PER_M: f64 = 0.015;
+const MOST_BEND_S: f64 = 0.1;
+/// A rolling path that starts this far from the one drawn is one the robot has jumped to.
+const JUMP_M: f64 = 1.5;
+/// Less than a pixel at the robot.
+const REBUILD_M: f64 = 0.003;
 /// Faster than any robot, yet slow enough to see when the robot cuts a corner.
 const RETRACT_M_PER_S: f64 = 10.0;
 const SIGHT_POINT_EVERY_M: f64 = 0.25;
@@ -295,18 +299,17 @@ impl PathState {
     }
 
     fn step(&mut self, dt: f64, robot: Option<Pose>) {
-        self.ribbon.age += dt;
         if let Some(incoming) = self.waiting.take() {
             self.waiting = self.ribbon.take(incoming);
         }
+        self.ribbon.age += dt;
         let leaving = !self.wanted || self.waiting.is_some();
         let step = dt / APPEAR_S;
         self.ribbon.appear(if leaving { -step } else { step });
-        let Some(drawn) = self.ribbon.drawn_line() else {
-            return;
-        };
-        self.ribbon.follow(&drawn, robot, dt);
-        self.ribbon.rebuild(drawn);
+        if self.ribbon.bend() {
+            self.ribbon.follow(robot, dt);
+            self.ribbon.rebuild();
+        }
     }
 }
 
@@ -324,7 +327,11 @@ struct Ribbon {
     origins: Vec<Point>,
     /// Seconds since `line` changed.
     age: f64,
-    built: bool,
+    drawn: Option<Centerline>,
+    /// Whether `drawn` is `line`.
+    settled: bool,
+    /// The points of `drawn` that the mesh was last built from.
+    built: Option<Vec<Point>>,
     mesh: Option<Mesh>,
     travelled: f64,
     start: Option<f64>,
@@ -346,7 +353,7 @@ impl Ribbon {
 
     /// Shows `incoming` in place of the line, or returns it if the line has to fade out first.
     fn take(&mut self, incoming: Incoming) -> Option<Incoming> {
-        let Some(drawn) = self.drawn_line().filter(|_| self.presence > 0.0) else {
+        let Some(drawn) = self.drawn.as_ref().filter(|_| self.presence > 0.0) else {
             self.presence = 0.0;
             self.remaining = 1.0;
             self.set_line(incoming, None);
@@ -356,7 +363,8 @@ impl Ribbon {
             return Some(incoming);
         }
         let (start, travelled) = (self.start, self.travelled);
-        let Some(bend) = drawn.bend_into(&incoming.line, start.unwrap_or(0.0), self.end()) else {
+        let Some(bend) = drawn.bend_into(&incoming.line, start.unwrap_or(0.0), self.end(), JUMP_M)
+        else {
             return Some(incoming);
         };
         let start = start.map(|start| bend.along_new(start));
@@ -373,26 +381,24 @@ impl Ribbon {
         self.line = Some(line);
         self.rolling = rolling;
         self.age = 0.0;
-        self.built = false;
+        self.settled = false;
         self.travelled = 0.0;
         self.start = None;
     }
 
-    fn is_bent(&self) -> bool {
-        drift(MOST_BEND_S, self.age) == 0.0
-    }
-
-    /// How much of the way from where a point `along` the line was drawn before it has yet to go.
-    fn drift_at(&self, along: f64) -> f64 {
-        drift((BEND_S + BEND_S_PER_M * along).min(MOST_BEND_S), self.age)
-    }
-
-    /// Partway from where the line was drawn before to where it is going, measured along as the
-    /// line is.
-    fn drawn_line(&self) -> Option<Centerline> {
-        let line = self.line.as_ref()?;
-        if self.is_bent() {
-            return Some(line.clone());
+    /// Moves `drawn` on from where `line` was drawn before toward where it is going, measured
+    /// along as the line is. False without a line.
+    fn bend(&mut self) -> bool {
+        let Some(line) = &self.line else {
+            self.drawn = None;
+            return false;
+        };
+        if self.age >= MOST_BEND_S {
+            if !self.settled {
+                self.drawn = Some(line.clone());
+                self.settled = true;
+            }
+            return true;
         }
         let points = line
             .points
@@ -400,18 +406,22 @@ impl Ribbon {
             .zip(&self.origins)
             .zip(&line.along)
             .map(|((point, origin), &along)| {
-                let drift = self.drift_at(along);
-                [0, 1].map(|i| point[i] + (origin[i] - point[i]) * drift)
+                let left = drift(along, self.age);
+                [0, 1].map(|i| point[i] + (origin[i] - point[i]) * left)
             })
             .collect();
-        Some(Centerline::measured(points, line.along.clone()))
+        self.drawn = Some(Centerline::measured(points, line.along.clone()));
+        true
     }
 
     fn appear(&mut self, change: f64) {
         self.presence = (self.presence + change).clamp(0.0, 1.0);
     }
 
-    fn follow(&mut self, line: &Centerline, robot: Option<Pose>, dt: f64) {
+    fn follow(&mut self, robot: Option<Pose>, dt: f64) {
+        let Some(line) = &self.drawn else {
+            return;
+        };
         if let Some(robot) = robot {
             self.travelled = match self.start {
                 Some(_) => line.follow(self.travelled, robot),
@@ -438,10 +448,20 @@ impl Ribbon {
         self.remaining = (self.remaining + change).clamp(0.0, 1.0);
     }
 
-    fn rebuild(&mut self, drawn: Centerline) {
-        if !self.built {
-            self.mesh = Some(mesh(&drawn));
-            self.built = self.is_bent();
+    fn rebuild(&mut self) {
+        let Some(drawn) = &self.drawn else {
+            return;
+        };
+        let moved = self.built.as_ref().is_none_or(|built| {
+            built.len() != drawn.points.len()
+                || built
+                    .iter()
+                    .zip(&drawn.points)
+                    .any(|(a, b)| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) > REBUILD_M)
+        });
+        if moved {
+            self.mesh = Some(mesh(drawn));
+            self.built = Some(drawn.points.clone());
         }
     }
 
@@ -459,9 +479,9 @@ impl Ribbon {
     }
 }
 
-fn drift(bend_s: f64, age: f64) -> f64 {
-    let left = (-age / bend_s).exp();
-    if left < BENT { 0.0 } else { left }
+/// How much of the way from where a point `along` the line was drawn before it has yet to go.
+fn drift(along: f64, age: f64) -> f64 {
+    1.0 - (age / (BEND_S + BEND_S_PER_M * along).min(MOST_BEND_S)).min(1.0)
 }
 
 fn fade(start: f64, end: f64) -> f64 {
@@ -656,7 +676,7 @@ mod tests {
     }
 
     fn drawn(state: &PathState) -> (f64, Point, Point) {
-        let line = state.ribbon.drawn_line().unwrap();
+        let line = state.ribbon.drawn.clone().unwrap();
         let start = line.at(state.ribbon.start.unwrap_or(0.0));
         let end = line.points[line.points.len() - 1];
         (state.ribbon.presence * state.ribbon.remaining, start, end)
@@ -894,21 +914,84 @@ mod tests {
     }
 
     #[test]
-    fn a_far_end_that_jumps_with_every_replan_glides() {
+    fn a_far_end_that_jumps_with_every_replan_swings_over_before_the_next() {
         let mut state = PathState::default();
         let ends = [[4.0, 0.75], [4.0, -0.75]];
         let mut before: Option<Point> = None;
         for update in 0..30 {
-            state.set_points(&[[1.0, 0.0], [2.0, 0.0], ends[update % 2]], true);
+            let wanted = ends[update % 2];
+            state.set_points(&[[1.0, 0.0], [2.0, 0.0], wanted], true);
             for _ in 0..6 {
                 state.step(1.0 / 60.0, robot(1.0, 0.0));
                 let (_, _, end) = drawn(&state);
                 if let Some(before) = before.filter(|_| update > 0) {
                     let moved = (end[0] - before[0]).hypot(end[1] - before[1]);
-                    assert!(moved < 0.12, "the end moved {moved} m in a frame");
+                    assert!(moved < 0.5, "the end moved {moved} m in a frame");
                 }
                 before = Some(end);
             }
+            let [x, y] = before.unwrap();
+            let off = (x - f64::from(wanted[0])).hypot(y - f64::from(wanted[1]));
+            assert!(off < 1e-3, "{update}: {off} m short of the newest end");
         }
+    }
+
+    #[test]
+    fn a_reversal_swings_straight_over_to_the_new_path() {
+        let mut state = PathState::default();
+        state.set_points(&[[3.0, 2.0], [4.0, 2.0], [5.0, 2.0], [6.0, 2.0]], true);
+        run(&mut state, 0.3, robot(3.0, 2.0));
+        state.set_points(&[[3.0, 2.0], [2.6, 2.0], [2.0, 2.05], [1.0, 2.1]], true);
+        for _ in 0..6 {
+            state.step(1.0 / 60.0, robot(3.0, 2.0));
+            assert_eq!(drawn(&state).0, 1.0);
+        }
+        let (_, start, end) = drawn(&state);
+        assert!((end[0] - 1.0).hypot(end[1] - 2.1) < 1e-3, "{end:?}");
+        assert!(start[0] < 3.0, "{start:?}");
+    }
+
+    #[test]
+    fn a_path_that_starts_beside_the_one_drawn_bends_into_it() {
+        let mut state = PathState::default();
+        state.set_points(&[[1.0, 1.0], [2.0, 1.0], [3.0, 1.0], [4.0, 1.0]], true);
+        run(&mut state, 0.3, robot(1.0, 1.0));
+        state.set_points(&[[1.6, 1.9], [2.6, 1.9], [3.6, 1.9], [4.6, 1.9]], true);
+        for _ in 0..6 {
+            state.step(1.0 / 60.0, robot(1.6, 1.9));
+            assert_eq!(drawn(&state).0, 1.0);
+        }
+        assert!(state.waiting.is_none());
+    }
+
+    #[test]
+    fn a_path_that_grows_out_of_a_standing_robot_starts_under_it() {
+        let mut state = PathState::default();
+        state.set_points(&[[2.0, 2.0], [2.2, 2.0]], true);
+        run(&mut state, 0.5, robot(2.0, 2.0));
+        state.set_points(&[[2.0, 2.0], [2.5, 2.0], [3.2, 2.1], [4.0, 2.4]], true);
+        for _ in 0..12 {
+            state.step(1.0 / 60.0, robot(2.0, 2.0));
+            let start = drawn(&state).1;
+            assert!(
+                robot(2.0, 2.0).unwrap().distance_to(start) < 0.0,
+                "{start:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_that_only_jitters_is_built_once() {
+        let mut state = PathState::default();
+        let mut builds = 0;
+        for frame in 0..60 {
+            if frame % 6 == 0 {
+                let jitter = if frame % 12 == 0 { 0.0 } else { 0.001 };
+                state.set_points(&[[2.0, 2.0], [3.0, 2.0 + jitter], [4.0, 2.5]], true);
+            }
+            state.step(1.0 / 60.0, robot(2.0, 2.0));
+            builds += usize::from(state.ribbon.mesh.take().is_some());
+        }
+        assert_eq!(builds, 1);
     }
 }
