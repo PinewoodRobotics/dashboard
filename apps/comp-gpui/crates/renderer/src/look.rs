@@ -93,6 +93,11 @@ pub fn tape_color(cad: Color) -> Option<([u8; 3], u8)> {
     }
 }
 
+/// The feet of the guardrails, which stand where one section of them meets the next.
+pub fn is_rail_foot(cad: Color) -> bool {
+    matches!(paint(cad), Paint::Neutral(light) if light > 0.65 && light < 0.75)
+}
+
 /// The tape that holds the structures down on the carpet.
 pub fn is_hook_tape(cad: Color) -> bool {
     matches!(paint(cad), Paint::Neutral(light) if light > 0.35 && light < 0.45)
