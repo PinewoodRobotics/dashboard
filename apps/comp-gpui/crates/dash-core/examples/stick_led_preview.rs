@@ -2,6 +2,8 @@
 //! and a contact sheet, to judge the look before driving real sticks:
 //! `cargo run --release -p dash-core --example stick_led_preview -- [--out DIR] [--photo PNG] [--hz N]`
 //! `--hz` ticks the engine at that rate and holds each frame, as the stick link would.
+//! `--transitions` instead renders each way into HUMAN as a GIF and a strip, from the frames the
+//! stick backend would send.
 
 use std::f32::consts::PI;
 use std::io::Write;
@@ -9,6 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use dash_core::dash::{DriveState, Link};
+use dash_core::flightstick::backend::{LedBackend, LedSetFrames, Pacing, Scene as LedScene};
 use dash_core::stick_led::color::{linear_to_srgb, srgb_to_linear};
 use dash_core::stick_led::geometry::{LEFT_BUTTONS, RIGHT_BUTTONS};
 use dash_core::stick_led::{
@@ -724,12 +727,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = root.join("models/stick-led-preview");
     let mut photo_path = root.join("../../.specs/flightstick/led-map.png");
     let mut hz = FPS;
+    let mut transitions = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("--out DIR")?),
             "--photo" => photo_path = PathBuf::from(args.next().ok_or("--photo PNG")?),
             "--hz" => hz = args.next().ok_or("--hz N")?.parse()?,
+            "--transitions" => transitions = true,
             _ => return Err(format!("unknown argument {a}").into()),
         }
     }
@@ -751,6 +756,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let glow = Glow::new();
     let encoder = Encoder::new();
+    if transitions {
+        return render_transitions(&out, &base, &glow, &encoder, &font);
+    }
     let drive = Drive::new();
     let roles = [StickRole::Rotation, StickRole::Driving];
     let mut engines = roles.map(StickLedEngine::new);
@@ -919,5 +927,283 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sheet_path = out.join("stick-leds-contact-sheet.png");
     sheet.save_png(&sheet_path)?;
     println!("{}\n{}", mp4.display(), sheet_path.display());
+    Ok(())
+}
+
+struct Change {
+    file: &'static str,
+    caption: &'static str,
+    before: DriveState,
+    link: Link,
+    role: StickRole,
+    push: [f32; 2],
+    twist: f32,
+    lasts: f64,
+}
+
+const CHANGES: [Change; 6] = [
+    Change {
+        file: "enable",
+        caption: "Enabled into HUMAN",
+        before: DriveState::Parked,
+        link: Link::Live,
+        role: StickRole::Driving,
+        push: [0.0, 0.0],
+        twist: 0.0,
+        lasts: 0.6,
+    },
+    Change {
+        file: "takeover-fsd",
+        caption: "Takeover from FSD, stick pushed forward and right",
+        before: DriveState::Fsd,
+        link: Link::Live,
+        role: StickRole::Driving,
+        push: [0.55, 0.55],
+        twist: 0.0,
+        lasts: 0.6,
+    },
+    Change {
+        file: "auto-to-teleop",
+        caption: "AUTO straight to HUMAN",
+        before: DriveState::Auto,
+        link: Link::Live,
+        role: StickRole::Driving,
+        push: [0.0, 0.0],
+        twist: 0.0,
+        lasts: 0.6,
+    },
+    Change {
+        file: "hold-to-human",
+        caption: "HOLD (between AUTO and teleop) to HUMAN",
+        before: DriveState::Hold,
+        link: Link::Live,
+        role: StickRole::Driving,
+        push: [0.0, 0.0],
+        twist: 0.0,
+        lasts: 0.6,
+    },
+    Change {
+        file: "takeover-twist",
+        caption: "Takeover from FSD on the rotation stick, twisted left",
+        before: DriveState::Fsd,
+        link: Link::Live,
+        role: StickRole::Rotation,
+        push: [0.0, 0.0],
+        twist: -0.6,
+        lasts: 0.6,
+    },
+    Change {
+        file: "link-restored",
+        caption: "Link restored while enabled in HUMAN: the connect sequence",
+        before: DriveState::Human,
+        link: Link::NoLink,
+        role: StickRole::Driving,
+        push: [0.0, 0.0],
+        twist: 0.0,
+        lasts: 1.8,
+    },
+];
+
+const CHANGE_AT: f64 = 4.0;
+const LEAD_S: f64 = 0.4;
+const TAIL_S: f64 = 0.6;
+const GIF_FPS: f64 = 30.0;
+const GIF_SCALE: f32 = 0.5;
+const STRIP_AGES: [f64; 9] = [-0.1, 0.0, 0.067, 0.133, 0.2, 0.3, 0.4, 0.5, 0.6];
+const STRIP_SCALE: f32 = 0.27;
+
+fn change_input(c: &Change, t: f64) -> StickInput {
+    let after = t >= CHANGE_AT;
+    let mut controls = StickControls::default();
+    if after {
+        controls.axes[0] = c.push[0];
+        controls.axes[1] = -c.push[1];
+        controls.axes[2] = c.twist;
+    }
+    StickInput {
+        now_s: t,
+        link: if after { Link::Live } else { c.link },
+        drive: Some(if after { DriveState::Human } else { c.before }),
+        is_red: Some(false),
+        motion: Some(RobotMotion {
+            vx: 2.0,
+            vy: 0.8,
+            heading: 0.4,
+            omega: 1.2,
+        }),
+        controls,
+    }
+}
+
+fn stick_frames(c: &Change, times: &[f64]) -> Vec<StickLeds> {
+    let mut engine = StickLedEngine::new(c.role);
+    let mut backend = LedSetFrames::default();
+    let mut shown: StickLeds = [Default::default(); LED_COUNT];
+    let mut out = Vec::new();
+    let mut tick = 0u64;
+    for &want in times {
+        loop {
+            let t = tick as f64 * 0.004;
+            if t > want + 1e-9 {
+                break;
+            }
+            let input = change_input(c, t);
+            let animated = engine.tick(&input);
+            let still = engine.still();
+            let settling = engine.settling();
+            let enabled = input.drive.is_some_and(DriveState::is_enabled);
+            let reports = backend.tick(&LedScene {
+                now_s: t,
+                enabled,
+                drive: input.drive,
+                animated: &animated,
+                still: &still,
+                settling,
+            });
+            if !reports.is_empty() {
+                shown = match Pacing::of(enabled, input.drive, settling) {
+                    Pacing::Animate { .. } => animated,
+                    Pacing::Settling { .. } | Pacing::Still => still,
+                };
+            }
+            tick += 1;
+        }
+        out.push(shown);
+    }
+    out
+}
+
+fn panel_pixmap(base: &[[f32; 3]], glow: &Glow, encoder: &Encoder, leds: &StickLeds) -> Pixmap {
+    let mut panel = vec![[0.0f32; 3]; PANEL_W * PANEL_H];
+    render_panel(base, glow, leds, &mut panel);
+    let mut pixmap = Pixmap::new(PANEL_W as u32, PANEL_H as u32).unwrap();
+    for (o, p) in pixmap.data_mut().chunks_exact_mut(4).zip(&panel) {
+        o.copy_from_slice(&[
+            encoder.encode(p[0]),
+            encoder.encode(p[1]),
+            encoder.encode(p[2]),
+            255,
+        ]);
+    }
+    pixmap
+}
+
+fn scaled(src: &Pixmap, scale: f32, x: f32, y: f32, onto: &mut Pixmap) {
+    onto.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        },
+        Transform::from_row(scale, 0.0, 0.0, scale, x, y),
+        None,
+    );
+}
+
+fn render_transitions(
+    out: &std::path::Path,
+    base: &[[f32; 3]],
+    glow: &Glow,
+    encoder: &Encoder,
+    font: &Font,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (gw, gh) = (
+        (PANEL_W as f32 * GIF_SCALE) as u32,
+        (PANEL_H as f32 * GIF_SCALE) as u32 + 40,
+    );
+    for c in &CHANGES {
+        let span = LEAD_S + c.lasts + TAIL_S;
+        let n = (span * GIF_FPS).round() as usize;
+        let times: Vec<f64> = (0..n)
+            .map(|i| CHANGE_AT - LEAD_S + i as f64 / GIF_FPS)
+            .collect();
+        let frames = stick_frames(c, &times);
+
+        let gif = out.join(format!("{}.gif", c.file));
+        let mut ffmpeg = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-s",
+            ])
+            .arg(format!("{gw}x{gh}"))
+            .args(["-r", &format!("{GIF_FPS}"), "-i", "-", "-vf"])
+            .arg("split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a")
+            .args(["-loop", "0"])
+            .arg(&gif)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut pipe = ffmpeg.stdin.take().unwrap();
+        for (t, leds) in times.iter().zip(&frames) {
+            let mut frame = Pixmap::new(gw, gh).unwrap();
+            frame.fill(tiny_skia::Color::from_rgba8(12, 12, 14, 255));
+            let panel = panel_pixmap(base, glow, encoder, leds);
+            scaled(&panel, GIF_SCALE, 0.0, 40.0, &mut frame);
+            font.text(&mut frame, c.caption, 8.0, 17.0, 12.0, [235, 235, 240, 255]);
+            let age = t - CHANGE_AT;
+            let label = if age < -1e-9 {
+                format!("{:+.2} s, before", age)
+            } else {
+                format!("{:+.2} s after the change", age.abs())
+            };
+            font.text(&mut frame, &label, 8.0, 34.0, 12.0, [160, 160, 170, 255]);
+            pipe.write_all(frame.data())?;
+        }
+        drop(pipe);
+        if !ffmpeg.wait()?.success() {
+            return Err("ffmpeg failed".into());
+        }
+
+        let ages: Vec<f64> = STRIP_AGES
+            .iter()
+            .copied()
+            .chain(
+                (c.lasts > 0.6)
+                    .then_some([0.9, 1.2, 1.5, 1.8])
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect();
+        let strip_times: Vec<f64> = ages.iter().map(|a| CHANGE_AT + a).collect();
+        let strip_frames = stick_frames(c, &strip_times);
+        let (tw, th) = (
+            (PANEL_W as f32 * STRIP_SCALE) as u32,
+            (PANEL_H as f32 * STRIP_SCALE) as u32,
+        );
+        let top = 52;
+        let mut strip = Pixmap::new(tw * ages.len() as u32, th + top).unwrap();
+        strip.fill(tiny_skia::Color::from_rgba8(12, 12, 14, 255));
+        font.text(&mut strip, c.caption, 8.0, 20.0, 15.0, [235, 235, 240, 255]);
+        for (k, (age, leds)) in ages.iter().zip(&strip_frames).enumerate() {
+            let x = (k as u32 * tw) as f32;
+            let panel = panel_pixmap(base, glow, encoder, leds);
+            scaled(&panel, STRIP_SCALE, x, top as f32, &mut strip);
+            let label = if *age < 0.0 {
+                "before".to_string()
+            } else if *age == 0.0 {
+                "change tick".to_string()
+            } else {
+                format!("+{:.0} ms", age * 1e3)
+            };
+            font.text(
+                &mut strip,
+                &label,
+                x + 8.0,
+                44.0,
+                13.0,
+                [170, 170, 180, 255],
+            );
+        }
+        let png = out.join(format!("{}-strip.png", c.file));
+        strip.save_png(&png)?;
+        println!("{}\n{}", gif.display(), png.display());
+    }
     Ok(())
 }
