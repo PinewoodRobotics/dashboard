@@ -292,6 +292,8 @@ painted and the display's refresh interval, and the renderer moves its next fram
 0.5 ms each, until they are ready 5.2 ms before the paint that shows them (`pace.rs`), or half a
 refresh on a display that refreshes faster. It draws no more often than the display refreshes, and
 learns the display's true rate from the paints, since Windows says 59 Hz of a 59.94 Hz display.
+When it misses two paints within a second, on a busy computer, it draws two frames for every refresh
+of a 60 Hz display for 5 s, so that a late one has another to stand in for it.
 Once nothing in the scene has changed for 2 s it draws only every 0.5 s, until something does, which
 it draws at once. Its clock is not the display's: without this the two drifted against each other,
 and while frames landed near a paint they alternately missed it and doubled up, so one frame was

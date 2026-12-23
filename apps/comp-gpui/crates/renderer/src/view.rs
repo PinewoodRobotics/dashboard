@@ -34,6 +34,10 @@ const HELD_FOR: Duration = Duration::from_millis(500);
 /// refreshes. The GPU has slowed down by then and frames run late, so that a paint may need the
 /// one before.
 const HURRY: Duration = Duration::from_secs(1);
+/// Two paints missed within this long mean that something else keeps the computer busy, and a view
+/// draws as often as it was asked to for a while, so that a late frame has another to stand in.
+const STRAINED_WITHIN: Duration = Duration::from_secs(1);
+const STRAINED_FOR: Duration = Duration::from_secs(5);
 const WORK_GAIN: f64 = 0.05;
 /// Both ends are read off the wall clock, which runs on while the computer sleeps.
 const MAX_WORK: Duration = Duration::from_millis(100);
@@ -73,6 +77,8 @@ pub struct View {
     hurried_until: Option<Instant>,
     /// The newest frame painted.
     painted: u64,
+    painted_at: Instant,
+    missed_at: Option<Instant>,
     /// The first frame whose place says where the next ones will land. One drawn at a wake is out
     /// of turn, and one of a scene that holds still takes longer, as the GPU slows down.
     in_step_from: u64,
@@ -133,6 +139,8 @@ impl View {
             woken: None,
             hurried_until: None,
             painted: 0,
+            painted_at: now,
+            missed_at: None,
             in_step_from: 0,
             held: 0,
             work: Duration::ZERO,
@@ -210,6 +218,8 @@ impl View {
             self.ring.ack(slot, seq);
             if let Some(painted) = painted {
                 self.painted = seq;
+                let since = now.saturating_duration_since(self.painted_at);
+                self.painted_at = now;
                 let refresh = painted
                     .refresh_us
                     .filter(|&us| us > 0)
@@ -219,6 +229,7 @@ impl View {
                     self.lock = PaintLock::default();
                 }
                 if seq >= self.in_step_from {
+                    self.look_for_strain(now, since);
                     self.lock.painted(painted, self.period(now));
                     let work = Duration::from_micros(self.work_us.load(Ordering::Relaxed));
                     let work = work.min(MAX_WORK);
@@ -227,6 +238,19 @@ impl View {
                     self.align(now);
                 }
             }
+        }
+    }
+
+    /// `since` is how long ago the paint before the one at `now` was.
+    fn look_for_strain(&mut self, now: Instant, since: Duration) {
+        let refreshes = since.as_secs_f64() / self.refresh.unwrap_or(since).as_secs_f64();
+        // After more, the window was covered or the scene held still.
+        if !(1.5..4.0).contains(&refreshes) {
+            return;
+        }
+        let before = self.missed_at.replace(now);
+        if before.is_some_and(|before| now < before + STRAINED_WITHIN) {
+            self.hurried_until = self.hurried_until.max(Some(now + STRAINED_FOR));
         }
     }
 
@@ -501,6 +525,30 @@ mod tests {
             view.advance(view.next_due);
             assert_eq!(view.next_due - end, refresh.mul_f64(periods + 1.0));
         }
+    }
+
+    #[test]
+    fn a_view_that_misses_paints_draws_spare_frames_for_a_while() {
+        let refresh = Duration::from_micros(16_667);
+        let hurries_after = |gaps: &[u32]| {
+            let (mut view, start) = view();
+            view.fps = 120;
+            let painted = Painted {
+                waited_us: 5_200,
+                refresh_us: Some(16_667),
+            };
+            let mut now = start;
+            for (seq, gap) in (1..).zip(gaps) {
+                now += refresh * *gap;
+                view.ack(now, 0, 0, seq, Some(painted));
+            }
+            assert_eq!(view.period(now + STRAINED_FOR), refresh);
+            view.period(now) < refresh
+        };
+        assert!(!hurries_after(&[1, 1, 1, 1]));
+        assert!(!hurries_after(&[1, 2, 1, 1]));
+        assert!(hurries_after(&[1, 2, 1, 2]));
+        assert!(!hurries_after(&[1, 30, 1, 30]), "held still, not late");
     }
 
     #[test]
