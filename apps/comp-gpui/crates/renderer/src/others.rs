@@ -1,7 +1,7 @@
-//! The other robots on the field: low pucks at bumper size in their alliance colour, each on a
-//! soft halo as wide as its position is uncertain. All of them are two draws, the halos on the
-//! carpet under the path and the pucks over it, from one mesh each that holds every slot; where
-//! each robot is and how it looks lives in one uniform.
+//! The other robots on the field: low dark pucks at bumper size with bumpers in their alliance
+//! colour, each on a soft halo as wide as its position is uncertain. All of them are two draws,
+//! the halos on the carpet under the path and the pucks over it, from one mesh each that holds
+//! every slot; where each robot is and how it looks lives in one uniform.
 
 use std::f64::consts::FRAC_PI_2;
 
@@ -50,17 +50,18 @@ const OPACITY_AT_NONE: f64 = 0.4;
 const OPACITY_UNKNOWN: f64 = 0.7;
 const OUTLINE_BELOW: f32 = 0.5;
 
-const RED: [u8; 3] = [0xd8, 0x6a, 0x6e];
-const BLUE: [u8; 3] = [0x7f, 0x9c, 0xd8];
-const GREY: [u8; 3] = [0x9a, 0xa0, 0xa7];
+/// The bumpers, in the colors of the field's own red and blue parts.
+const RED: [u8; 3] = [0xb4, 0x46, 0x40];
+const BLUE: [u8; 3] = [0x48, 0x6c, 0xbc];
+const GREY: [u8; 3] = [0x8e, 0x93, 0x9a];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 struct SlotUniform {
     /// World x and z, yaw, scale.
     place: Vec4,
-    /// Opacity, fill (0 is an outline only), roundness, heading wedge.
+    /// Opacity, fill (0 is an outline on a faint body), roundness, heading wedge.
     look: Vec4,
-    /// Linear colour, coasting.
+    /// Linear alliance colour, coasting.
     tint: Vec4,
     /// Halo reach in meters, contact.
     extra: Vec4,

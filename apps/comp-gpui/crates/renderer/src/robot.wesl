@@ -4,67 +4,72 @@ import bevy_pbr::render::{
     mesh_functions::get_tag,
     mesh_view_bindings::view,
     pbr_bindings,
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
-import package::renderer::look::{CARPET_Y, KEY_DIRECTION, from_srgb, height_under_robot, light};
+import package::renderer::look::{CARPET_Y, KEY_DIRECTION, clay, from_srgb, height_under_robot, tone_mapped};
 
-const AMBIENT = 0.45;
+// Parts low on the robot see little sky, the more so on the carpet.
+const LOWEST = 0.5;
+const LOWEST_PARKED = 0.8;
+const FULLY_OPEN_M = 0.35;
+// Everything inside the bumper is lit as if it faced up a little more than it does, which keeps
+// the light on its many small faces and holes from turning into speckle.
+const INNER_PARTS_FLATTENED = 0.1;
 const SHINE = 0.08;
 const SHINE_POWER = 24.0;
-// Parts low in the frame get little light.
-const LOWEST = 0.45;
-const FULLY_LIT_M = 0.35;
 
-// The mesh tag holds the sRGB color to drive in, how much of the driving look shows (0 to 127)
-// in bits 24 to 30, and whether the part is a bumper in bit 31.
-fn driving_color(tag: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    var color = from_srgb(unpack4x8unorm(tag).rgb) * light(normal, AMBIENT);
-    if tag >> 31u == 0u {
-        let height = position.y - CARPET_Y - height_under_robot(position.xz);
-        color *= mix(LOWEST, 1.0, smoothstep(0.0, FULLY_LIT_M, height));
+// `light` is how open to the sky the robot stands and how much key light reaches it. The
+// bumper's top shows its own color in full light.
+fn clay_color(albedo: vec3<f32>, is_bumper: bool, driving: f32, light: vec2<f32>, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    if is_bumper {
+        let top = clay(vec3(1.0), vec3(0.0, 1.0, 0.0), 1.0, 1.0);
+        return tone_mapped(clay(albedo / top, normal, light.x, light.y));
     }
+    let height = position.y - CARPET_Y - height_under_robot(position.xz);
+    let open = light.x * mix(mix(LOWEST_PARKED, LOWEST, driving), 1.0, smoothstep(0.0, FULLY_OPEN_M, height));
+    let shading = normalize(mix(normal, vec3(0.0, 1.0, 0.0), INNER_PARTS_FLATTENED));
     let halfway = normalize(normalize(view.world_position - position) + KEY_DIRECTION);
-    return color + SHINE * pow(max(dot(normal, halfway), 0.0), SHINE_POWER);
+    let shine = SHINE * light.y * pow(max(dot(shading, halfway), 0.0), SHINE_POWER);
+    return tone_mapped(clay(albedo, shading, open, light.y) + shine);
 }
 
-// An opaque part's alpha is how much of the robot shows, which `robot_look.rs` sets.
-fn shown(instance_index: u32) -> f32 {
+struct Paint {
+    base: vec4<f32>,
+    light: vec2<f32>,
+}
+
+fn paint(instance_index: u32) -> Paint {
     let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     @if(BINDLESS)
-    let color = pbr_bindings::material_array[material_indices[slot].material].base_color;
+    let material = pbr_bindings::material_array[material_indices[slot].material];
     @else
-    let color = pbr_bindings::material.base_color;
-    return color.a;
+    let material = pbr_bindings::material;
+    return Paint(material.base_color, material.emissive.rg);
 }
 
 fn dissolve_threshold(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
 }
 
+// The mesh tag holds the sRGB color to drive in, how far the view is from parked to driving (0 to
+// 127) in bits 24 to 30, and whether the part is a bumper in bit 31. An opaque part's alpha is how
+// much of the robot shows and its emissive color the light where it stands, which
+// `robot_look.rs` sets.
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    let paint = paint(in.instance_index);
     @if(!GLASS)
-    if dissolve_threshold(in.position.xy) >= shown(in.instance_index) {
+    if dissolve_threshold(in.position.xy) >= paint.base.a {
         discard;
     }
     let tag = get_tag(in.instance_index);
     let driving = f32((tag >> 24u) & 127u) / 127.0;
-    var color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    @if(GLASS)
-    color.a = pbr_input_from_standard_material(in, is_front).material.base_color.a;
-
-    if driving < 1.0 {
-        let parked = pbr_input_from_standard_material(in, is_front);
-        color = main_pass_post_lighting_processing(parked, apply_pbr_lighting(parked));
-    }
-    if driving > 0.0 {
-        let normal = normalize(in.world_normal) * select(-1.0, 1.0, is_front);
-        color = vec4(mix(color.rgb, driving_color(tag, in.world_position.xyz, normal), driving), color.a);
-    }
+    let albedo = mix(paint.base.rgb, from_srgb(unpack4x8unorm(tag).rgb), driving);
+    let normal = normalize(in.world_normal) * select(-1.0, 1.0, is_front);
     var out: FragmentOutput;
-    out.color = color;
+    out.color = vec4(clay_color(albedo, tag >> 31u != 0u, driving, paint.light, in.world_position.xyz, normal), 1.0);
+    @if(GLASS)
+    out.color.a = paint.base.a;
     return out;
 }
