@@ -642,6 +642,9 @@ fn turn(a: Point, b: Point, c: Point) -> f64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
+#[cfg(all(test, unix))]
+mod replay;
+
 #[cfg(test)]
 mod tests {
     use super::*;
