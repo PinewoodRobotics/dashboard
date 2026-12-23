@@ -33,11 +33,11 @@ started again; if it or the models are missing, a small note says so and the res
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by
   `crates/app/src/chime.rs` (NSSound on macOS, PlaySound on Windows); `--mute` turns it off and
   `cargo run -p dash-core --example chime_wav -- DIR` writes both as WAV files.
-- **Models** are not in git. The default is the lighter set, `models/light/robot-close.glb` (parked
-  or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`. A packaged build looks
-  for the same three files in `models` beside the executable, or in the app's `Contents/Resources/models`,
-  before `models/light`. `PWRUP_MODELS=original`, or no light set, uses comp-godot's merged
-  originals; `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
+- **Models** are not in git. The set is `models/light/robot-close.glb` (parked or near),
+  `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`; the robot is the team's 2026 robot
+  as it ran at CalGames. A packaged build looks for the same three files in `models` beside the
+  executable, or in the app's `Contents/Resources/models`, before `models/light`.
+  `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
 - **Displays**: each window covers the display of exactly its size, or the one Settings > Visual's
   HUD Display and Touchscreen Display name. `--hud-display=N` (counting from 1) or
   `--hud-display=NAME` (part of the display's name, e.g. `sidecar` for an iPad) puts the HUD on
@@ -154,9 +154,9 @@ path-overview GIFs or `apps/comp-godot/data`:
   prerelease and move its tag to the pushed commit.
 
 CI gets the models from the
-[comp-gpui-models-v1](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v1)
-release (`gh release download comp-gpui-models-v1 -D models/light` fetches them for a checkout).
-New models go in a new release, `comp-gpui-models-v2` with the same three file names, and
+[comp-gpui-models-v2](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v2)
+release (`gh release download comp-gpui-models-v2 -D models/light` fetches them for a checkout).
+New models go in a new release, `comp-gpui-models-v3` with the same three file names, and
 `MODELS_TAG` in the workflow then names it. The Windows zips are built and packaged in CI but not
 run there.
 
@@ -173,7 +173,6 @@ run there.
 | `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages, for the spike shell and the renderer examples; neither the dashboard nor the renderer library depends on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
-| `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased`, and builds the shaders once, on a background thread from launch, for all windows |
 | `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)) |
 | `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s, and the platform starts that shader build |
@@ -182,8 +181,6 @@ run there.
 
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
-# Robot-Full.glb requires KHR_draco_mesh_compression, which Godot's GLTFDocument cannot read.
-(cd tools/models && npm ci && node decode.mjs)        # -> models/Robot-Full.glb (156 MiB, not in git)
 cargo build --release -p host -p godot-bridge -p godot-launch-hook
 target/release/host                                    # spike layout: robot view, minimap inset, drawer
 target/release/host --kiosk                            # robot view at exactly 1920x515 device px
@@ -195,11 +192,9 @@ directory (`target/debug` for a debug host, `target/release` for a release one) 
 `godot/bin/` before launching Godot, so build them with the same profile as the host. It runs
 Godot's import pass when the project's scripts are newer than its class cache.
 
-Models default to `models/Robot-Full.glb` and `../comp/cad-assets/field-2026.glb`, loaded at
-runtime with GLTFDocument (the field's staged Fuel nodes are dropped, as in the web minimap).
-`PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` point elsewhere, for example at comp-godot's merged
-build (`apps/comp-godot/tools/assets/build_models.mjs`, which writes
-`apps/comp-godot/assets/models/{robot,field}.glb`). `GODOT_BIN` overrides
+Models default to `models/light/robot-close.glb` and `../comp/cad-assets/field-2026.glb`, loaded
+at runtime with GLTFDocument (the field's staged Fuel nodes are dropped, as in the web minimap).
+`PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` point elsewhere. `GODOT_BIN` overrides
 `/opt/homebrew/bin/godot`, `PWRUP_GODOT_ARGS` passes extra producer flags such as
 `--max-ahead N`, and `GODOT_ARGS` passes engine flags such as `--gpu-validation`.
 
@@ -251,7 +246,7 @@ the overlay over the last two thirds of 34 s runs.
 With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GPU ms read
 20 to 23 because a tick that draws both views fences both.
 
-- *raw*: `Robot-Full.glb` decoded by `tools/models` (2929 mesh instances, 3221 surfaces,
+- *raw*: the earlier robot's `Robot-Full.glb`, decoded from Draco (2929 mesh instances, 3221 surfaces,
   13.0 M triangles) and `field-2026.glb` (2473 instances, 2511 surfaces, 4.0 M triangles after
   dropping Fuel). *merged*: the same triangles joined per rig node and material by comp-godot's
   `build_models.mjs` (robot 7 instances / 127 surfaces, field 1 / 27).
@@ -279,8 +274,8 @@ With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GP
 
 ```sh
 cargo build --release -p host -p renderer
-export PWRUP_ROBOT_GLB=$PWD/../comp-godot/assets/models/robot.glb   # merged models, see Running
-export PWRUP_FIELD_GLB=$PWD/../comp-godot/assets/models/field.glb
+export PWRUP_ROBOT_GLB=$PWD/models/light/robot-close.glb
+export PWRUP_FIELD_GLB=$PWD/models/light/field.glb
 target/release/host --renderer bevy                    # Godot stays the default
 cargo test --release -p renderer                       # shared slots, colors, resize; needs a GPU
 cargo run --release -p renderer --example fake_host -- robot 1920x515 120 8 robot.png \
@@ -796,7 +791,7 @@ All commands run in PowerShell from `apps\comp-gpui`.
 4. **Godot views.**
 
    ```powershell
-   cd tools\models; npm ci; node decode.mjs; cd ..\..
+   gh release download comp-gpui-models-v2 -D models\light
    cargo run --release -p host
    ```
 
