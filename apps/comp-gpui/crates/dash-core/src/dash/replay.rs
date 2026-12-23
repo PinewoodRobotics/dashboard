@@ -3,6 +3,7 @@
 //! time and its arrival, so the model at any moment is the one a dashboard had then, and the same
 //! whether reached by playing or by seeking.
 
+use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 
 use super::model::DashModel;
@@ -12,6 +13,10 @@ use crate::wpilog::{self, WpiLog};
 
 const NT_PREFIX: &str = "NT:";
 const KEYFRAME_US: i64 = 2_000_000;
+const MAX_KEYFRAMES: usize = 2048;
+const DAY_US: i64 = 86_400_000_000;
+/// Longer than any run, shorter than the distance between two clocks.
+const MAX_SPAN_US: i64 = 7 * DAY_US;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Recorded {
@@ -48,6 +53,30 @@ pub struct Replay {
     spans: Vec<DriveSpan>,
 }
 
+fn is_retained(topic: &str) -> bool {
+    topic == wire::HELLO || topic.starts_with(wire::SCHEMA_PREFIX)
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidData, message.into())
+}
+
+/// Some loggers stamp the hello and the schemas with another clock than the run's. Those far
+/// outside the run count as there from its start.
+fn move_stray_retained(topics: &[Topic], records: &mut [Recorded]) {
+    let retained = |r: &Recorded| is_retained(&topics[r.topic].name);
+    let run = || records.iter().filter(|r| !retained(r)).map(|r| r.at_us);
+    let (Some(first), Some(last)) = (run().min(), run().max()) else {
+        return;
+    };
+    let near = first.saturating_sub(MAX_SPAN_US)..=last.saturating_add(MAX_SPAN_US);
+    for r in records.iter_mut() {
+        if retained(r) && !near.contains(&r.at_us) {
+            r.at_us = first;
+        }
+    }
+}
+
 fn is_dash(topic: &str) -> bool {
     topic.starts_with(wire::PREFIX) || topic.starts_with(wire::SCHEMA_PREFIX)
 }
@@ -55,17 +84,10 @@ fn is_dash(topic: &str) -> bool {
 impl Replay {
     pub fn open(path: &std::path::Path) -> std::io::Result<Arc<Self>> {
         let log = WpiLog::read(path)?;
-        let replay = Self::from_log(&log);
-        if replay.records.is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the log has no /dash values",
-            ));
-        }
-        Ok(Arc::new(replay))
+        Self::from_log(&log).map(Arc::new)
     }
 
-    pub fn from_log(log: &WpiLog) -> Self {
+    pub fn from_log(log: &WpiLog) -> std::io::Result<Self> {
         let mut topics = Vec::new();
         let mut of_entry = vec![None; log.entries.len()];
         for (i, e) in log.entries.iter().enumerate() {
@@ -102,12 +124,22 @@ impl Replay {
                 })
             })
             .collect();
+        move_stray_retained(&topics, &mut records);
         records.sort_by_key(|r| r.at_us);
         for r in &records {
             topics[r.topic].records += 1;
         }
-        let start_us = records.first().map_or(0, |r| r.at_us);
-        let end_us = records.last().map_or(start_us, |r| r.at_us);
+        let (Some(first), Some(last)) = (records.first(), records.last()) else {
+            return Err(invalid("the log has no /dash values"));
+        };
+        let (start_us, end_us) = (first.at_us, last.at_us);
+        let span_us = end_us.saturating_sub(start_us);
+        if span_us > MAX_SPAN_US {
+            return Err(invalid(format!(
+                "the log mixes clocks: its /dash values are up to {} days apart",
+                span_us / DAY_US
+            )));
+        }
         let mut replay = Self {
             header: log.header.clone(),
             truncated: log.truncated,
@@ -120,7 +152,7 @@ impl Replay {
         };
         replay.spans = replay.drive_spans();
         replay.keyframes = replay.make_keyframes();
-        replay
+        Ok(replay)
     }
 
     pub fn duration_us(&self) -> i64 {
@@ -147,8 +179,9 @@ impl Replay {
         let mut next = 0;
         let mut out = vec![(self.start_us, next, m.clone())];
         let mut at = self.start_us;
-        while at < self.end_us {
-            let to = at + KEYFRAME_US;
+        let every = self.records.len().div_ceil(MAX_KEYFRAMES);
+        while let Some(r) = self.records.get(next + every - 1) {
+            let to = r.at_us.max(at + KEYFRAME_US);
             next = self.feed(&mut m, next, to);
             out.push((to, next, m.clone()));
             at = to;
@@ -326,7 +359,7 @@ mod tests {
     }
 
     fn replay(seconds: i64) -> Replay {
-        Replay::from_log(&WpiLog::parse(run_log(seconds)).unwrap())
+        Replay::from_log(&WpiLog::parse(run_log(seconds)).unwrap()).unwrap()
     }
 
     fn same(a: &DashModel, b: &DashModel) -> bool {
@@ -416,15 +449,149 @@ mod tests {
     #[test]
     fn a_truncated_log_replays_what_it_has() {
         let bytes = run_log(30);
-        let whole = Replay::from_log(&WpiLog::parse(bytes.clone()).unwrap());
+        let whole = Replay::from_log(&WpiLog::parse(bytes.clone()).unwrap()).unwrap();
         let cut =
-            Replay::from_log(&WpiLog::parse(bytes[..bytes.len() * 2 / 3 + 3].to_vec()).unwrap());
+            Replay::from_log(&WpiLog::parse(bytes[..bytes.len() * 2 / 3 + 3].to_vec()).unwrap())
+                .unwrap();
         assert!(cut.truncated && !whole.truncated);
         assert!(cut.end_us < whole.end_us && cut.records() < whole.records());
         assert!(same(
             &cut.model_at(cut.end_us - 1),
             &whole.model_at(cut.end_us - 1)
         ));
+    }
+
+    struct Small {
+        w: Writer,
+        ids: [u32; 4],
+    }
+
+    impl Small {
+        fn new() -> Self {
+            let mut w = Writer::new("");
+            let ids = [
+                ("NT:/.schema/struct:DashMotion", "structschema"),
+                ("NT:/dash/hello", "int64[]"),
+                ("NT:/dash/state", "struct:DashState"),
+                ("NT:/dash/motion", "struct:DashMotion"),
+            ]
+            .map(|(name, t)| w.start(name, t, "", 0));
+            Self { w, ids }
+        }
+
+        fn retained(&mut self, at: i64) {
+            let schema = wire::STRUCTS
+                .iter()
+                .find(|s| s.name == "DashMotion")
+                .unwrap()
+                .schema;
+            self.w.record(self.ids[0], at, schema.as_bytes());
+            self.w.record(
+                self.ids[1],
+                at + 1,
+                &encode_int_array(&[1, 0, 2026, 0, 7, 1]),
+            );
+        }
+
+        fn state(&mut self, at: i64, drive: DriveState) {
+            let state = DashState {
+                drive: Drive::Known(drive),
+                is_red: Some(false),
+            };
+            self.w.record(self.ids[2], at, &state.encode());
+        }
+
+        fn motion(&mut self, at: i64) {
+            let motion = DashMotion {
+                localized: true,
+                ..Default::default()
+            };
+            self.w.record(self.ids[3], at, &motion.encode());
+        }
+
+        fn replay(self) -> std::io::Result<Replay> {
+            Replay::from_log(&WpiLog::parse(self.w.into_bytes()).unwrap())
+        }
+    }
+
+    const SIM0: i64 = 1_000_000_000;
+
+    #[test]
+    fn retained_values_on_another_clock_are_there_from_the_start() {
+        for (stamp, run) in [(T0, SIM0), (5, T0), (i64::MAX - 1, SIM0), (-2, T0)] {
+            let mut log = Small::new();
+            log.retained(stamp);
+            log.state(run, DriveState::Fsd);
+            for k in 0..500 {
+                log.motion(run + k * 20_000);
+            }
+            let r = log.replay().unwrap();
+            assert_eq!((r.start_us, r.end_us), (run, run + 9_980_000));
+            assert!(r.keyframes.len() <= 6);
+            let m = r.model_at(run);
+            assert_eq!(m.boot_id(), Some(7));
+            assert_eq!(m.drive_state(), Some(DriveState::Fsd));
+            assert!(m.is_live());
+            assert_eq!(m.faults().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_hello_minutes_before_the_run_keeps_its_time() {
+        let mut log = Small::new();
+        log.retained(SIM0);
+        log.motion(SIM0 + 600_000_000);
+        let r = log.replay().unwrap();
+        assert_eq!(r.start_us, SIM0);
+        assert_eq!(r.duration_us(), 600_000_000);
+    }
+
+    #[test]
+    fn live_values_on_two_clocks_are_an_error() {
+        for (a, b) in [(SIM0, T0), (i64::MIN, i64::MAX)] {
+            let mut log = Small::new();
+            log.retained(SIM0);
+            log.motion(a);
+            log.motion(b);
+            let error = log.replay().unwrap_err().to_string();
+            assert!(error.starts_with("the log mixes clocks"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_hours_long_gap_plays_without_snapshots_in_it() {
+        let gap = 10 * 3_600_000_000;
+        let mut log = Small::new();
+        log.retained(SIM0);
+        log.state(SIM0, DriveState::Human);
+        log.motion(SIM0 + 1_000_000);
+        log.state(SIM0 + gap, DriveState::Parked);
+        log.motion(SIM0 + gap);
+        let r = log.replay().unwrap();
+        assert_eq!(r.duration_us(), gap);
+        assert!(r.keyframes.len() <= 4, "{}", r.keyframes.len());
+        let middle = r.model_at(SIM0 + gap / 2);
+        assert_eq!(middle.drive_state(), Some(DriveState::Human));
+        assert_eq!(middle.link(), Link::Stale);
+        let after = r.model_at(SIM0 + gap);
+        assert_eq!(after.drive_state(), Some(DriveState::Parked));
+        assert!(after.is_live());
+    }
+
+    #[test]
+    fn snapshots_are_bounded_however_long_the_log() {
+        let mut log = Small::new();
+        log.retained(SIM0);
+        let n = 3 * MAX_KEYFRAMES as i64 + 5;
+        for k in 0..n {
+            log.motion(SIM0 + k * 60_000_000);
+        }
+        let r = log.replay().unwrap();
+        assert!(r.keyframes.len() <= MAX_KEYFRAMES + 1);
+        assert!(r.keyframes.len() > MAX_KEYFRAMES / 2);
+        let mut played = r.model_at(r.start_us);
+        r.advance(&mut played, r.start_us, r.end_us);
+        assert!(same(&played, &r.model_at(r.end_us)));
     }
 
     fn sample_path() -> Option<std::path::PathBuf> {
@@ -508,7 +675,7 @@ mod tests {
             );
         }
 
-        let r = Replay::from_log(&log);
+        let r = Replay::from_log(&log).unwrap();
         assert!(
             (r.duration_us() as f64 / 1e6 - 94.0).abs() < 0.5,
             "{}",
@@ -537,7 +704,7 @@ mod tests {
         for cut in [bytes.len() / 3, bytes.len() / 2 + 7, bytes.len() - 1] {
             let log = WpiLog::parse(bytes[..cut].to_vec()).unwrap();
             assert!(log.truncated, "cut at {cut}");
-            let short = Replay::from_log(&log);
+            let short = Replay::from_log(&log).unwrap();
             assert!(short.end_us <= r.end_us);
             let at = short.end_us - 1;
             assert!(same(&short.model_at(at), &r.model_at(at)), "cut at {cut}");

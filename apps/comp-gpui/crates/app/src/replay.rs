@@ -160,7 +160,7 @@ mod tests {
             eprintln!("skipped: no sample log at {}", path.display());
             return None;
         };
-        Some(Arc::new(Replay::from_log(&log)))
+        Some(Arc::new(Replay::from_log(&log).unwrap()))
     }
 
     /// Plays `seconds` of wall time in 16 ms ticks.
