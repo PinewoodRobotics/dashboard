@@ -3,12 +3,13 @@
 //! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
 //! stand in the driving shots. The sight shots put structures beyond, over and before the robot:
 //! the red robot in front of its hub with a path past it and with a path that has just ended, the
-//! robot under a trench and just out of it, and the robot just past the hub. Prints the median GPU
-//! and main thread time of each shot's last frames.
+//! robot under a trench and just out of it, and the robot just past the hub and farther past it. Prints the median GPU
+//! and main thread time of each shot's last frames. `--orbit` turns the camera around the robot in
+//! 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png` and on.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
 //!     [--only human,fsd,parked,trench,wide,others,hub-path,hub-ended,trench-under,trench-out,
-//!     past-hub] [renderer flags such as --robot PATH]
+//!     near-hub,past-hub] [--orbit] [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -169,10 +170,20 @@ fn main() {
             others: &[],
         },
         Shot {
-            name: "past-hub",
+            name: "near-hub",
             mode: DriveMode::Ai,
             pose: [5.75, 4.035, 0.0],
             through: &[[5.75, 4.035], [6.8, 4.035], [7.8, 4.4], [8.8, 5.0]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            others: &[],
+        },
+        Shot {
+            name: "past-hub",
+            mode: DriveMode::Ai,
+            pose: [6.9, 4.035, 0.0],
+            through: &[[6.9, 4.035], [7.9, 4.035], [8.9, 4.4], [9.9, 5.0]],
             wide: false,
             red: false,
             path_ends_at: None,
@@ -184,6 +195,7 @@ fn main() {
     let out = PathBuf::from(args.next().expect("usage: look_shots OUT_DIR [options]"));
     let mut size = "1920x1080".to_string();
     let mut only: Option<String> = None;
+    let mut orbit = false;
     let mut flags: Vec<String> = ["--max-ahead", "1", "--step-hz", "60"]
         .map(String::from)
         .to_vec();
@@ -191,6 +203,7 @@ fn main() {
         match arg.as_str() {
             "--size" => size = args.next().expect("a size"),
             "--only" => only = args.next(),
+            "--orbit" => orbit = true,
             _ => flags.push(arg),
         }
     }
@@ -262,6 +275,32 @@ fn main() {
         }
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
+        if orbit {
+            const STEPS: usize = 36;
+            const TURN_PX: f32 = 1030.0;
+            let dir = out.join(format!("{}-orbit", shot.name));
+            std::fs::create_dir_all(&dir).unwrap();
+            for _ in 0..90 {
+                host_frame(&mut host, ring.generation);
+            }
+            let start = 20.0;
+            host.send(&pointer(PointerPhase::Down, start, 270.0, 0.0));
+            for step in 0..STEPS {
+                for sub in 1..=4 {
+                    let x = start + TURN_PX * (step as f32 + sub as f32 / 4.0 - 1.0) / STEPS as f32;
+                    if step > 0 {
+                        host.send(&pointer(PointerPhase::Move, x, 270.0, 0.0));
+                    }
+                    host_frame(&mut host, ring.generation);
+                }
+                let mut slot = 0;
+                for _ in 0..20 {
+                    slot = host_frame(&mut host, ring.generation);
+                }
+                ring.read(slot).save(&dir.join(format!("{step:02}.png")));
+            }
+            continue;
+        }
         let mut slot = 0;
         let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
         for index in 0..150 {
@@ -308,6 +347,12 @@ fn main() {
             median(cpu_ms)
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+fn host_frame(host: &mut common::FakeHost, generation: u32) -> u32 {
+    host.frame(1, generation, std::time::Duration::from_secs(60))
+        .slot
 }
 
 #[cfg(target_os = "macos")]
