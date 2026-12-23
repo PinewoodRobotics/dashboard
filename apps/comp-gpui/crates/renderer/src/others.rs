@@ -76,14 +76,14 @@ struct OthersUniform {
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 #[bind_group_data(Pass)]
-struct OthersMaterial {
+pub struct OthersMaterial {
     #[uniform(0)]
     others: OthersUniform,
     pass: Pass,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-enum Pass {
+pub enum Pass {
     #[default]
     Halo,
     Body,

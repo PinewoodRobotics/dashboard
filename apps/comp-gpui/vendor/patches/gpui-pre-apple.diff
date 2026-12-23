@@ -422,7 +422,18 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
              unit_vertices,
              instance_buffer_pool,
              sprite_atlas,
-@@ -636,6 +741,7 @@
+@@ -509,7 +614,9 @@
+         if let Some(layer) = &self.layer {
+             layer.setDrawableSize(CGSize::new(size.width.0 as f64, size.height.0 as f64));
+         }
+-        if let Err(error) = self.update_path_intermediate_textures(size) {
++        if self.path_intermediate_texture.is_some()
++            && let Err(error) = self.update_path_intermediate_textures(size)
++        {
+             log::error!("failed to resize path textures: {error:#}");
+         }
+     }
+@@ -636,6 +743,7 @@
              }
          };
  
@@ -430,7 +441,16 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          if self.presents_with_transaction {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
-@@ -1000,7 +1106,7 @@
+@@ -652,7 +760,7 @@
+         texture: &ProtocolObject<dyn MTLTexture>,
+         viewport_size: Size<DevicePixels>,
+     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+-        if self.path_intermediate_texture.is_none() {
++        if !scene.paths.is_empty() && self.path_intermediate_texture.is_none() {
+             self.update_path_intermediate_textures(viewport_size)?;
+         }
+         let mut writer = InstanceBufferWriter::new(
+@@ -1000,7 +1108,7 @@
          let command_encoder = command_buffer
              .renderCommandEncoderWithDescriptor(&render_pass_descriptor)
              .context("creating path render command encoder")?;
@@ -439,7 +459,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The binding contains vertices.len() shader-compatible vertices at an aligned offset.
          // Metal retains the buffer, and writer.finish publishes CPU writes before submission.
          // The viewport bytes are copied from a live value into the matching shader slot.
-@@ -1042,7 +1148,7 @@
+@@ -1042,7 +1150,7 @@
              return;
          }
  
@@ -448,7 +468,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: Six unit vertices and the scene's shadow range match the uploaded shader layouts and slots.
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
-@@ -1087,7 +1193,7 @@
+@@ -1087,7 +1195,7 @@
              return;
          }
  
@@ -457,7 +477,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: Six unit vertices and the scene's quad range match the uploaded shader layouts and slots.
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
-@@ -1136,7 +1242,7 @@
+@@ -1136,7 +1244,7 @@
              .as_ref()
              .context("missing path intermediate texture")?;
  
@@ -466,7 +486,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The shader slots match the unit vertices, copied viewport, and retained path texture.
          // The preceding render pass writes this tracked texture before it is sampled.
          unsafe {
-@@ -1209,7 +1315,7 @@
+@@ -1209,7 +1317,7 @@
              return;
          }
  
@@ -475,7 +495,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: Six unit vertices and the scene's underline range match the uploaded shader layouts and slots.
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
-@@ -1262,7 +1368,7 @@
+@@ -1262,7 +1370,7 @@
              DevicePixels(texture.width() as i32),
              DevicePixels(texture.height() as i32),
          );
@@ -484,7 +504,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
          // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
          unsafe {
-@@ -1324,7 +1430,7 @@
+@@ -1324,7 +1432,7 @@
              DevicePixels(texture.width() as i32),
              DevicePixels(texture.height() as i32),
          );
@@ -493,7 +513,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
          // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
          unsafe {
-@@ -1365,6 +1471,47 @@
+@@ -1365,6 +1473,47 @@
                  sprites.start,
              );
          }
@@ -541,7 +561,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
      }
  
      fn draw_surfaces(
-@@ -1380,7 +1527,6 @@
+@@ -1380,7 +1529,6 @@
              return Ok(());
          }
  
@@ -549,7 +569,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
          // SAFETY: The unit vertices, SurfaceBounds instances, and copied viewport match the shader layouts and slots.
          // Metal retains the buffers, and writer.finish publishes CPU writes before submission.
          unsafe {
-@@ -1409,40 +1555,53 @@
+@@ -1409,40 +1557,53 @@
              );
  
              let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
@@ -632,7 +652,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
              let y_metal_texture =
                  CVMetalTextureGetTexture(&y_texture).context("retrieving luma Metal texture")?;
              let cb_cr_metal_texture = CVMetalTextureGetTexture(&cb_cr_texture)
-@@ -1480,6 +1639,20 @@
+@@ -1480,6 +1641,20 @@
          }
          Ok(())
      }
@@ -653,7 +673,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
  }
  
  fn new_command_encoder_for_texture(
-@@ -1923,9 +2096,10 @@
+@@ -1923,9 +2098,10 @@
      use super::*;
      use objc2_core_foundation::{CFDictionary, CFType};
      use objc2_core_video::{
@@ -667,7 +687,7 @@ diff --git a/gpui-pre-apple/src/metal_renderer.rs b/gpui-pre-apple/src/metal_ren
      };
      use objc2_metal::MTLCommandBufferStatus;
  
-@@ -2036,9 +2210,100 @@
+@@ -2036,9 +2212,100 @@
              DisplayLinkMode::Detached
          ));
          Ok(())

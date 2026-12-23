@@ -22,6 +22,7 @@ impl HostLink {
         std::thread::Builder::new()
             .name("host-reader".into())
             .spawn(move || {
+                crate::engine::favor_this_thread();
                 loop {
                     match protocol::read_message::<ToProducer>(&mut reader) {
                         Ok(Some(message)) => {

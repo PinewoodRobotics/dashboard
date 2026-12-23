@@ -67,7 +67,7 @@ const REBUILD_M: f64 = 0.003;
 const RETRACT_M_PER_S: f64 = 10.0;
 const SIGHT_POINT_EVERY_M: f64 = 0.25;
 
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 struct PathUniform {
     color: LinearRgba,
     start: f32,
@@ -82,7 +82,7 @@ struct PathUniform {
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 #[bind_group_data(Pass)]
-struct PathMaterial {
+pub struct PathMaterial {
     #[uniform(0)]
     line: PathUniform,
     sort_bias: f32,
@@ -90,7 +90,7 @@ struct PathMaterial {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-enum Pass {
+pub enum Pass {
     /// Keeps a translucent path that crosses itself from showing twice at the crossing.
     Depth,
     #[default]
@@ -283,10 +283,12 @@ impl PathLine {
                 Pass::Depth => 0.0,
                 Pass::Surface => 0.5e3,
             };
-            if let Some(mut material) = world
-                .resource_mut::<Assets<PathMaterial>>()
-                .get_mut(&layer.material)
-            {
+            let mut materials = world.resource_mut::<Assets<PathMaterial>>();
+            let before = materials.get(&layer.material).map(|material| material.line);
+            if before == Some(line) {
+                continue;
+            }
+            if let Some(mut material) = materials.get_mut(&layer.material) {
                 *material = PathMaterial {
                     line,
                     sort_bias: PATH_SORT_BIAS + order,

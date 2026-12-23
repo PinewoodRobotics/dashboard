@@ -8,7 +8,8 @@ use bevy::app::PluginsState;
 use bevy::camera::NormalizedRenderTarget;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::upscaling::upscaling;
-use bevy::light::GlobalAmbientLight;
+use bevy::light::cluster::GlobalClusterSettings;
+use bevy::light::{DirectionalLightShadowMap, GlobalAmbientLight, PointLightShadowMap};
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::error_handler::RenderErrorHandler;
@@ -30,7 +31,9 @@ pub struct CopyTo {
 }
 
 pub fn start() -> App {
-    raise_thread_priority();
+    favor_this_thread();
+    #[cfg(windows)]
+    crate::d3d12::keep_full_speed();
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -54,6 +57,9 @@ pub fn start() -> App {
         crate::others::plugin,
     ))
     .insert_resource(GlobalAmbientLight::NONE)
+    // Bevy binds both shadow maps even though none of our lights casts a shadow.
+    .insert_resource(DirectionalLightShadowMap { size: 1 })
+    .insert_resource(PointLightShadowMap { size: 1 })
     // The supervisor in the host respawns the process, which recovers from anything a lost
     // device or a bad command can leave behind.
     .insert_resource(RenderErrorHandler(|error, _, _| {
@@ -86,6 +92,10 @@ pub fn start() -> App {
     }
     app.finish();
     app.cleanup();
+    // Only directional lights illuminate the stages. They never enter the cluster lists.
+    app.world_mut()
+        .resource_mut::<GlobalClusterSettings>()
+        .gpu_clustering = None;
     #[cfg(windows)]
     if let Err(error) = crate::d3d12::check(&app) {
         eprintln!("renderer: {error:#}");
@@ -129,13 +139,12 @@ fn copy_to_slot(view: ViewQuery<(&ViewTarget, &CopyTo)>, mut context: RenderCont
     copy.encoded_us.store(protocol::now_us(), Ordering::Relaxed);
 }
 
-/// Without it macOS may run a process that has no window on the efficiency cores and coalesce
-/// its timers.
-fn raise_thread_priority() {
+/// For every thread a frame waits on. Without it macOS may run a process that has no window on
+/// the efficiency cores and coalesce its timers, and a busy CPU, such as the simulator's, takes
+/// turns with them. Not on Windows, where they could take the CPU from FRC Driver Station.
+pub fn favor_this_thread() {
     #[cfg(target_os = "macos")]
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
-    #[cfg(windows)]
-    crate::d3d12::keep_full_speed();
 }

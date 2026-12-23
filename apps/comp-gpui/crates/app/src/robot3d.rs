@@ -232,7 +232,8 @@ impl Robot3d {
             drive.is_red,
             &autos.inputs.confirmed_auto,
         );
-        if path != self.path {
+        let changed = path != self.path;
+        if changed {
             self.route = match &path {
                 PathSource::AutoAhead(auto, alliance) => Some(AutoRoute {
                     points: autos.field_path(auto, *alliance),
@@ -243,11 +244,8 @@ impl Robot3d {
                 _ => None,
             };
         }
-        let points = match &path {
-            PathSource::Nothing => Some((Vec::new(), false)),
-            PathSource::Route(..) if path == self.path => None,
-            PathSource::Route(auto, alliance) => Some((autos.field_path(auto, *alliance), false)),
-            PathSource::Rolling(points) => Some((points.clone(), true)),
+        let preview_points;
+        let points: Option<(&[[f32; 2]], bool)> = match &path {
             PathSource::AutoAhead(..) => self.route.as_mut().map(|route| {
                 let robot = drive.pose.filter(|_| drive.pose_is_live);
                 let window = robot.map_or(&[][..], |pose| {
@@ -256,16 +254,23 @@ impl Robot3d {
                         .ahead
                         .window(&route.points, route.dt, [pose.x, pose.y], elapsed)
                 });
-                (window.to_vec(), true)
+                (window, true)
             }),
+            _ if !changed => None,
+            PathSource::Nothing => Some((&[], false)),
+            PathSource::Route(auto, alliance) => {
+                preview_points = autos.field_path(auto, *alliance);
+                Some((&preview_points, false))
+            }
+            PathSource::Rolling(points) => Some((points, true)),
         };
-        self.path = path;
         self.bridge.update(cx, |bridge, _| {
             if let Some((points, rolling)) = points {
-                bridge.set_planned_path(&points, rolling);
+                bridge.set_planned_path(points, rolling);
             }
             bridge.set_drive(state);
         });
+        self.path = path;
         self.send_robots(cx);
     }
 

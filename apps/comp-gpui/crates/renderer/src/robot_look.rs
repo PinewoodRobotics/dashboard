@@ -56,7 +56,7 @@ impl MaterialExtension for RobotLook {
     }
 }
 
-type RobotMaterial = ExtendedMaterial<StandardMaterial, RobotLook>;
+pub type RobotMaterial = ExtendedMaterial<StandardMaterial, RobotLook>;
 
 pub fn plugin(app: &mut App) {
     app.world_mut()

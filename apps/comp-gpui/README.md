@@ -289,10 +289,15 @@ reaches it too: `--max-ahead N`, `--gpu-frames N` (frames queued on the GPU, def
 
 Frames are timed to the host's paints. Each `Ack` says how long the frame waited before it was
 painted and the display's refresh interval, and the renderer moves its next frames, by at most
-0.5 ms each, until they are ready half a refresh before the paint that shows them (`pace.rs`). Its
-clock is not the display's: without this the two drifted against each other, and while frames
-landed near a paint they alternately missed it and doubled up, so one frame was shown twice and the
-next never. On the M1 Pro with the heads-up window at 120 Hz, traced at every present over 50 to
+0.5 ms each, until they are ready 5.2 ms before the paint that shows them (`pace.rs`), or half a
+refresh on a display that refreshes faster. It draws no more often than the display refreshes, and
+learns the display's true rate from the paints, since Windows says 59 Hz of a 59.94 Hz display.
+When it misses two paints within a second, on a busy computer, it draws two frames for every refresh
+of a 60 Hz display for 5 s, so that a late one has another to stand in for it.
+Once nothing in the scene has changed for 2 s it draws only every 0.5 s, until something does, which
+it draws at once. Its clock is not the display's: without this the two drifted against each other,
+and while frames landed near a paint they alternately missed it and doubled up, so one frame was
+shown twice and the next never. On the M1 Pro with the heads-up window at 120 Hz, traced at every present over 50 to
 90 s runs (2026-12-20), that showed the same frame twice 0 to 1,070 times a minute depending on
 where the two clocks happened to sit, median 180, with a simulated lap and with a fake robot alike.
 Timed to the paints it was 0 to 11 a minute, and 0 in both final runs.
