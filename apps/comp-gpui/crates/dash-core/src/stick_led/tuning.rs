@@ -41,8 +41,6 @@ pub const SPINNER_HEAD_LEDS: f32 = 1.3;
 pub const SPINNER_TAIL_LEDS: f32 = 4.5;
 pub const SPINNER_TAIL_LEVEL: f32 = 0.55;
 pub const SPINNER_FADE_IN_S: f64 = 0.5;
-/// The ring while waiting for the robot, when the spinner may not move.
-pub const STILL_WAITING_LEVEL: f32 = 0.3;
 /// How long after launch the spinner waits, so a robot that is already there boots straight in.
 pub const LAUNCH_GRACE_S: f64 = 0.6;
 

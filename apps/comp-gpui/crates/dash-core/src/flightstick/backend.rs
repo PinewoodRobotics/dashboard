@@ -7,7 +7,7 @@ use crate::stick_led::{StickLeds, device_rgb};
 #[derive(Clone, Copy, Debug)]
 pub struct Scene<'a> {
     pub now_s: f64,
-    /// The robot is enabled: driving input comes first.
+    /// The robot is enabled and its link is up: driving input comes first.
     pub enabled: bool,
     pub drive: Option<DriveState>,
     pub animated: &'a StickLeds,
@@ -135,7 +135,7 @@ impl LedBackend for LedSetFrames {
                     None if !self.finishing => now - at >= rates::STILL_MIN_GAP_S,
                     _ => now >= self.next_slot,
                 };
-                state_changed || now - at >= rates::REFRESH_S || (levels != *sent && may_change)
+                now - at >= rates::REFRESH_S || (levels != *sent && (state_changed || may_change))
             }
         };
         if pacing == Pacing::Still && self.last_sent.as_ref().is_some_and(|l| l.1 == levels) {
@@ -169,7 +169,8 @@ mod tests {
     use crate::stick_led::color::srgb_to_linear;
     use crate::stick_led::tuning;
     use crate::stick_led::{
-        LED_COUNT, Rgb, RobotMotion, StickControls, StickInput, StickLedEngine, StickRole,
+        LED_COUNT, Rgb, RobotMotion, StickControls, StickInput, StickLedEngine, StickPhase,
+        StickRole,
     };
 
     struct Run {
@@ -342,7 +343,8 @@ mod tests {
                 let still = self.engine.still();
                 let reports = self.backend.tick(&Scene {
                     now_s: t,
-                    enabled: input.drive.is_some_and(DriveState::is_enabled),
+                    enabled: input.drive.is_some_and(DriveState::is_enabled)
+                        && self.engine.phase() != StickPhase::Waiting,
                     drive: input.drive,
                     animated: &animated,
                     still: &still,
@@ -549,6 +551,16 @@ mod tests {
             r.at(0.004, DriveState::Estop, false, red, red);
             assert_eq!(r.times(), [0.0, 0.004], "from {drive:?}");
         }
+    }
+
+    #[test]
+    fn a_change_of_state_that_shows_the_same_frame_sends_nothing_new() {
+        let mut r = Run::new();
+        r.at(0.0, DriveState::Human, true, green(), green());
+        r.at(0.1, DriveState::Human, false, green(), green());
+        r.at(0.2, DriveState::Fsd, true, green(), green());
+        r.at(0.5, DriveState::Fsd, true, green(), green());
+        assert_eq!(r.times(), [0.0, 0.5]);
     }
 
     #[test]

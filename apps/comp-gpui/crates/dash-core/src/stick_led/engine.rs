@@ -148,10 +148,12 @@ impl StickLedEngine {
 
     /// The state the last tick reached with nothing moving but a change of state settling in: no
     /// stick, button or motion highlights, and once [`Self::settling`] ends, the settled look.
+    /// While waiting for the robot there is nothing to hold still: it is the spinner.
     pub fn still(&self) -> StickLeds {
         let now = self.last_now.unwrap_or(0.0);
         let f = match &self.phase {
-            Phase::Start | Phase::Waiting(_) => looks::waiting_still(),
+            Phase::Start => dark(),
+            Phase::Waiting(w) => w.frame(now),
             Phase::Boot(b) => b.frame(now),
             Phase::Showing(s) => s.still(now),
         };

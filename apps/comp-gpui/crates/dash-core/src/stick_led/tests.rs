@@ -1231,16 +1231,12 @@ fn still_mode_plays_each_change_then_holds_the_look() {
 }
 
 #[test]
-fn still_mode_shows_the_boot_and_a_dim_ring_while_waiting() {
+fn still_mode_shows_the_boot_and_the_spinner_while_waiting() {
     let mut e = StickLedEngine::new(StickRole::Driving);
-    e.tick(&input(0.0, Link::NoLink, None));
+    let frames = run(&mut e, 60.0, 0.0, 2.0, |t| input(t, Link::NoLink, None));
     let waiting = e.still();
-    assert!(RING.iter().all(|&i| whiteness(waiting[i]) > 0.05));
-    assert!(
-        (0..LED_COUNT)
-            .filter(|i| !RING.contains(i))
-            .all(|i| waiting[i] == Rgb::BLACK)
-    );
+    assert_eq!(waiting, last(&frames));
+    assert_ne!(waiting, frames[frames.len() - 2].1, "the spinner moves");
     let boot = e.tick(&live(2.0, DriveState::Human));
     assert_eq!(e.phase(), StickPhase::Booting);
     assert!(e.settling());

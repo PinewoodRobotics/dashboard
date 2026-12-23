@@ -59,14 +59,6 @@ pub fn auto(age: f64) -> StickLeds {
     })
 }
 
-pub fn waiting_still() -> StickLeds {
-    let mut f = dark();
-    for i in RING {
-        f[i] = Rgb::WHITE.at_level(k::STILL_WAITING_LEVEL);
-    }
-    f
-}
-
 pub fn estop_still() -> StickLeds {
     let red = k::red();
     array::from_fn(|i| {

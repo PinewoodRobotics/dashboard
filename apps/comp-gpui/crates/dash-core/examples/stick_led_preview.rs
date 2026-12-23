@@ -2,8 +2,8 @@
 //! and a contact sheet, to judge the look before driving real sticks:
 //! `cargo run --release -p dash-core --example stick_led_preview -- [--out DIR] [--photo PNG] [--hz N]`
 //! `--hz` ticks the engine at that rate and holds each frame, as the stick link would.
-//! `--transitions` instead renders each way into HUMAN as a GIF and a strip, from the frames the
-//! stick backend would send.
+//! `--transitions` instead renders each way into HUMAN, and the link lost while enabled, as a GIF
+//! and a strip, from the frames the stick backend would send.
 
 use std::f32::consts::PI;
 use std::io::Write;
@@ -935,18 +935,20 @@ struct Change {
     caption: &'static str,
     before: DriveState,
     link: Link,
+    link_after: Link,
     role: StickRole,
     push: [f32; 2],
     twist: f32,
     lasts: f64,
 }
 
-const CHANGES: [Change; 6] = [
+const CHANGES: [Change; 7] = [
     Change {
         file: "enable",
         caption: "Enabled into HUMAN",
         before: DriveState::Parked,
         link: Link::Live,
+        link_after: Link::Live,
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
@@ -957,6 +959,7 @@ const CHANGES: [Change; 6] = [
         caption: "Takeover from FSD, stick pushed forward and right",
         before: DriveState::Fsd,
         link: Link::Live,
+        link_after: Link::Live,
         role: StickRole::Driving,
         push: [0.55, 0.55],
         twist: 0.0,
@@ -967,6 +970,7 @@ const CHANGES: [Change; 6] = [
         caption: "AUTO straight to HUMAN",
         before: DriveState::Auto,
         link: Link::Live,
+        link_after: Link::Live,
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
@@ -977,6 +981,7 @@ const CHANGES: [Change; 6] = [
         caption: "HOLD (between AUTO and teleop) to HUMAN",
         before: DriveState::Hold,
         link: Link::Live,
+        link_after: Link::Live,
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
@@ -987,6 +992,7 @@ const CHANGES: [Change; 6] = [
         caption: "Takeover from FSD on the rotation stick, twisted left",
         before: DriveState::Fsd,
         link: Link::Live,
+        link_after: Link::Live,
         role: StickRole::Rotation,
         push: [0.0, 0.0],
         twist: -0.6,
@@ -997,6 +1003,18 @@ const CHANGES: [Change; 6] = [
         caption: "Link restored while enabled in HUMAN: the connect sequence",
         before: DriveState::Human,
         link: Link::NoLink,
+        link_after: Link::Live,
+        role: StickRole::Driving,
+        push: [0.0, 0.0],
+        twist: 0.0,
+        lasts: 1.8,
+    },
+    Change {
+        file: "link-lost-enabled",
+        caption: "Link lost while enabled in HUMAN: the spinner at 30 Hz",
+        before: DriveState::Human,
+        link: Link::Live,
+        link_after: Link::NoLink,
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
@@ -1022,7 +1040,7 @@ fn change_input(c: &Change, t: f64) -> StickInput {
     }
     StickInput {
         now_s: t,
-        link: if after { Link::Live } else { c.link },
+        link: if after { c.link_after } else { c.link },
         drive: Some(if after { DriveState::Human } else { c.before }),
         is_red: Some(false),
         motion: Some(RobotMotion {
@@ -1051,7 +1069,8 @@ fn stick_frames(c: &Change, times: &[f64]) -> Vec<StickLeds> {
             let animated = engine.tick(&input);
             let still = engine.still();
             let settling = engine.settling();
-            let enabled = input.drive.is_some_and(DriveState::is_enabled);
+            let enabled = input.drive.is_some_and(DriveState::is_enabled)
+                && engine.phase() != StickPhase::Waiting;
             let reports = backend.tick(&LedScene {
                 now_s: t,
                 enabled,
