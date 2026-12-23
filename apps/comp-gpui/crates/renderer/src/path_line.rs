@@ -2,11 +2,8 @@
 //! lit nor tone mapped. Its mesh stays where it is on the field; only where it starts moves with
 //! the robot. A rolling path bends into the next one within a few frames near the robot and
 //! settles into it farther out, rebuilt while it does; a route fades out before another fades in,
-//! so there is never more than one path to see. The inside of a sharp turn is the corner of a wide
-//! stroke, and around the tip of a U-turn the ribbon narrows, so no triangle is ever drawn inside
-//! out.
-
-use std::f64::consts::PI;
+//! so there is never more than one path to see. It is a stroke with round joins, at its full width
+//! through sharp corners and where a path turns back, and no triangle is ever drawn inside out.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -28,11 +25,14 @@ const WIDTH_M: f64 = 0.7;
 /// Enough that it bends over the edges of a bump.
 const SPANS_ACROSS: usize = 8;
 const LIFT_M: f32 = 0.012;
-/// Longer than the loop an edge makes on the inside of any turn.
-const LOOP_M: f64 = 2.5;
-/// How quickly an edge narrows toward where it would fold, in meters across per meter along.
-const NARROWING: f64 = 0.6;
-const UNFOLD_PASSES: usize = 6;
+const LEAST_STEP_M: f64 = 0.01;
+/// How far, in radians, one row may turn from the last before more go in between.
+const MOST_TURN: f64 = 0.35;
+/// A sharp turn is a point, but its rows count as this far along, so that the shader still finds how
+/// quickly that changes across a pixel.
+const JOIN_M: f64 = 0.005;
+/// Keeps rounding to `f32` from turning a triangle inside out where its piece ends in a point.
+const JUST_SHORT: f64 = 0.999;
 const FADE_M: f64 = 1.4;
 const FADE_SHARE: f64 = 0.35;
 /// The share of its width the ribbon has lost where it has faded out.
@@ -503,25 +503,28 @@ fn fade(start: f64, end: f64) -> f64 {
 }
 
 fn mesh(line: &Centerline) -> Mesh {
-    let drawn = &every_other_point(line);
-    let edges = edges(drawn);
-    let vertices = drawn.points.len() * (SPANS_ACROSS + 1);
+    let rows = rows(line);
+    let vertices = rows.len() * (SPANS_ACROSS + 1);
     let mut positions = Vec::with_capacity(vertices);
     let mut uvs = Vec::with_capacity(vertices);
-    for (i, &point) in drawn.points.iter().enumerate() {
+    for row in &rows {
         for j in 0..=SPANS_ACROSS {
-            let across = j as f64 / SPANS_ACROSS as f64;
-            let [x, y] = toward(point, edges[i], across);
+            let aside = 2.0 * j as f64 / SPANS_ACROSS as f64 - 1.0;
+            let aside = aside * row.reach[usize::from(aside > 0.0)];
+            let [x, y] =
+                [0, 1].map(|axis| row.middle[axis] + row.left[axis] * aside * WIDTH_M / 2.0);
             let vertex = frame::to_world(x, y);
             positions.push([vertex.x as f32, 0.0, vertex.z as f32]);
-            uvs.push([drawn.along[i] as f32, across as f32]);
+            uvs.push([row.along as f32, (0.5 + 0.5 * aside) as f32]);
         }
     }
     let row = SPANS_ACROSS as u32 + 1;
-    let rows = drawn.points.len() as u32;
-    let mut indices = Vec::with_capacity((rows as usize - 1) * SPANS_ACROSS * 6);
-    for a in (0..rows - 1).flat_map(|i| i * row..i * row + SPANS_ACROSS as u32) {
-        indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+    let mut indices = Vec::with_capacity(rows.len() * SPANS_ACROSS * 6);
+    for (i, _) in rows.iter().enumerate().filter(|(_, row)| row.joined) {
+        let from = i as u32 * row;
+        for a in from..from + SPANS_ACROSS as u32 {
+            indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+        }
     }
     Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -532,241 +535,136 @@ fn mesh(line: &Centerline) -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Rows 4 cm apart still bend smoothly through the tightest turn and over a bump, at half the cost
-/// of one for every point of the line.
-fn every_other_point(line: &Centerline) -> Centerline {
-    let last = line.points.len() - 1;
-    let kept = (0..last).step_by(2).chain([last]);
-    Centerline::measured(
-        kept.clone().map(|i| line.points[i]).collect(),
-        kept.map(|i| line.along[i]).collect(),
-    )
+struct Row {
+    middle: Point,
+    along: f64,
+    left: Point,
+    /// The shares of half the width it goes out to the right and to the left.
+    reach: [f64; 2],
+    /// Whether the ribbon goes on from here to the next row.
+    joined: bool,
 }
 
-/// The point `across` the ribbon, from 0 at its right edge through `middle` to 1 at its left.
-fn toward(middle: Point, [right, left]: [Point; 2], across: f64) -> Point {
-    let share = 2.0 * across - 1.0;
-    let (edge, share) = if share < 0.0 {
-        (right, -share)
-    } else {
-        (left, share)
-    };
-    [0, 1].map(|axis| middle[axis] + (edge[axis] - middle[axis]) * share)
-}
-
-/// The right and the left edge of the ribbon at each point. On the inside of a turn tighter than
-/// half the ribbon is wide, an edge at full width runs a loop backwards; the loop is cut where it
-/// crosses itself, which leaves the sharp inner corner of a wide stroke. Where an edge still turns
-/// triangles inside out, as around the tip of a U-turn, it comes in toward the middle until none
-/// is, narrowing into that and out again gradually.
-fn edges(line: &Centerline) -> Vec<[Point; 2]> {
-    let points = &line.points;
-    let last = points.len() - 1;
-    let mut edges: Vec<[Point; 2]> = points
-        .iter()
-        .zip(&line.left)
-        .map(|(&point, &left)| {
-            [-1.0, 1.0]
-                .map(|side| [0, 1].map(|axis| point[axis] + left[axis] * side * WIDTH_M / 2.0))
+/// The ribbon as a stroke with round joins: at its full width along every piece of the line, and
+/// swung around the point where it turns sharply or back. On the inside of a turn tighter than half
+/// the width, where that would turn triangles inside out, a piece reaches out only as far as it can;
+/// what is missing there lies under the pieces before and after the turn, which overlap.
+fn rows(line: &Centerline) -> Vec<Row> {
+    let kept = spread_out(line);
+    let point = |k: usize| line.points[kept[k]];
+    let last = kept.len() - 1;
+    let lefts: Vec<Point> = (0..last)
+        .map(|k| {
+            let (a, b) = (point(k), point(k + 1));
+            let length = distance(a, b).max(1e-12);
+            [-(b[1] - a[1]) / length, (b[0] - a[0]) / length]
         })
         .collect();
-    let gaps: Vec<f64> = points
+    let mut across: Vec<(Point, f64, Point)> = Vec::with_capacity(kept.len());
+    for k in 0..=last {
+        let (before, after) = (lefts[k.saturating_sub(1)], lefts[k.min(last - 1)]);
+        let turn = cross(before, after).atan2(before[0] * after[0] + before[1] * after[1]);
+        let steps = (turn.abs() / MOST_TURN).ceil() as usize;
+        let along = line.along[kept[k]];
+        if steps < 2 {
+            across.push((point(k), along, turned(before, turn / 2.0)));
+            continue;
+        }
+        for step in 0..=steps {
+            let share = step as f64 / steps as f64;
+            across.push((
+                point(k),
+                along + JOIN_M * share,
+                turned(before, turn * share),
+            ));
+        }
+    }
+    let reaches: Vec<[f64; 2]> = across
         .windows(2)
-        .map(|pair| distance(pair[0], pair[1]))
-        .collect();
-    for side in 0..2 {
-        cut_loops(&mut edges, side, &line.along);
-        let full: Vec<f64> = (0..=last)
-            .map(|i| distance(edges[i][side], points[i]))
-            .collect();
-        let mut most = vec![f64::INFINITY; last + 1];
-        let mut aside = full.clone();
-        let mut folded: Vec<bool> = (0..last)
-            .map(|i| folds(points, &edges, &full, &aside, i, side))
-            .collect();
-        for pass in 0..=UNFOLD_PASSES {
-            if !folded.contains(&true) {
-                break;
-            }
-            let keep = if pass < UNFOLD_PASSES { 0.5 } else { 0.0 };
-            for i in (0..last).filter(|&i| folded[i]) {
-                most[i] = aside[i] * keep;
-                most[i + 1] = aside[i + 1] * keep;
-            }
-            for i in 1..=last {
-                most[i] = most[i].min(most[i - 1] + NARROWING * gaps[i - 1]);
-            }
-            for i in (0..last).rev() {
-                most[i] = most[i].min(most[i + 1] + NARROWING * gaps[i]);
-            }
-            let mut changed = vec![false; last + 1];
-            for i in 0..=last {
-                let narrowed = full[i].min(most[i]);
-                changed[i] = narrowed != aside[i];
-                aside[i] = narrowed;
-            }
-            for i in (0..last).filter(|&i| changed[i] || changed[i + 1]) {
-                folded[i] = folds(points, &edges, &full, &aside, i, side);
-            }
-        }
-        for i in 0..=last {
-            let share = aside[i] / full[i].max(1e-12);
-            edges[i][side] = [0, 1]
-                .map(|axis| points[i][axis] + (edges[i][side][axis] - points[i][axis]) * share);
-        }
-    }
-    edges
-}
-
-/// Whether a triangle on one side of the piece from point `i` to the next is drawn inside out,
-/// with that side's edge `aside` of the way out of the `full` way to `edges`.
-fn folds(
-    points: &[Point],
-    edges: &[[Point; 2]],
-    full: &[f64],
-    aside: &[f64],
-    i: usize,
-    side: usize,
-) -> bool {
-    const HALF: f64 = (SPANS_ACROSS / 2) as f64;
-    // Across a row, from the middle to the edge or back, its vertices are the first and on by the
-    // second at a time.
-    let row = |i: usize| -> [Point; 2] {
-        let out = aside[i] / full[i].max(1e-12) / HALF;
-        let step = [0, 1].map(|axis| (edges[i][side][axis] - points[i][axis]) * out);
-        match side {
-            0 => [
-                [0, 1].map(|axis| points[i][axis] + step[axis] * HALF),
-                step.map(|c| -c),
-            ],
-            _ => [points[i], step],
-        }
-    };
-    let cross = |a: Point, b: Point| a[0] * b[1] - a[1] * b[0];
-    let ([here, u], [next, v]) = (row(i), row(i + 1));
-    let apart = [next[0] - here[0], next[1] - here[1]];
-    let (turn_u, turn_v, turn_uv) = (cross(u, apart), cross(v, apart), cross(u, v));
-    // The two triangles of the k-th quad across turn by these, which change linearly with k, so
-    // the first and the last quad tell for all.
-    [0.0, HALF - 1.0]
-        .into_iter()
-        .any(|k| turn_u + (k + 1.0) * turn_uv > 1e-12 || turn_v + k * turn_uv > 1e-12)
-}
-
-/// Cuts each loop that one edge makes within `LOOP_M` along the path down to the point where it
-/// crosses itself.
-fn cut_loops(edges: &mut [[Point; 2]], side: usize, along: &[f64]) {
-    const BLOCK: usize = 16;
-    let last = edges.len() - 1;
-    let turned = turning(edges, side);
-    // Around the pieces from each multiple of `BLOCK` on. A cut moves points only to where the
-    // edge crosses itself, behind where it looks next.
-    let around: Vec<[Point; 2]> = (0..last)
-        .step_by(BLOCK)
-        .map(|from| {
-            bounds(
-                edges[from..=(from + BLOCK).min(last)]
-                    .iter()
-                    .map(|e| e[side]),
-            )
+        .map(|pair| {
+            let ((a, _, u), (b, _, v)) = (pair[0], pair[1]);
+            most_reach([b[0] - a[0], b[1] - a[1]], u, v)
         })
         .collect();
-    let mut a = 0;
-    while a + 2 < last {
-        let reach = along
-            .partition_point(|&at| at <= along[a] + LOOP_M)
-            .min(last)
-            - 1;
-        // A loop turns by more than half a turn, so a piece that the edge has not turned that far
-        // by cannot close one.
-        let first = turned.partition_point(|&t| t <= turned[a] + PI).max(a + 2);
-        let piece = |i: usize| (edges[i][side], edges[i + 1][side]);
-        let near = bounds([edges[a][side], edges[a + 1][side]].into_iter());
-        let mut found = None;
-        let mut b = reach;
-        while b >= first && found.is_none() {
-            let from = (b / BLOCK * BLOCK).max(first);
-            if overlap(around[b / BLOCK], near) {
-                found = (from..=b)
-                    .rev()
-                    .find_map(|c| crossing(piece(a), piece(c)).map(|point| (c, point)));
-            }
-            b = from - 1;
-        }
-        match found {
-            Some((b, point)) => {
-                for edge in &mut edges[a + 1..=b] {
-                    edge[side] = point;
-                }
-                a = b;
-            }
-            None => a += 1,
-        }
-    }
-}
-
-/// At least how far one edge has turned, in radians either way, by each point.
-fn turning(edges: &[[Point; 2]], side: usize) -> Vec<f64> {
-    let mut total = 0.0;
-    let mut turned = Vec::with_capacity(edges.len());
-    turned.push(0.0);
-    for three in edges.windows(3) {
-        let [a, b, c] = [0, 1, 2].map(|k| three[k][side]);
-        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
-        let (cross, dot) = (u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]);
-        // The tangent of an angle is more than the angle.
-        total += if dot > 0.0 {
-            (cross.abs() / dot).min(PI)
-        } else {
-            PI
+    let mut rows = Vec::with_capacity(across.len());
+    for (i, &(middle, along, left)) in across.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| reaches[i]);
+        let after = reaches.get(i).copied();
+        let mut row = |reach, joined| {
+            rows.push(Row {
+                middle,
+                along,
+                left,
+                reach,
+                joined,
+            });
         };
-        turned.push(total);
+        if let Some(before) = before.filter(|_| before != after) {
+            row(before, false);
+        }
+        if let Some(after) = after {
+            row(after, true);
+        }
     }
-    turned.push(total);
-    turned
+    rows
 }
 
-fn bounds(points: impl Iterator<Item = Point>) -> [Point; 2] {
-    points.fold(
-        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-        |[low, high], p| {
-            [
-                [low[0].min(p[0]), low[1].min(p[1])],
-                [high[0].max(p[0]), high[1].max(p[1])],
-            ]
-        },
-    )
+/// Rows 4 cm apart still bend smoothly through the tightest turn and over a bump, at half the cost
+/// of one for every point of the line. Points nearer than `LEAST_STEP_M`, as where a path bends into
+/// a longer one, have no direction worth following.
+fn spread_out(line: &Centerline) -> Vec<usize> {
+    let last = line.points.len() - 1;
+    let mut kept = vec![0];
+    for i in (2..last).step_by(2) {
+        if distance(line.points[i], line.points[kept[kept.len() - 1]]) >= LEAST_STEP_M {
+            kept.push(i);
+        }
+    }
+    if kept.len() > 1
+        && distance(line.points[last], line.points[kept[kept.len() - 1]]) < LEAST_STEP_M
+    {
+        kept.pop();
+    }
+    kept.push(last);
+    kept
 }
 
-fn overlap([low, high]: [Point; 2], [other_low, other_high]: [Point; 2]) -> bool {
-    (0..2).all(|axis| low[axis] <= other_high[axis] && other_low[axis] <= high[axis])
+/// The shares of half the width that the piece `ahead` between two rows, whose sides point to the
+/// left along `u` and `v`, can go out to the right and to the left without turning inside out.
+fn most_reach(ahead: Point, u: Point, v: Point) -> [f64; 2] {
+    let half = WIDTH_M / 2.0;
+    let length = cross(ahead, u).min(cross(ahead, v)).max(0.0);
+    [-1.0, 1.0].map(|side| {
+        let shorter = side * cross(u, v) * half;
+        if shorter > 1e-9 {
+            (JUST_SHORT * length / shorter).min(1.0)
+        } else {
+            1.0
+        }
+    })
+}
+
+fn turned([x, y]: Point, by: f64) -> Point {
+    let (sin, cos) = by.sin_cos();
+    [x * cos - y * sin, x * sin + y * cos]
+}
+
+fn cross(a: Point, b: Point) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
 }
 
 fn distance(a: Point, b: Point) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
-fn crossing((a, b): (Point, Point), (c, d): (Point, Point)) -> Option<Point> {
-    let (ab, cd, ac) = (
-        [b[0] - a[0], b[1] - a[1]],
-        [d[0] - c[0], d[1] - c[1]],
-        [c[0] - a[0], c[1] - a[1]],
-    );
-    let denominator = ab[0] * cd[1] - ab[1] * cd[0];
-    if denominator.abs() < 1e-18 {
-        return None;
-    }
-    let t = (ac[0] * cd[1] - ac[1] * cd[0]) / denominator;
-    let u = (ac[0] * ab[1] - ac[1] * ab[0]) / denominator;
-    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u))
-        .then(|| [a[0] + ab[0] * t, a[1] + ab[1] * t])
-}
-
+#[cfg(test)]
+mod cover;
 #[cfg(all(test, unix))]
 mod replay;
 
 #[cfg(test)]
 mod tests {
+    use super::cover::{Cover, field_points};
     use super::*;
 
     /// Twice the area of the triangle, positive if it runs counterclockwise.
@@ -962,6 +860,69 @@ mod tests {
                     })
                     .fold(f64::INFINITY, f64::min);
                 assert!(aside <= WIDTH_M / 2.0 + 1e-3, "{what}: {aside}");
+            }
+        }
+    }
+
+    /// The least width of the mesh through its middle where it has gone on for half a width.
+    fn least_width(mesh: &Mesh) -> f64 {
+        let positions = field_points(mesh);
+        let cover = Cover::new(&positions, |_| true);
+        let middles: Vec<Point> = positions
+            .chunks(SPANS_ACROSS + 1)
+            .map(|row| row[SPANS_ACROSS / 2])
+            .collect();
+        let ends = [middles[0], middles[middles.len() - 1]];
+        middles
+            .iter()
+            .filter(|&&middle| {
+                ends.iter()
+                    .all(|&end| distance(middle, end) > WIDTH_M / 2.0)
+            })
+            .map(|&middle| cover.width_at(middle))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn a_path_that_turns_back_or_sharply_keeps_its_width() {
+        let straight_back = vec![[3.0, 2.0], [4.5, 2.0], [3.0, 2.0], [1.5, 2.0]];
+        let hairpin = vec![[3.0, 2.0], [4.5, 2.0], [4.6, 2.2], [4.5, 2.4], [3.0, 2.4]];
+        let corner = vec![[3.0, 2.0], [4.5, 2.0], [4.5, 3.5]];
+        for (what, points) in [
+            ("reversal", reversal()),
+            ("straight back", straight_back),
+            ("hairpin", hairpin),
+            ("corner", corner),
+            ("zig-zag", zig_zag()),
+        ] {
+            for curved in [false, true] {
+                let line = if curved {
+                    Centerline::new_curved(&points)
+                } else {
+                    Centerline::new(&points)
+                };
+                let width = least_width(&mesh(&line.unwrap()));
+                assert!(width > 0.95 * WIDTH_M, "{what}, {curved}: {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ribbon_that_bends_into_a_path_that_turns_back_keeps_its_width() {
+        let out: &[[f32; 2]] = &[[3.0, 2.0], [4.0, 2.0], [5.0, 2.0], [6.0, 2.0]];
+        let back: &[[f32; 2]] = &[[3.0, 2.0], [4.0, 2.0], [4.4, 2.05], [4.0, 2.1], [2.0, 2.1]];
+        for (from, to) in [(out, back), (back, out)] {
+            let mut state = PathState::default();
+            state.set_points(from, true);
+            run(&mut state, 1.0, robot(3.0, 2.0));
+            state.set_points(to, true);
+            for frame in 0..60 {
+                state.step(1.0 / 60.0, robot(3.0, 2.0));
+                if let Some(mesh) = state.ribbon.mesh.take() {
+                    assert_unfolded(&mesh, &format!("frame {frame}"));
+                    let width = least_width(&mesh);
+                    assert!(width > 0.95 * WIDTH_M, "frame {frame}: {width}");
+                }
             }
         }
     }
