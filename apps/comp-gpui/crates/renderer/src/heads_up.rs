@@ -20,7 +20,7 @@ use crate::sight::{Outline, RobotBox, Sight};
 use crate::stage::{self, Shot, StageKind};
 use crate::view::WARM_UP_FRAMES;
 
-const ROBOT_MIDDLE_M: f32 = 0.3;
+const ROBOT_MIDDLE_M: f32 = 0.25;
 /// Until a robot model is loaded: about the bumper, and as high as a robot that fits under the
 /// trench, in the model's frame, which has Z up.
 const ROBOT_BOUNDS: (Vec3, Vec3) = (Vec3::new(-0.44, -0.44, -0.053), Vec3::new(0.44, 0.44, 0.5));

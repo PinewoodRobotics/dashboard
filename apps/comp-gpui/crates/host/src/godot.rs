@@ -82,7 +82,7 @@ impl GodotConfig {
             binary: env_path("GODOT_BIN", PathBuf::from(DEFAULT_GODOT_BIN)),
             project: app.join("godot"),
             lib_dir,
-            robot_glb: env_path("PWRUP_ROBOT_GLB", app.join("models/Robot-Full.glb")),
+            robot_glb: env_path("PWRUP_ROBOT_GLB", app.join("models/light/robot-close.glb")),
             robot_far_glb: None,
             field_glb: env_path(
                 "PWRUP_FIELD_GLB",
@@ -95,8 +95,7 @@ impl GodotConfig {
     }
 
     /// comp-renderer with the lighter models: a packaged build's `models` folder first, then
-    /// `models/light`, or comp-godot's originals if neither is there or `PWRUP_MODELS=original`.
-    /// `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` still win.
+    /// `models/light`. `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` still win.
     pub fn heads_up_from_env() -> Self {
         let config = Self::from_env();
         let models = HeadsUpModels::find(
@@ -180,28 +179,14 @@ impl HeadsUpModels {
     const LIGHT: [&str; 3] = ["robot-close.glb", "robot-drive.glb", "field.glb"];
 
     fn find(env: impl Fn(&str) -> Option<OsString>, bundled: &[PathBuf], app: &Path) -> Self {
-        let wants_original = env("PWRUP_MODELS").is_some_and(|v| v == "original");
-        let light_dirs = bundled.iter().cloned().chain([app.join("models/light")]);
-        let light = light_dirs
-            .filter(|_| !wants_original)
-            .map(|dir| Self::LIGHT.map(|name| dir.join(name)))
+        let developer = app.join("models/light");
+        let set = |dir: &Path| Self::LIGHT.map(|name| dir.join(name));
+        let [mut robot, drive, mut field] = bundled
+            .iter()
+            .map(|dir| set(dir))
             .find(|set| set.iter().all(|path| path.exists()))
-            .map(|[close, drive, field]| (close, Some(drive), field));
-        let merged = || {
-            let set = ["robot.glb", "field.glb"]
-                .map(|name| app.join("../comp-godot/assets/models").join(name));
-            set.iter().all(|path| path.exists()).then(|| {
-                let [robot, field] = set;
-                (robot, None, field)
-            })
-        };
-        let (mut robot, mut robot_far, mut field) = light.or_else(merged).unwrap_or_else(|| {
-            (
-                app.join("models/Robot-Full.glb"),
-                None,
-                app.join("../comp/cad-assets/field-2026.glb"),
-            )
-        });
+            .unwrap_or_else(|| set(&developer));
+        let mut robot_far = Some(drive);
         if let Some(path) = env("PWRUP_ROBOT_GLB") {
             robot = path.into();
             robot_far = None;
@@ -594,22 +579,6 @@ mod tests {
     }
 
     #[test]
-    fn original_skips_every_light_set() {
-        let tree = Tree::new("original");
-        tree.light("bundle/MacOS/models");
-        tree.touch(&[
-            "comp-godot/assets/models/robot.glb",
-            "comp-godot/assets/models/field.glb",
-        ]);
-        let found = tree.find(&[("PWRUP_MODELS", "original")]);
-        assert_eq!(
-            found.robot,
-            tree.path("app/../comp-godot/assets/models/robot.glb")
-        );
-        assert_eq!(found.robot_far, None);
-    }
-
-    #[test]
     fn variables_win_per_file() {
         let tree = Tree::new("variables");
         tree.light("bundle/MacOS/models");
@@ -634,7 +603,7 @@ mod tests {
     fn nothing_found_names_the_missing_defaults() {
         let tree = Tree::new("nothing");
         let found = tree.find(&[]);
-        assert_eq!(found.robot, tree.path("app/models/Robot-Full.glb"));
+        assert_eq!(found.robot, tree.path("app/models/light/robot-close.glb"));
         assert!(!found.robot.exists());
     }
 }

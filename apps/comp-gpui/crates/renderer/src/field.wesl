@@ -78,7 +78,7 @@ const ROBOT_LIGHT_M = vec2<f32>(2.5, 8.0);
 
 const FOOTPRINT = vec3<f32>(100.0, 104.0, 110.0) / 255.0;
 
-const ROBOT_HALF = 0.438;
+const ROBOT_HALF = 0.444;
 const ROBOT_CORNER = 0.06;
 const ROBOT_SHADOW_ALPHA = 0.7;
 const ROBOT_SHADOW_LIFT = 0.006;
