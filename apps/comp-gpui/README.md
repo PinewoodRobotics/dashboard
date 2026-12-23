@@ -49,11 +49,11 @@ started again; if it or the models are missing, a small note says so and the res
   PC mode, opens it shared with the Driver Station, and writes nothing until the F2 status pages
   (interface_version 3 or later) have been seen. It runs one `stick_led` engine per stick: the
   stick whose USB serial is `sticks.rotation_serial` in the settings is the rotation stick, any
-  other drives. While the robot is not enabled the animation goes out at 30 Hz. While it is
-  enabled, in every drive, only the still look of the state goes out, on the tick the state
-  (drive, enabled, link phase) changes and every 500 ms, so the LED traffic costs the driver's
-  input almost nothing; a takeover cuts straight to it. AUTO and FSD show their pattern frozen,
-  without the motion and button highlights. The rates are in `flightstick::backend::rates`. Frames carry a 2 s TTL and LED_RELEASE goes out on
+  other drives. While the robot is not enabled the animation goes out at 30 Hz, and at 20 Hz
+  while it drives itself (AUTO, FSD). In HUMAN and the other enabled states only the still look
+  of the state goes out, on the tick the state changes and every 500 ms, so the LED traffic
+  costs the driver's input almost nothing; a takeover cuts straight to it. The rates are in
+  `flightstick::backend::rates`. Frames carry a 2 s TTL and LED_RELEASE goes out on
   quit, so the stock lights return either way. `--no-stick-leds` or the Visual app's Flightstick
   LEDs switch turns it off. `--stick-viewer[=SECONDS]` prints the axes and pressed buttons of
   every stick without writing to it. The protocol and its byte-32 guard are in

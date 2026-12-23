@@ -487,8 +487,10 @@ impl Look {
             Look::Off => dark(),
             Look::Hold => looks::filled(k::purple().at_level(k::HOLD_FLOOR)),
             Look::Human => looks::human(),
-            Look::Auto => looks::auto(0.0),
-            Look::Fsd => looks::fsd(0.0),
+            Look::Auto => looks::filled(k::ai_blue().at_level(k::AUTO_LEVEL)),
+            Look::Fsd => looks::filled(
+                k::ai_blue().at_level(k::FSD_LEVEL * (1.0 - 0.5 * k::FSD_RIPPLE_DEPTH)),
+            ),
             Look::Test => looks::filled(k::purple().at_level(k::TEST_FLOOR)),
             Look::Fault => looks::filled(k::amber().at_level(k::FAULT_FLOOR)),
             Look::Estop => looks::estop_still(),
