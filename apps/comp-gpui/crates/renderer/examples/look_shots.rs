@@ -1,10 +1,14 @@
 //! Renders the heads-up view at a fixed list of shots, for comparing looks: a person driving
 //! mid-field, FSD following its path, the parked close-up, the robot under a trench, a high view
 //! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
-//! stand in the driving shots.
+//! stand in the driving shots. The sight shots put structures beyond, over and before the robot:
+//! the red robot in front of its hub with a path past it and with a path that has just ended, the
+//! robot under a trench and just out of it, and the robot just past the hub. Prints the median GPU
+//! and main thread time of each shot's last frames.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
-//!     [--only human,fsd,parked,trench,wide,others] [renderer flags such as --robot PATH]
+//!     [--only human,fsd,parked,trench,wide,others,hub-path,hub-ended,trench-under,trench-out,
+//!     past-hub] [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -12,6 +16,7 @@ mod common;
 
 #[cfg(target_os = "macos")]
 fn main() {
+    use std::f64::consts::PI;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -28,6 +33,9 @@ fn main() {
         pose: [f64; 3],
         through: &'static [[f64; 2]],
         wide: bool,
+        red: bool,
+        /// The path is taken away after this many frames.
+        path_ends_at: Option<usize>,
         /// Alliance, place, heading and confidence.
         others: &'static [(Bumpers, [f64; 2], Option<f64>, f32)],
     }
@@ -44,6 +52,8 @@ fn main() {
                 [11.2, 2.0],
             ],
             wide: false,
+            red: false,
+            path_ends_at: None,
             others: &[
                 (Bumpers::Red, [8.6, 2.5], Some(2.8), 1.0),
                 (Bumpers::Blue, [9.6, 4.7], Some(-2.2), 1.0),
@@ -64,6 +74,8 @@ fn main() {
                 [8.8, 6.4],
             ],
             wide: false,
+            red: false,
+            path_ends_at: None,
             others: &[
                 (Bumpers::Red, [9.1, 1.2], Some(2.6), 1.0),
                 (Bumpers::Blue, [8.6, 3.6], Some(-0.4), 1.0),
@@ -77,6 +89,8 @@ fn main() {
             pose: [6.4, 3.3, 0.5],
             through: &[],
             wide: false,
+            red: false,
+            path_ends_at: None,
             others: &[],
         },
         Shot {
@@ -85,6 +99,8 @@ fn main() {
             pose: [4.35, 0.66, 0.0],
             through: &[[4.35, 0.66], [5.4, 0.66], [6.4, 0.8], [7.4, 1.3]],
             wide: false,
+            red: false,
+            path_ends_at: None,
             others: &[],
         },
         Shot {
@@ -93,6 +109,8 @@ fn main() {
             pose: [8.27, 5.6, 0.0],
             through: &[],
             wide: true,
+            red: false,
+            path_ends_at: None,
             others: &[],
         },
         Shot {
@@ -101,12 +119,64 @@ fn main() {
             pose: [6.4, 3.3, 0.5],
             through: &[],
             wide: false,
+            red: false,
+            path_ends_at: None,
             others: &[
                 (Bumpers::Red, [7.9, 3.1], Some(2.4), 1.0),
                 (Bumpers::Blue, [8.3, 4.6], Some(-2.0), 1.0),
                 (Bumpers::Red, [9.3, 3.4], None, 0.3),
                 (Bumpers::Blue, [9.5, 5.1], Some(-1.2), 0.3),
             ],
+        },
+        Shot {
+            name: "hub-path",
+            mode: DriveMode::Ai,
+            pose: [12.95, 4.035, PI],
+            through: &[[12.95, 4.035], [12.0, 5.0], [11.0, 5.4], [9.8, 5.0]],
+            wide: false,
+            red: true,
+            path_ends_at: None,
+            others: &[],
+        },
+        Shot {
+            name: "hub-ended",
+            mode: DriveMode::Ai,
+            pose: [12.95, 4.035, PI],
+            through: &[[12.95, 4.035], [11.9, 4.035], [10.8, 4.035]],
+            wide: false,
+            red: true,
+            path_ends_at: Some(60),
+            others: &[],
+        },
+        Shot {
+            name: "trench-under",
+            mode: DriveMode::Ai,
+            pose: [4.62, 0.66, 0.0],
+            through: &[[4.62, 0.66], [5.6, 0.66], [6.6, 0.8], [7.6, 1.3]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            others: &[],
+        },
+        Shot {
+            name: "trench-out",
+            mode: DriveMode::Ai,
+            pose: [5.75, 0.66, 0.0],
+            through: &[[5.75, 0.66], [6.7, 0.7], [7.7, 1.1], [8.6, 1.8]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            others: &[],
+        },
+        Shot {
+            name: "past-hub",
+            mode: DriveMode::Ai,
+            pose: [5.75, 4.035, 0.0],
+            through: &[[5.75, 4.035], [6.8, 4.035], [7.8, 4.4], [8.8, 5.0]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            others: &[],
         },
     ];
 
@@ -164,7 +234,7 @@ fn main() {
         let [x, y, heading] = shot.pose;
         host.send(&ToProducer::Drive(DriveState {
             mode: shot.mode,
-            is_red: Some(false),
+            is_red: Some(shot.red),
             pose: Some(FieldPose { x, y, heading }),
             pose_trusted: true,
         }));
@@ -193,8 +263,20 @@ fn main() {
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
         let mut slot = 0;
+        let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
         for index in 0..150 {
-            slot = host.frame(1, ring.generation, Duration::from_secs(60)).slot;
+            let frame = host.frame(1, ring.generation, Duration::from_secs(60));
+            slot = frame.slot;
+            if index >= 90 {
+                gpu_ms.push(frame.gpu_ms);
+                cpu_ms.push(frame.cpu_ms);
+            }
+            if shot.path_ends_at == Some(index) {
+                host.send(&ToProducer::PlannedPath {
+                    points: Vec::new(),
+                    rolling: false,
+                });
+            }
             if !shot.wide {
                 continue;
             }
@@ -215,6 +297,16 @@ fn main() {
         }
         ring.read(slot)
             .save(&out.join(format!("{}.png", shot.name)));
+        let median = |mut ms: Vec<f32>| {
+            ms.sort_by(f32::total_cmp);
+            ms[ms.len() / 2]
+        };
+        println!(
+            "{}: gpu {:.2} ms, main thread {:.2} ms",
+            shot.name,
+            median(gpu_ms),
+            median(cpu_ms)
+        );
     }
 }
 
