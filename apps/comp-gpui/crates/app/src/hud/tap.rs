@@ -39,7 +39,6 @@ fn rig_input(drive: &DriveState) -> RigInput {
 pub struct FieldCamera {
     rig: CameraRig,
     stepped: Option<Instant>,
-    view: Option<CameraView>,
 }
 
 impl FieldCamera {
@@ -50,16 +49,14 @@ impl FieldCamera {
             .min(CATCH_UP_S);
         self.stepped = Some(now);
         let input = rig_input(drive);
-        let view = loop {
+        loop {
             let dt = left.min(STEP_S);
             let view = self.rig.advance(dt, &input);
             left -= dt;
             if left <= 0.0 {
                 break view;
             }
-        };
-        self.view = Some(view);
-        view
+        }
     }
 
     pub fn peek(&mut self, id: u64, phase: Phase, [x, y]: [f32; 2]) {
@@ -73,10 +70,6 @@ impl FieldCamera {
             Phase::Move => PeekInput::Move { finger, x, y },
             Phase::Up | Phase::Cancel => PeekInput::Up { finger },
         });
-    }
-
-    pub fn view(&self) -> Option<CameraView> {
-        self.view
     }
 }
 
@@ -146,27 +139,6 @@ impl Lens {
         );
         let (x, y) = frame::from_world(hit);
         Some([x, y])
-    }
-
-    /// Where a blue-origin point on the floor is in the picture, `None` behind the camera.
-    pub fn screen_of(&self, [x, y]: [f64; 2]) -> Option<[f32; 2]> {
-        let w = frame::to_world(x, y);
-        let rel = [
-            w.x - self.position[0],
-            FLOOR_Y - self.position[1],
-            w.z - self.position[2],
-        ];
-        let [qx, qy, qz, qw] = self.rotation;
-        let c = rotate([-qx, -qy, -qz, qw], rel);
-        if c[2] >= -1e-6 {
-            return None;
-        }
-        let nx = c[0] / -c[2] / (self.tan_half * self.aspect());
-        let ny = c[1] / -c[2] / self.tan_half;
-        Some([
-            ((nx + 1.0) / 2.0 * self.size[0]) as f32,
-            ((1.0 - ny) / 2.0 * self.size[1]) as f32,
-        ])
     }
 }
 
@@ -304,42 +276,16 @@ mod tests {
     }
 
     #[test]
-    fn floor_points_round_trip_through_the_picture() {
-        for (mode, is_red) in [(Mode::Human, false), (Mode::Human, true), (Mode::Ai, false)] {
-            let lens = Lens::of(&driving(mode, is_red), HUD).unwrap();
-            for field in [[5.0, 3.0], [6.5, 2.0], [4.2, 4.4], [8.0, 3.0]] {
-                let Some(screen) = lens.screen_of(field) else {
-                    continue;
-                };
-                let back = lens.floor_at(screen).unwrap();
-                assert!(
-                    (back[0] - field[0]).abs() < 1e-3 && (back[1] - field[1]).abs() < 1e-3,
-                    "{mode:?} {field:?} {screen:?} {back:?}"
-                );
-            }
-            for screen in [[960.0, 700.0], [200.0, 1000.0], [1700.0, 600.0]] {
-                let field = lens.floor_at(screen).unwrap();
-                let again = lens.screen_of(field).unwrap();
-                assert!(
-                    (again[0] - screen[0]).abs() < 0.05 && (again[1] - screen[1]).abs() < 0.05,
-                    "{screen:?} {again:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_robot_is_on_screen_below_the_sky() {
+    fn the_top_edge_looks_past_the_field() {
         let lens = Lens::of(&driving(Mode::Human, false), HUD).unwrap();
-        let [sx, sy] = lens.screen_of([5.0, 3.0]).unwrap();
         assert!(
-            (0.0..1920.0).contains(&sx) && (0.0..1080.0).contains(&sy),
-            "{sx} {sy}"
+            lens.floor_at([960.0, 700.0])
+                .is_some_and(crate::fsd::on_field)
         );
-        let beyond = lens.floor_at([960.0, 0.0]);
         assert!(
-            !beyond.is_some_and(crate::fsd::on_field),
-            "the top edge looks past the field"
+            !lens
+                .floor_at([960.0, 0.0])
+                .is_some_and(crate::fsd::on_field)
         );
     }
 

@@ -3,6 +3,10 @@
 
 const STEP_M: f64 = 0.02;
 const SMOOTHING_M: f64 = 0.18;
+/// A prediction that turns back this sharply this close to the robot only overshoots under it
+/// before it heads the other way.
+const BACKTRACK_COS: f64 = -0.34;
+const BACKTRACK_M: f64 = 0.6;
 /// Longer than any drive across the field; a garbled path must not exhaust memory.
 const MAX_LENGTH_M: f64 = 100.0;
 pub const ROBOT_HALF_M: f64 = 0.44;
@@ -16,6 +20,9 @@ const CUT_REACH_M: f64 = 0.9;
 /// robot at 45 degrees, where each meter back hides 0.7 m more.
 const HIDING: f64 = 2.0;
 const ON_PATH_M: f64 = 0.5;
+/// A robot that stands or creeps sends points this close together that scatter by centimeters in
+/// every direction. Drawn, that noise twists a ribbon this wide into knots.
+const STILL_M: f64 = 0.1;
 
 pub type Point = [f64; 2];
 
@@ -62,16 +69,6 @@ pub struct Centerline {
     pub points: Vec<Point>,
     pub along: Vec<f64>,
     pub left: Vec<Point>,
-    /// 1 / radius, positive where the path turns left.
-    pub curvature: Vec<f64>,
-}
-
-/// Where a point of one path was drawn on the path it replaced.
-#[derive(Clone, Copy, Debug)]
-pub struct Origin {
-    pub point: Point,
-    pub left: Point,
-    pub curvature: f64,
 }
 
 impl Centerline {
@@ -88,6 +85,11 @@ impl Centerline {
     /// At least two points, as evenly spaced as they are to be drawn.
     pub fn through(points: Vec<Point>) -> Self {
         let along = distances(&points);
+        Self::measured(points, along)
+    }
+
+    /// As many points as `along` has, which says how far along the line each one counts as.
+    pub fn measured(points: Vec<Point>, along: Vec<f64>) -> Self {
         let last = points.len() - 1;
         let left: Vec<Point> = (0..=last)
             .map(|i| {
@@ -96,19 +98,10 @@ impl Centerline {
                 [-(b[1] - a[1]) / length, (b[0] - a[0]) / length]
             })
             .collect();
-        let curvature = (0..=last)
-            .map(|i| {
-                let (i, j) = (i.saturating_sub(1), (i + 1).min(last));
-                let (a, b) = (left[i], left[j]);
-                let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
-                turn / (along[j] - along[i]).max(1e-9)
-            })
-            .collect();
         Self {
             points,
             along,
             left,
-            curvature,
         }
     }
 
@@ -124,11 +117,6 @@ impl Centerline {
         let [x, y] = self.between(&self.left, along);
         let length = x.hypot(y).max(1e-12);
         [x / length, y / length]
-    }
-
-    fn curvature_at(&self, along: f64) -> f64 {
-        let next = self.along.partition_point(|&a| a < along);
-        self.curvature[next.min(self.curvature.len() - 1)]
     }
 
     fn between(&self, values: &[Point], along: f64) -> Point {
@@ -225,7 +213,7 @@ impl Centerline {
     /// Where on this path, drawn from `start` to `end`, each point of `new` comes from, so that
     /// one can bend into the other: matched by share of the length from where `new` starts. None
     /// if `new` starts away from this path.
-    pub fn origins_of(&self, new: &Centerline, start: f64, end: f64) -> Option<Vec<Origin>> {
+    pub fn bend_into(&self, new: &Centerline, start: f64, end: f64) -> Option<Bend> {
         let [x, y] = new.points[0];
         let robot = Pose { x, y, heading: 0.0 };
         let from = self.nearest_ahead((start - ON_PATH_M).max(0.0), robot, 0.01);
@@ -234,19 +222,28 @@ impl Centerline {
             return None;
         }
         let scale = (end - from).max(0.0) / new.length().max(1e-9);
-        Some(
-            new.along
+        Some(Bend {
+            origins: new
+                .along
                 .iter()
-                .map(|&along| {
-                    let at = from + along * scale;
-                    Origin {
-                        point: self.at(at),
-                        left: self.left_at(at),
-                        curvature: self.curvature_at(at),
-                    }
-                })
+                .map(|&along| self.at(from + along * scale))
                 .collect(),
-        )
+            from,
+            scale,
+        })
+    }
+}
+
+pub struct Bend {
+    pub origins: Vec<Point>,
+    from: f64,
+    scale: f64,
+}
+
+impl Bend {
+    /// Where a point `along` the path it bends from comes to lie along the new one.
+    pub fn along_new(&self, along: f64) -> f64 {
+        ((along - self.from) / self.scale.max(1e-9)).max(0.0)
     }
 }
 
@@ -274,17 +271,30 @@ fn distances(points: &[Point]) -> Vec<f64> {
 
 fn resample(received: &[[f32; 2]], curved: bool) -> Option<Vec<Point>> {
     const MIN_STEP_M: f64 = 1e-3;
-    let mut points: Vec<Point> = Vec::with_capacity(received.len());
-    for point in received.iter().map(|point| point.map(f64::from)) {
-        let distinct = points.last().is_none_or(|last: &Point| {
-            (point[0] - last[0]).hypot(point[1] - last[1]) >= MIN_STEP_M
-        });
-        if point.iter().all(|c| c.is_finite()) && distinct {
+    let finite: Vec<Point> = received
+        .iter()
+        .map(|point| point.map(f64::from))
+        .filter(|point| point.iter().all(|c| c.is_finite()))
+        .collect();
+    let apart = |a: Point, b: Point, least: f64| (a[0] - b[0]).hypot(a[1] - b[1]) >= least;
+    let mut points: Vec<Point> = Vec::with_capacity(finite.len());
+    for &point in &finite {
+        if points
+            .last()
+            .is_none_or(|&last| apart(point, last, STILL_M))
+        {
             points.push(point);
         }
     }
+    // A robot that only jitters in place still has a path, so that it fades out as a stub
+    // rather than going and coming back with every update.
+    if let ([first], Some(&last)) = (&points[..], finite.last())
+        && apart(*first, last, MIN_STEP_M)
+    {
+        points.push(last);
+    }
     if curved && points.len() > 2 {
-        points = spline(&points);
+        points = spline(without_backtrack(&points));
     }
     let along = distances(&points);
     let length = along.last()?.min(MAX_LENGTH_M);
@@ -308,7 +318,26 @@ fn resample(received: &[[f32; 2]], curved: bool) -> Option<Vec<Point>> {
     )
 }
 
-/// A centripetal Catmull-Rom spline through at least three points, as far as the longest line.
+/// From the last point near the start where the path turns back on itself.
+fn without_backtrack(points: &[Point]) -> &[Point] {
+    let mut along = 0.0;
+    let mut from = 0;
+    for k in 1..points.len() - 1 {
+        let [a, b, c] = [points[k - 1], points[k], points[k + 1]];
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        along += u[0].hypot(u[1]);
+        if along > BACKTRACK_M {
+            break;
+        }
+        let cos = (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-12);
+        if cos < BACKTRACK_COS {
+            from = k;
+        }
+    }
+    &points[from..]
+}
+
+/// A centripetal Catmull-Rom spline through at least two points, as far as the longest line.
 fn spline(points: &[Point]) -> Vec<Point> {
     let last = points.len() - 1;
     let beyond = |end: Point, inside: Point| [0, 1].map(|i| 2.0 * end[i] - inside[i]);
@@ -396,6 +425,19 @@ mod tests {
         Centerline::new(points).unwrap()
     }
 
+    /// 1 / radius at each point, positive where the path turns left.
+    fn curvature(path: &Centerline) -> Vec<f64> {
+        let last = path.points.len() - 1;
+        (0..=last)
+            .map(|i| {
+                let (i, j) = (i.saturating_sub(1), (i + 1).min(last));
+                let (a, b) = (path.left[i], path.left[j]);
+                let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+                turn / (path.along[j] - path.along[i]).max(1e-9)
+            })
+            .collect()
+    }
+
     fn robot(x: f64, y: f64, heading: f64) -> Pose {
         Pose { x, y, heading }
     }
@@ -447,9 +489,10 @@ mod tests {
         let last = path.points[path.points.len() - 1];
         assert!((path.points[0][0].hypot(path.points[0][1])) < 1e-9);
         assert!((last[0] - 2.0).hypot(last[1] - 2.0) < 1e-9);
-        let tightest = path.curvature.iter().fold(0.0f64, |a, &b| a.max(b));
+        let curvature = curvature(&path);
+        let tightest = curvature.iter().fold(0.0f64, |a, &b| a.max(b));
         assert!((2.0..8.0).contains(&tightest), "{tightest}");
-        assert!(path.curvature.iter().all(|&c| c > -1e-3));
+        assert!(curvature.iter().all(|&c| c > -1e-3));
     }
 
     #[test]
@@ -540,7 +583,7 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(nearest < 0.03, "{through:?} {nearest}");
         }
-        for pair in path.curvature.windows(2) {
+        for pair in curvature(&path).windows(2) {
             assert!((pair[1] - pair[0]).abs() < 0.2, "{pair:?}");
         }
     }
@@ -549,18 +592,18 @@ mod tests {
     fn a_replan_bends_from_where_it_starts_on_the_old_path_to_its_end() {
         let old = line(&[[0.0, 0.0], [5.0, 0.0]]);
         let new = line(&[[1.0, 0.1], [3.0, 2.0]]);
-        let origins = old.origins_of(&new, 0.9, old.length()).unwrap();
-        let first = origins[0].point;
-        let last = origins[origins.len() - 1].point;
+        let origins = old.bend_into(&new, 0.9, old.length()).unwrap().origins;
+        let first = origins[0];
+        let last = origins[origins.len() - 1];
         assert!(
             (first[0] - 1.0).abs() < 0.02 && first[1].abs() < 1e-9,
             "{first:?}"
         );
         assert!((last[0] - 5.0).abs() < 1e-6, "{last:?}");
-        assert!(origins.iter().all(|o| (o.left[1] - 1.0).abs() < 1e-9));
-        let shorter = old.origins_of(&new, 0.9, 3.0).unwrap();
-        assert!((shorter[shorter.len() - 1].point[0] - 3.0).abs() < 1e-6);
+        assert!(origins.iter().all(|o| o[1].abs() < 1e-9));
+        let shorter = old.bend_into(&new, 0.9, 3.0).unwrap().origins;
+        assert!((shorter[shorter.len() - 1][0] - 3.0).abs() < 1e-6);
         let elsewhere = line(&[[2.0, 1.0], [4.0, 3.0]]);
-        assert!(old.origins_of(&elsewhere, 0.0, old.length()).is_none());
+        assert!(old.bend_into(&elsewhere, 0.0, old.length()).is_none());
     }
 }

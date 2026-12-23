@@ -18,8 +18,6 @@ struct PathLine {
     widen: f32,
     // The share of the width lost where it has faded out.
     taper: f32,
-    // How much of each vertex's `drift` is left.
-    drift: f32,
     // Meters above the carpet, or above the bump it crosses.
     lift: f32,
 }
@@ -42,9 +40,8 @@ fn vertex(
     @builtin(instance_index) instance: u32,
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) drift: vec2<f32>,
 ) -> Fragment {
-    let field = position.xz + drift * line.drift;
+    let field = position.xz;
     let local = vec4(field.x, line.lift + bump_height(field), field.y, 1.0);
     let world = mesh_position_local_to_world(get_world_from_local(instance), local);
     var out: Fragment;

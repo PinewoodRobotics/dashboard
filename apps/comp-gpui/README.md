@@ -50,9 +50,15 @@ started again; if it or the models are missing, a small note says so and the res
   (interface_version 3 or later) have been seen. It runs one `stick_led` engine per stick: the
   stick whose USB serial is `sticks.rotation_serial` in the settings is the rotation stick, any
   other drives. While the robot is not enabled the animation goes out at 30 Hz, and at 20 Hz
-  while it drives itself (AUTO, FSD). In HUMAN and the other enabled states only the still look
-  of the state goes out, on the tick the state changes and every 500 ms, so the LED traffic
-  costs the driver's input almost nothing; a takeover cuts straight to it. The rates are in
+  while it drives itself (AUTO, FSD). In HUMAN and the other enabled states a change of state
+  plays out at 30 Hz from the tick it happens, without the stick and button highlights, and then
+  only the still look goes out, every 500 ms, so the LED traffic costs the driver's input almost
+  nothing. Entering HUMAN (enabling, a takeover, AUTO to teleop) sends green in a 0.6 s wave
+  from where the stick is pushed, or else the side in front of the driver, across the base and
+  up the grip, with the old look going dark just ahead of it. A held drive state does not count
+  as enabled once the link is down (at once for no link, after the 1 s grace for a stale one):
+  the waiting spinner goes out at 30 Hz, and the connect sequence plays when the link is back.
+  The rates are in
   `flightstick::backend::rates`. Frames carry a 2 s TTL and LED_RELEASE goes out on
   quit, so the stock lights return either way. `--no-stick-leds` or the Visual app's Flightstick
   LEDs switch turns it off. `--stick-viewer[=SECONDS]` prints the axes and pressed buttons of

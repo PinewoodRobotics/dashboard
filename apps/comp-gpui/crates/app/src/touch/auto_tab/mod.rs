@@ -14,7 +14,6 @@ mod export_box;
 mod kit;
 mod preview;
 mod scrub;
-mod stance;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -654,7 +653,6 @@ pub fn render(
     )
     .absolute()
     .size_full();
-    let stance = stance::render(key, cx);
     let list_pane = div()
         .relative()
         .flex_1()
@@ -675,7 +673,6 @@ pub fn render(
         .child(detail)
         .child(preview)
         .child(select)
-        .children(stance)
         .child(list_pane)
 }
 

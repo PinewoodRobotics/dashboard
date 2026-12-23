@@ -1,6 +1,5 @@
 //! `--replay FILE`: a recorded `.wpilog` in place of the robot. The model is fed the recorded
-//! values by their timestamps, on the log's own clock, which the controls play, pause, speed up
-//! and move.
+//! values by their timestamps, on the log's own clock.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,7 +10,6 @@ use dash_core::nt;
 
 use crate::mock::{MockData, Scenario};
 
-pub const SPEEDS: [f32; 4] = [0.25, 0.5, 1.0, 2.0];
 pub const BACK_US: i64 = 5_000_000;
 
 #[derive(Clone, Debug)]
@@ -30,38 +28,9 @@ pub struct ReplayState {
 }
 
 impl ReplayState {
-    pub fn elapsed_s(&self) -> f64 {
-        (self.at_us - self.log.start_us) as f64 / 1e6
-    }
-
-    pub fn duration_s(&self) -> f64 {
-        self.log.duration_us() as f64 / 1e6
-    }
-
-    pub fn fraction(&self) -> f32 {
-        let d = self.log.duration_us().max(1);
-        ((self.at_us - self.log.start_us) as f64 / d as f64).clamp(0.0, 1.0) as f32
-    }
-
     fn at_end(&self) -> bool {
         self.at_us >= self.log.end_us
     }
-}
-
-/// `m:ss.d`, or `h:mm:ss.d` from an hour.
-pub fn time_text(s: f64) -> String {
-    let tenths = (s.max(0.0) * 10.0).floor() as u64;
-    let (t, secs) = (tenths % 10, tenths / 10);
-    let (h, m, sec) = (secs / 3600, secs / 60 % 60, secs % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{sec:02}.{t}")
-    } else {
-        format!("{m}:{sec:02}.{t}")
-    }
-}
-
-pub fn speed_text(speed: f32) -> String {
-    format!("{}x", speed)
 }
 
 impl MockData {
@@ -203,15 +172,6 @@ mod tests {
             d.replay_tick();
             rung.extend(heard.update(crate::chime::heard(d)));
         }
-    }
-
-    #[test]
-    fn time_reads_minutes_seconds_and_tenths() {
-        assert_eq!(time_text(0.0), "0:00.0");
-        assert_eq!(time_text(94.07), "1:34.0");
-        assert_eq!(time_text(3725.95), "1:02:05.9");
-        assert_eq!(speed_text(0.25), "0.25x");
-        assert_eq!(speed_text(2.0), "2x");
     }
 
     #[test]

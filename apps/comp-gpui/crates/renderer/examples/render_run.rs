@@ -5,6 +5,8 @@
 //!     [--size 1920x1080] [--fps 60] [--red] [--from S] [--to S] [--stills S,S,..] [--no-video]
 //!     [--timing] [--renderer PATH] [--robots: five other robots from drive-sim's tracker]
 //!     [--peek: with scripted fingers on the view, drawn as dots]
+//!     [--replay FILE.wpilog: the recorded run's /dash values in place of drive-sim's, from and to
+//!     in seconds of the log]
 //!     [renderer flags such as --robot PATH --field PATH]
 
 #[cfg(target_os = "macos")]
@@ -26,8 +28,11 @@ mod run {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
+    use dash_core::dash::model::DashModel;
+    use dash_core::dash::replay::Replay;
+    use dash_core::dash::{DriveState, PathShown};
     use drive_sim::{DURATION_S, DriveSim, touches};
-    use protocol::{Pointer, PointerKind, Scene, ToProducer, buttons};
+    use protocol::{DriveMode, FieldPose, Pointer, PointerKind, Scene, ToProducer, buttons};
 
     use super::common::{FakeHost, Image};
 
@@ -40,6 +45,7 @@ mod run {
         let mut stills: Vec<f64> = Vec::new();
         let mut flags = Vec::new();
         let mut timing = false;
+        let mut replay = None;
         let mut renderer = std::env::current_exe()
             .unwrap()
             .with_file_name("../comp-renderer");
@@ -57,6 +63,7 @@ mod run {
                 "--no-video" => video = false,
                 "--timing" => (timing, video) = (true, false),
                 "--renderer" => renderer = value().into(),
+                "--replay" => replay = Some(PathBuf::from(value())),
                 _ => flags.push(arg),
             }
         }
@@ -68,12 +75,21 @@ mod run {
         flags.push(fps.to_string());
 
         std::fs::create_dir_all(&out).unwrap();
-        let name = if red { "run-red" } else { "run-blue" };
+        let name = match (&replay, red) {
+            (Some(_), _) => "replay",
+            (None, true) => "run-red",
+            (None, false) => "run-blue",
+        };
         let mut encoder = video.then(|| encoder(&out.join(format!("{name}.mp4")), size, fps));
         let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
         let sim = DriveSim::new(red);
+        let mut recorded = replay.map(|path| Recorded::open(&path, from));
         let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
-        for message in sim.messages(None, from) {
+        let messages = match &mut recorded {
+            Some(recorded) => recorded.messages(from),
+            None => sim.messages(None, from),
+        };
+        for message in messages {
             host.send(&message);
         }
         if let Some(value) = sim.robots(None, from).filter(|_| robots) {
@@ -105,7 +121,11 @@ mod run {
                 image.save(&out.join(format!("{name}-{t:05.2}.png")));
             }
             let next = t + 1.0 / f64::from(fps);
-            for message in sim.messages(Some(t), next) {
+            let messages = match &mut recorded {
+                Some(recorded) => recorded.messages(next),
+                None => sim.messages(Some(t), next),
+            };
+            for message in messages {
                 host.send(&message);
             }
             if let Some(value) = sim.robots(Some(t), next).filter(|_| robots) {
@@ -151,6 +171,76 @@ mod run {
                 at(0.95),
                 at(1.0)
             );
+        }
+    }
+
+    struct Recorded {
+        replay: std::sync::Arc<Replay>,
+        model: DashModel,
+        at_us: i64,
+        mode: Option<DriveMode>,
+        sent: Option<(protocol::DriveState, Vec<[f32; 2]>)>,
+    }
+
+    impl Recorded {
+        fn open(path: &std::path::Path, from: f64) -> Self {
+            let replay = Replay::open(path).expect("a readable wpilog");
+            for span in replay.spans() {
+                let [from, to] =
+                    [span.from_us, span.to_us].map(|us| (us - replay.start_us) as f64 / 1e6);
+                println!("{from:7.2} to {to:7.2} s: {:?}", span.state);
+            }
+            let at_us = replay.start_us + (from * 1e6) as i64;
+            Self {
+                model: replay.model_at(at_us),
+                replay,
+                at_us,
+                mode: None,
+                sent: None,
+            }
+        }
+
+        fn messages(&mut self, t: f64) -> Vec<ToProducer> {
+            let to_us = self.replay.start_us + (t * 1e6) as i64;
+            self.replay.advance(&mut self.model, self.at_us, to_us);
+            self.at_us = to_us;
+            let robot = self.model.robot();
+            let mode = match robot.state {
+                None | Some(DriveState::Parked | DriveState::Test) => DriveMode::Parked,
+                Some(DriveState::Human) => DriveMode::Human,
+                Some(DriveState::Auto | DriveState::Fsd) => DriveMode::Ai,
+                Some(DriveState::Hold) => self.mode.unwrap_or(DriveMode::Ai),
+                Some(DriveState::Fault) => self.mode.unwrap_or(DriveMode::Human),
+                Some(DriveState::Estop) => self.mode.unwrap_or(DriveMode::Parked),
+            };
+            self.mode = robot.state.map(|_| mode);
+            let drive = protocol::DriveState {
+                mode,
+                is_red: robot.is_red,
+                pose: robot.pose.map(|pose| FieldPose {
+                    x: pose.x,
+                    y: pose.y,
+                    heading: pose.heading,
+                }),
+                pose_trusted: robot.pose_is_live,
+            };
+            let path = match self.model.path_shown() {
+                PathShown::Rolling(points) => points,
+                PathShown::AutoAhead | PathShown::Nothing => Vec::new(),
+            };
+            let mut messages = Vec::new();
+            let before = self.sent.take();
+            if before.as_ref().is_none_or(|(_, sent)| *sent != path) {
+                messages.push(ToProducer::PlannedPath {
+                    points: path.clone(),
+                    rolling: true,
+                });
+            }
+            if before.as_ref().is_none_or(|(sent, _)| *sent != drive) {
+                messages.push(ToProducer::Drive(drive));
+            }
+            self.sent = Some((drive, path));
+            messages
         }
     }
 

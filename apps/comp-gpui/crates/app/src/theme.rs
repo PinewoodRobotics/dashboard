@@ -15,7 +15,7 @@ pub const fn alpha(c: Rgba, a: f32) -> Rgba {
 }
 
 pub const ACCENT: Rgba = hex(0x70cd35);
-pub const BRAND_GREEN: Rgba = hex(0x55e600);
+pub const BRAND_GREEN: Rgba = hex(0x70cd35);
 pub const YELLOW: Rgba = hex(0xffd900);
 pub const PURPLE: Rgba = hex(0xa600ff);
 pub const ORANGE: Rgba = hex(0xff9d00);

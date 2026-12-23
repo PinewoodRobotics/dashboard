@@ -977,7 +977,7 @@ mod tests {
             let _ = child.kill();
             let _ = child.wait();
         }
-        result.unwrap();
+        result.as_ref().unwrap();
         assert_eq!(after.unwrap(), ("v2".to_owned(), true));
         stage_win(&w.paths, "v3", &WIN_FILES);
         install(&w.layout, &w.paths, Source::Staged, &build("2222222"), None).unwrap();

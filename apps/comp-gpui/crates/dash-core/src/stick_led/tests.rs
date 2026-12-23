@@ -1,6 +1,6 @@
 use super::geometry::{
-    GRIP_LOOP, LEFT_BUTTONS, RIGHT_BUTTONS, RING, TWIST_LEFT, TWIST_RIGHT, distance_from_base_mm,
-    x_mm,
+    self, GRIP_LOOP, LEFT_BUTTONS, RIGHT_BUTTONS, RING, TWIST_LEFT, TWIST_RIGHT,
+    distance_from_base_mm, x_mm,
 };
 use super::*;
 use crate::dash::{DriveState, Link};
@@ -836,15 +836,158 @@ fn engaging_fsd_grows_white_then_blue() {
     assert!(ring_first < grip_first, "grows from the base");
 }
 
+fn greenish(c: Rgb) -> bool {
+    c.g > 0.1 && c.g > 2.0 * c.r && c.g > 2.0 * c.b
+}
+
+fn ring_led_toward(bearing: f32) -> usize {
+    *RING
+        .iter()
+        .min_by(|&&a, &&b| {
+            let off = |i: usize| {
+                let d = (geometry::bearing_deg(i).unwrap() - bearing).rem_euclid(360.0);
+                d.min(360.0 - d)
+            };
+            off(a).total_cmp(&off(b))
+        })
+        .unwrap()
+}
+
+fn pushed(now_s: f64, drive: DriveState, push: [f32; 2]) -> StickInput {
+    let mut i = live(now_s, drive);
+    i.controls.axes[0] = push[0];
+    i.controls.axes[1] = -push[1];
+    i
+}
+
+#[test]
+fn taking_over_turns_green_where_the_stick_is_pushed_on_the_same_tick() {
+    let pushes = [
+        ([0.0, 1.0], 0.0),
+        ([1.0, 0.0], 90.0),
+        ([0.0, -1.0], 180.0),
+        ([-1.0, 0.0], 270.0),
+    ];
+    for from in [DriveState::Fsd, DriveState::Auto] {
+        for (push, bearing) in pushes {
+            let mut e = StickLedEngine::new(StickRole::Driving);
+            let t = settled_in(&mut e, from);
+            let first = e.tick(&pushed(t, DriveState::Human, push));
+            let (near, far) = (ring_led_toward(bearing), ring_led_toward(bearing + 180.0));
+            assert!(
+                greenish(first[near]),
+                "{from:?} {bearing}: {:?}",
+                first[near]
+            );
+            assert!(
+                !greenish(first[far]),
+                "{from:?} {bearing}: {:?}",
+                first[far]
+            );
+            assert!(GRIP_LOOP.iter().all(|&i| !greenish(first[i])));
+        }
+    }
+}
+
 #[test]
 fn leaving_fsd_fades_through_black_to_green() {
-    let mut e = StickLedEngine::new(StickRole::Driving);
-    let t = settled_in(&mut e, DriveState::Fsd);
-    let frames = run(&mut e, 60.0, t, t + 2.0, |t| live(t, DriveState::Human));
-    let dark_at = t + tuning::LEAVE_AI_OUT_S + tuning::LEAVE_AI_DARK_S / 2.0;
-    let dark = frames.iter().find(|(ft, _)| *ft >= dark_at).unwrap().1;
-    assert!(all_dark(&dark));
-    assert!(filled_with(&last(&frames), tuning::GREEN));
+    for from in [DriveState::Fsd, DriveState::Auto] {
+        let mut e = StickLedEngine::new(StickRole::Driving);
+        let t = settled_in(&mut e, from);
+        let change = t;
+        let frames = run(&mut e, 60.0, t, t + 1.0, |t| {
+            pushed(
+                t,
+                DriveState::Human,
+                if t == change { [0.0, 1.0] } else { [0.0; 2] },
+            )
+        });
+        for i in GRIP_LOOP {
+            let dark = frames
+                .iter()
+                .position(|(_, f)| f[i].max_channel() < 0.01)
+                .unwrap_or_else(|| panic!("{from:?}: LED {i} never goes dark"));
+            let green = frames.iter().position(|(_, f)| greenish(f[i])).unwrap();
+            assert!(
+                dark < green,
+                "{from:?}: LED {i} dark at {dark}, green at {green}"
+            );
+        }
+        let at = |age: f64| frames.iter().find(|(ft, _)| *ft >= t + age).unwrap().1;
+        assert!(!filled_with(&at(tuning::WAVE_S - 0.1), tuning::GREEN));
+        assert!(filled_with(&at(tuning::WAVE_S), tuning::GREEN));
+    }
+}
+
+#[test]
+fn enabling_into_human_waves_green_from_in_front_of_the_driver() {
+    for from in [DriveState::Parked, DriveState::Hold, DriveState::Test] {
+        let mut e = StickLedEngine::new(StickRole::Rotation);
+        let t = settled_in(&mut e, from);
+        let frames = run(&mut e, 120.0, t, t + 1.0, |t| live(t, DriveState::Human));
+        let first = frames[0].1;
+        assert!(greenish(first[ring_led_toward(180.0)]), "{from:?}");
+        assert!(!filled_with(&first, tuning::GREEN), "{from:?}");
+        let lit = |i: usize| {
+            frames
+                .iter()
+                .find(|(_, f)| is(f[i], tuning::GREEN))
+                .unwrap_or_else(|| panic!("{from:?}: LED {i} never turns green"))
+                .0
+        };
+        let (front, back) = (lit(ring_led_toward(180.0)), lit(ring_led_toward(0.0)));
+        let grip = GRIP_LOOP.iter().map(|&i| lit(i)).fold(0.0, f64::max);
+        assert!(
+            front < back && back < grip,
+            "{from:?}: {front} {back} {grip}"
+        );
+        assert!(grip - t <= tuning::WAVE_S + 1e-9, "{from:?}: {}", grip - t);
+    }
+}
+
+#[test]
+fn still_follows_the_change_without_highlights() {
+    let script = |buttons: u32| {
+        move |t: f64| {
+            let mut i = live(
+                t,
+                if t < 4.0 {
+                    DriveState::Fsd
+                } else {
+                    DriveState::Human
+                },
+            );
+            i.controls.buttons = buttons;
+            i
+        }
+    };
+    let (mut quiet, mut pressing) = (
+        StickLedEngine::new(StickRole::Driving),
+        StickLedEngine::new(StickRole::Driving),
+    );
+    run(&mut quiet, 60.0, 0.0, 4.0, script(0));
+    run(&mut pressing, 60.0, 0.0, 4.0, script(0xFFFF));
+    let mut stills = Vec::new();
+    for n in 0..60 {
+        let t = 4.0 + f64::from(n) / 60.0;
+        let calm = quiet.tick(&script(0)(t));
+        let lit = pressing.tick(&script(0xFFFF)(t));
+        assert_eq!(pressing.still(), quiet.still(), "{t}");
+        let worst = (0..LED_COUNT)
+            .map(|i| quiet.still()[i].distance(calm[i]))
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-4, "{t}: {worst}");
+        if n > 6 {
+            assert_ne!(lit, calm, "highlights show in the animated frame");
+        }
+        let age = t - 4.0;
+        if (age - tuning::WAVE_S).abs() > 1e-6 {
+            assert_eq!(quiet.settling(), age < tuning::WAVE_S, "{t}");
+        }
+        stills.push(quiet.still());
+    }
+    assert!(stills.windows(2).filter(|w| w[0] != w[1]).count() > 20);
+    assert!(filled_with(stills.last().unwrap(), tuning::GREEN));
 }
 
 #[test]
@@ -1057,38 +1200,52 @@ fn still_mode_holds_every_look_steady() {
 }
 
 #[test]
-fn still_mode_cuts_to_the_new_state_on_the_same_tick() {
+fn still_mode_plays_each_change_then_holds_the_look() {
     let mut e = StickLedEngine::new(StickRole::Driving);
     let t = settled_in(&mut e, DriveState::Human);
-    e.tick(&live(t, DriveState::Fsd));
-    let fsd = e.still();
+    let mut stills = Vec::new();
+    for n in 0..120 {
+        let t = t + f64::from(n) / 60.0;
+        e.tick(&live(t, DriveState::Fsd));
+        stills.push((t, e.still()));
+    }
+    assert!(stills.windows(2).filter(|w| w[0].1 != w[1].1).count() > 20);
+    assert!(!e.settling());
+    let fsd = last(&stills);
     assert!(
         fsd.iter().all(|c| c.b > c.g && c.b > c.r && c.b > 0.5),
         "{fsd:?}"
     );
-    e.tick(&live(t + 0.01, DriveState::Estop));
+    e.tick(&live(t + 2.0, DriveState::Estop));
     assert!(
         e.still()
             .iter()
-            .all(|c| c.r > 0.2 && c.g < 0.01 && c.b < 0.01)
+            .all(|c| c.r > 0.2 && c.g < 0.01 && c.b < 0.01),
+        "ESTOP still cuts in"
     );
-    e.tick(&live(t + 0.02, DriveState::Parked));
+    assert!(!e.settling());
+    run(&mut e, 60.0, t + 2.01, t + 4.0, |t| {
+        live(t, DriveState::Parked)
+    });
     assert!(all_dark(&e.still()));
 }
 
 #[test]
-fn still_mode_shows_the_look_during_the_boot_and_a_dim_ring_while_waiting() {
+fn still_mode_shows_the_boot_and_the_spinner_while_waiting() {
     let mut e = StickLedEngine::new(StickRole::Driving);
-    e.tick(&input(0.0, Link::NoLink, None));
+    let frames = run(&mut e, 60.0, 0.0, 2.0, |t| input(t, Link::NoLink, None));
     let waiting = e.still();
-    assert!(RING.iter().all(|&i| whiteness(waiting[i]) > 0.05));
-    assert!(
-        (0..LED_COUNT)
-            .filter(|i| !RING.contains(i))
-            .all(|i| waiting[i] == Rgb::BLACK)
-    );
-    e.tick(&live(2.0, DriveState::Human));
+    assert_eq!(waiting, last(&frames));
+    assert_ne!(waiting, frames[frames.len() - 2].1, "the spinner moves");
+    let boot = e.tick(&live(2.0, DriveState::Human));
     assert_eq!(e.phase(), StickPhase::Booting);
+    assert!(e.settling());
+    assert_eq!(e.still(), boot);
+    assert_ne!(e.still(), waiting);
+    run(&mut e, 60.0, 2.0 + 1.0 / 60.0, 5.0, |t| {
+        live(t, DriveState::Human)
+    });
+    assert!(!e.settling());
     assert!(filled_with(&e.still(), tuning::GREEN));
 }
 
