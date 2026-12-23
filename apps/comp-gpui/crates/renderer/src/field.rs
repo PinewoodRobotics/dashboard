@@ -518,7 +518,7 @@ impl Paint {
     }
 
     /// Every write has the renderer prepare the material again, so this keeps to what changed.
-    fn set(&mut self, state: FieldState, materials: &mut Assets<FieldMaterial>) {
+    fn set(&mut self, state: FieldState, materials: &mut Mut<Assets<FieldMaterial>>) {
         if self.state != state
             && let Some(mut material) = materials.get_mut(&self.handle)
         {
@@ -544,7 +544,7 @@ impl Standing {
         &mut self,
         sight: Option<&Sight>,
         outline: Option<&Outline>,
-        materials: &mut Assets<FieldMaterial>,
+        materials: &mut Mut<Assets<FieldMaterial>>,
     ) {
         for paint in &mut self.own {
             if !self.layers.is_visible(paint.pass) {
@@ -991,6 +991,29 @@ mod tests {
         };
         assert_eq!(ghost.robot_box, robot_box_uniform(&sight.robot));
         assert_eq!(ghost.outline[0].w, 1.0);
+    }
+
+    #[test]
+    fn a_field_that_stays_the_same_leaves_its_materials_unchanged() {
+        let mut app = app();
+        let world = app.world_mut();
+        let mut field = field_with_a_hub(world);
+        let mut changes = |robot_x: f32, world: &mut World| {
+            let (sight, outline) = sight_from(robot_x, Vec3::new(-4.0, 2.4, 0.0));
+            let robot = Some(sight.robot.middle);
+            let before = world.change_tick();
+            world.increment_change_tick();
+            field.show(1.0, robot, 1.0, Some(&sight), Some(&outline), false, world);
+            let materials = world.resource_ref::<Assets<FieldMaterial>>();
+            materials
+                .last_changed()
+                .is_newer_than(before, world.change_tick())
+        };
+        for robot_x in [2.0, 1.1] {
+            assert!(changes(robot_x, world));
+            changes(robot_x, world);
+            assert!(!changes(robot_x, world), "{robot_x}");
+        }
     }
 
     #[test]

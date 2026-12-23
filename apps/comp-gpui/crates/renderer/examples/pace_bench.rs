@@ -450,8 +450,9 @@ mod bench {
     }
 
     fn parse_cputime(text: &str) -> f64 {
-        text.split(':')
-            .fold(0.0, |total, part| total * 60.0 + part.parse::<f64>().unwrap_or(0.0))
+        text.split(':').fold(0.0, |total, part| {
+            total * 60.0 + part.parse::<f64>().unwrap_or(0.0)
+        })
     }
 
     struct Recorded {
