@@ -30,6 +30,11 @@ const SEEN_WITHIN_M: f64 = 3.0;
 const SEEN_M: f64 = 0.15;
 const SEEN_BIG_M: f64 = 0.3;
 const SEEN_TOGETHER_S: f64 = 0.25;
+/// The far end pumps when it moves back by more than this so soon after it last turned around.
+const PUMP_M: f64 = 1.0;
+const PUMP_WITHIN_S: f64 = 0.5;
+/// Beyond this from the start, nobody sees the end move.
+const PUMP_REACH_M: f64 = 4.0;
 
 struct Frame {
     t: f64,
@@ -44,6 +49,8 @@ struct Frame {
     detached: Option<f64>,
     /// The share of the first `SEEN_WITHIN_M` of the path that is not drawn.
     hidden: Option<f64>,
+    /// How far from its start the ribbon is drawn.
+    reach: Option<f64>,
     middle: Vec<Point>,
     raw: Vec<Point>,
     valid: bool,
@@ -167,6 +174,7 @@ fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
             flipped_m2: 0.0,
             detached: None,
             hidden: None,
+            reach: None,
             middle: Vec::new(),
             valid: robot_at.is_some_and(|at| ahead(&plausible(&raw), at) >= SHOWN_M),
             raw,
@@ -203,6 +211,7 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
     };
     let positions = displayed(ribbon, mesh);
     let (start, end) = (ribbon.start.unwrap_or(0.0), ribbon.shown_end());
+    frame.reach = Some(end - start);
     let whole = (ribbon.end() - start).min(SEEN_WITHIN_M);
     frame.hidden = (whole > 0.0).then(|| (whole - (end - start).min(SEEN_WITHIN_M)) / whole);
     let shown = |v: u32| (start - 1e-6..=end + 1e-6).contains(&f64::from(uvs[v as usize][0]));
@@ -367,6 +376,39 @@ impl Seen {
     }
 }
 
+/// How often the far end turned around by more than `PUMP_M` within `PUMP_WITHIN_S` of the turn
+/// before, and when.
+fn pumps(frames: &[Frame]) -> Vec<f64> {
+    let mut turns: Vec<f64> = Vec::new();
+    let mut farthest: Option<(f64, f64)> = None;
+    let mut direction = 0.0;
+    for f in frames {
+        let Some(reach) = f.reach.map(|reach| reach.min(PUMP_REACH_M)) else {
+            (farthest, direction) = (None, 0.0);
+            continue;
+        };
+        let Some((at, was)) = farthest else {
+            farthest = Some((f.t, reach));
+            continue;
+        };
+        let moved = reach - was;
+        if direction != 0.0 && moved * direction >= 0.0 {
+            farthest = Some((f.t, reach));
+        } else if moved.abs() > PUMP_M {
+            if direction != 0.0 {
+                turns.push(at);
+            }
+            direction = moved.signum();
+            farthest = Some((f.t, reach));
+        }
+    }
+    turns
+        .windows(2)
+        .filter(|pair| pair[1] - pair[0] < PUMP_WITHIN_S)
+        .map(|pair| pair[1])
+        .collect()
+}
+
 fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let fps = 1.0 / (frames[1].t - frames[0].t);
     let back = |s: f64| (s * fps).round() as usize;
@@ -502,16 +544,27 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
         }
     }
 
+    let pumps = pumps(frames);
     if events {
         for t in &seen[0].events {
             println!("seen jump at {t:.2} s");
         }
+        for t in &pumps {
+            println!("pump at {t:.2} s");
+        }
     }
     let hidden: Vec<f64> = frames.iter().filter_map(|f| f.hidden).collect();
-    let per_minute = |seen: &Seen| {
+    let hidden_ai: Vec<f64> = frames
+        .iter()
+        .filter(|f| f.ai)
+        .filter_map(|f| f.hidden)
+        .collect();
+    let hidden_percent =
+        |of: &[f64]| format!("{:.2}", 100.0 * of.iter().sum::<f64>() / of.len().max(1) as f64);
+    let per_minute = |events: &[f64]| {
         format!(
             "{:.1}",
-            seen.events.len() as f64 / (compared_s / 60.0).max(1e-9)
+            events.len() as f64 / (compared_s / 60.0).max(1e-9)
         )
     };
 
@@ -521,15 +574,11 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let share = |n: usize, of: usize| format!("{:.2}", 100.0 * n as f64 / of.max(1) as f64);
     vec![
         ("frames shown", format!("{}/{}", shown.len(), frames.len())),
-        ("seen jumps > 15 cm / min", per_minute(&seen[0])),
-        ("seen jumps > 30 cm / min", per_minute(&seen[1])),
-        (
-            "first 3 m hidden %",
-            format!(
-                "{:.2}",
-                100.0 * hidden.iter().sum::<f64>() / hidden.len().max(1) as f64
-            ),
-        ),
+        ("seen jumps > 15 cm / min", per_minute(&seen[0].events)),
+        ("seen jumps > 30 cm / min", per_minute(&seen[1].events)),
+        ("end pumps > 1 m / min", per_minute(&pumps)),
+        ("first 3 m hidden %", hidden_percent(&hidden)),
+        ("  in AI %", hidden_percent(&hidden_ai)),
         ("flipped-triangle frames %", share(flipped, shown.len())),
         (
             "  over 1 cm2 %",
