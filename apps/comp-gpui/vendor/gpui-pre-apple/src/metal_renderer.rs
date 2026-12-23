@@ -614,7 +614,9 @@ impl MetalRenderer {
         if let Some(layer) = &self.layer {
             layer.setDrawableSize(CGSize::new(size.width.0 as f64, size.height.0 as f64));
         }
-        if let Err(error) = self.update_path_intermediate_textures(size) {
+        if self.path_intermediate_texture.is_some()
+            && let Err(error) = self.update_path_intermediate_textures(size)
+        {
             log::error!("failed to resize path textures: {error:#}");
         }
     }
@@ -758,7 +760,7 @@ impl MetalRenderer {
         texture: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        if self.path_intermediate_texture.is_none() {
+        if !scene.paths.is_empty() && self.path_intermediate_texture.is_none() {
             self.update_path_intermediate_textures(viewport_size)?;
         }
         let mut writer = InstanceBufferWriter::new(
