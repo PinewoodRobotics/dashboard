@@ -3,13 +3,14 @@
 //! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
 //! stand in the driving shots. The sight shots put structures beyond, over and before the robot:
 //! the red robot in front of its hub with a path past it and with a path that has just ended, the
-//! robot under a trench and just out of it, and the robot just past the hub and farther past it. Prints the median GPU
+//! robot under a trench and just out of it, the robot just past the hub and farther past it, and
+//! just past the hub with the camera zoomed all the way out, where the hub hides it. Prints the median GPU
 //! and main thread time of each shot's last frames. `--orbit` turns the camera around the robot in
 //! 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png` and on.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
 //!     [--only human,fsd,parked,trench,wide,others,hub-path,hub-ended,trench-under,trench-out,
-//!     near-hub,past-hub] [--orbit] [renderer flags such as --robot PATH]
+//!     near-hub,past-hub,hub-hides] [--orbit] [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -37,6 +38,8 @@ fn main() {
         red: bool,
         /// The path is taken away after this many frames.
         path_ends_at: Option<usize>,
+        /// Zooms the camera all the way out, and holds a finger down so that it stays there.
+        zoom_out: bool,
         /// Alliance, place, heading and confidence.
         others: &'static [(Bumpers, [f64; 2], Option<f64>, f32)],
     }
@@ -55,6 +58,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[
                 (Bumpers::Red, [8.6, 2.5], Some(2.8), 1.0),
                 (Bumpers::Blue, [9.6, 4.7], Some(-2.2), 1.0),
@@ -77,6 +81,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[
                 (Bumpers::Red, [9.1, 1.2], Some(2.6), 1.0),
                 (Bumpers::Blue, [8.6, 3.6], Some(-0.4), 1.0),
@@ -92,6 +97,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -102,6 +108,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -112,6 +119,7 @@ fn main() {
             wide: true,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -122,6 +130,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[
                 (Bumpers::Red, [7.9, 3.1], Some(2.4), 1.0),
                 (Bumpers::Blue, [8.3, 4.6], Some(-2.0), 1.0),
@@ -137,6 +146,7 @@ fn main() {
             wide: false,
             red: true,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -147,6 +157,7 @@ fn main() {
             wide: false,
             red: true,
             path_ends_at: Some(60),
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -157,6 +168,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -167,6 +179,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -177,6 +190,7 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
         Shot {
@@ -187,6 +201,18 @@ fn main() {
             wide: false,
             red: false,
             path_ends_at: None,
+            zoom_out: false,
+            others: &[],
+        },
+        Shot {
+            name: "hub-hides",
+            mode: DriveMode::Ai,
+            pose: [5.75, 4.035, 0.0],
+            through: &[[5.75, 4.035], [6.8, 4.035], [7.8, 4.4], [8.8, 5.0]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: true,
             others: &[],
         },
     ];
@@ -290,6 +316,10 @@ fn main() {
                 }
             }
             let start = 20.0;
+            if shot.zoom_out {
+                host.send(&pointer(PointerPhase::Wheel, start, 270.0, 4000.0));
+                host_frame(&mut host, ring.generation);
+            }
             host.send(&pointer(PointerPhase::Down, start, 270.0, 0.0));
             for step in 0..STEPS {
                 for sub in 1..=4 {
@@ -321,6 +351,13 @@ fn main() {
                     points: Vec::new(),
                     rolling: false,
                 });
+            }
+            if shot.zoom_out {
+                match index {
+                    60 => host.send(&pointer(PointerPhase::Wheel, 480.0, 270.0, 4000.0)),
+                    61 => host.send(&pointer(PointerPhase::Down, 480.0, 270.0, 0.0)),
+                    _ => {}
+                }
             }
             if !shot.wide {
                 continue;
