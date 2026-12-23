@@ -265,10 +265,11 @@ impl Robot3d {
             PathSource::Rolling(points) => Some((points, true)),
         };
         self.bridge.update(cx, |bridge, _| {
+            // Before the path, which would otherwise appear in the color of the last mode.
+            bridge.set_drive(state);
             if let Some((points, rolling)) = points {
                 bridge.set_planned_path(points, rolling);
             }
-            bridge.set_drive(state);
         });
         self.path = path;
         self.send_robots(cx);

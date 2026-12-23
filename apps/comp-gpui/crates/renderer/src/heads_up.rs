@@ -134,6 +134,7 @@ impl HeadsUp {
     }
 
     pub fn step(&mut self, dt: f64, world: &mut World) -> Shot {
+        self.rig.set_path_shown(self.path.is_shown());
         let view = self.rig.advance(dt, &rig_input(&self.drive));
         if self.log_camera {
             log_camera(&view);
