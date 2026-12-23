@@ -1,7 +1,9 @@
 //! The field of the heads-up scene: the floor and the structures on it, in the light baked for
 //! them.
-//! It fades out as one solid image when the robot parks, and structures that block the view fade
-//! on their own. Plain alpha blending would show every hidden face of the CAD through the ones in
+//! It fades out as one solid image when the robot parks. A structure other than a trench clears
+//! where it hides the robot, or fades on its own right before the camera is in it, and one that
+//! hides the robot and stays solid draws the robot's outline over itself (`sight.rs`). Plain
+//! alpha blending would show every hidden face of the CAD through the ones in
 //! front of it, so whatever is translucent has its depth drawn first and then only its front
 //! surface blended over what is behind.
 
@@ -19,12 +21,12 @@ use bevy::render::render_resource::{
 use bevy::shader::{Shader, ShaderRef};
 
 use crate::field_parts::{ATTRIBUTE_NORMAL, ATTRIBUTE_TINT, FieldParts, Part, Piece};
-use crate::field_places::{Kind, STRUCTURES};
+use crate::field_places::Kind;
 use crate::look::{
     CARPET_Y, DEPTH_SORT_BIAS, FOOTPRINT_SORT_BIAS, GHOST_DEPTH_SORT_BIAS, GHOST_SURFACE_SORT_BIAS,
     GLASS_DEPTH_SORT_BIAS, PARKED_GROUND_SORT_BIAS, ROBOT_SHADOW_SORT_BIAS, SURFACE_SORT_BIAS,
 };
-use crate::sight::{Obstacle, Presence, Sight};
+use crate::sight::{Block, Obstacle, Outline, Presence, RobotBox, Sight};
 
 const SHADER: Handle<Shader> = uuid_handle!("0b9d4c52-7c1e-4a0c-8d0e-52b7f3a9e6d4");
 const LOOK: Handle<Shader> = uuid_handle!("5f0f8f2b-6a0d-4b0e-a3a5-3d1f2c8b7e10");
@@ -38,7 +40,6 @@ const ROBOT_SHADOW_CUTS: u32 = 79;
 const FOOTPRINT_X_M: (f32, f32) = (3.05, 4.24);
 const FOOTPRINT_Z_M: f32 = 1.17;
 const FOOTPRINT_LIFT_M: f32 = 0.003;
-const HUB_MARGIN_M: f32 = 3.4;
 /// Parked, the robot keeps its shadow without the field, which grounds it on the background.
 const PARKED_SHADOW: f32 = 0.8;
 
@@ -55,10 +56,12 @@ enum Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Pass {
     Solid,
+    /// Solid, with the robot's outline over it.
+    Marked,
     /// Under the path, for when all of the field fades.
     Depth,
     Surface,
-    /// Over the path, for a structure that fades on its own.
+    /// Over the path, for a structure that fades on its own or clears in places.
     GhostDepth,
     GhostSurface,
     GlassDepth,
@@ -66,8 +69,9 @@ enum Pass {
 }
 
 impl Pass {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Solid,
+        Self::Marked,
         Self::Depth,
         Self::Surface,
         Self::GhostDepth,
@@ -78,6 +82,23 @@ impl Pass {
 
     fn is_glass(self) -> bool {
         matches!(self, Self::GlassDepth | Self::Glass)
+    }
+
+    fn is_ghost(self) -> bool {
+        matches!(self, Self::GhostDepth | Self::GhostSurface)
+    }
+
+    fn is_opaque(self) -> bool {
+        matches!(self, Self::Solid | Self::Marked)
+    }
+
+    /// Whether what it draws depends on where the robot is, so that each structure needs its own.
+    fn follows_robot(self) -> bool {
+        matches!(self, Self::Marked | Self::Surface | Self::GhostSurface)
+    }
+
+    fn is_depth(self) -> bool {
+        matches!(self, Self::Depth | Self::GhostDepth | Self::GlassDepth)
     }
 }
 
@@ -103,6 +124,11 @@ struct FieldState {
     /// World x and z, and how much the carpet around the robot is lit by it.
     robot: Vec4,
     shown: [Vec4; 3],
+    /// The middle of the robot's box and its yaw, then half its size.
+    robot_box: [Vec4; 2],
+    /// The middle of the robot's outline and how much it shows, the rotation from its frame to the
+    /// world, and half its size.
+    outline: [Vec4; 3],
 }
 
 impl Default for FieldState {
@@ -110,19 +136,33 @@ impl Default for FieldState {
         Self {
             robot: Vec4::ZERO,
             shown: [Vec4::ONE; 3],
+            robot_box: [Vec4::ZERO; 2],
+            outline: [Vec4::ZERO; 3],
         }
     }
 }
 
-impl FieldState {
-    fn shown(&self, structure: u8) -> f32 {
-        let structure = usize::from(structure);
-        if structure < STRUCTURES {
-            self.shown[structure / 4][structure % 4]
-        } else {
-            1.0
-        }
-    }
+fn robot_box_uniform(robot: &RobotBox) -> [Vec4; 2] {
+    let step = |v: f32| (v * 200.0).round() / 200.0;
+    [
+        robot.middle.map(step).extend(step(robot.yaw)),
+        robot.half.extend(0.0),
+    ]
+}
+
+fn outline_uniform(outline: Option<&Outline>, share: f32) -> [Vec4; 3] {
+    let opacity = outline.map_or(0.0, |outline| outline.opacity * share);
+    let opacity = (opacity.clamp(0.0, 1.0) * 64.0).round() / 64.0;
+    let Some(outline) = outline.filter(|_| opacity > 0.0) else {
+        return [Vec4::ZERO; 3];
+    };
+    let step = |v: f32| (v * 400.0).round() / 400.0;
+    let rotation = Vec4::from(outline.rotation).map(|c| (c * 4096.0).round() / 4096.0);
+    [
+        outline.middle.map(step).extend(opacity),
+        rotation,
+        outline.half.extend(0.0).extend(0.0),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -147,9 +187,10 @@ impl Material for FieldMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        match self.key.pass {
-            Pass::Solid => AlphaMode::Opaque,
-            _ => AlphaMode::Blend,
+        if self.key.pass.is_opaque() {
+            AlphaMode::Opaque
+        } else {
+            AlphaMode::Blend
         }
     }
 
@@ -163,7 +204,7 @@ impl Material for FieldMaterial {
             (_, Pass::GhostDepth) => GHOST_DEPTH_SORT_BIAS,
             (_, Pass::GhostSurface) => GHOST_SURFACE_SORT_BIAS,
             (_, Pass::GlassDepth) => GLASS_DEPTH_SORT_BIAS,
-            (_, Pass::Solid | Pass::Glass) => 0.0,
+            (_, Pass::Solid | Pass::Marked | Pass::Glass) => 0.0,
         }
     }
 
@@ -198,7 +239,7 @@ impl Material for FieldMaterial {
         }
         descriptor.primitive.cull_mode = None;
 
-        let is_depth = matches!(pass, Pass::Depth | Pass::GhostDepth | Pass::GlassDepth);
+        let is_depth = pass.is_depth();
         if let Some(fragment) = &mut descriptor.fragment {
             fragment.entry_point = Some(match shape {
                 _ if is_depth => "depth_only".into(),
@@ -209,13 +250,13 @@ impl Material for FieldMaterial {
                 Shape::RobotShadow => "robot_shadow_fragment".into(),
                 Shape::ParkedGround => "parked_ground_fragment".into(),
             });
-            if pass != Pass::Solid {
+            if !pass.is_opaque() {
                 fragment.shader_defs.push("FADING".into());
             }
             if pass == Pass::Glass {
                 fragment.shader_defs.push("GLASS".into());
             }
-            if pass == Pass::GhostSurface {
+            if pass.is_ghost() {
                 fragment.shader_defs.push("GHOST".into());
             }
             if is_depth {
@@ -270,7 +311,6 @@ struct Light {
     caster: Handle<Image>,
     floor_size: UVec2,
     floor_light: Vec<u8>,
-    floor_caster: Vec<u8>,
 }
 
 impl Light {
@@ -325,29 +365,24 @@ impl Light {
             caster: add(
                 floor_extent,
                 TextureDimension::D2,
-                floor_caster.clone(),
+                floor_caster,
                 TextureFormat::R8Unorm,
             ),
             floor_size: UVec2::new(width, height),
             floor_light,
-            floor_caster,
         }
     }
 
-    fn at(&self, place: Vec3, state: &FieldState) -> [f32; 2] {
+    /// With every structure in place, whether it shows or not: the robot stays in the shade of a
+    /// structure that has faded for the camera.
+    fn at(&self, place: Vec3) -> [f32; 2] {
         let low = Vec2::new(LIGHT_LOW.x, LIGHT_LOW.z);
         let high = Vec2::new(LIGHT_HIGH.x, LIGHT_HIGH.z);
         let size = self.floor_size.as_vec2();
         let texel = (Vec2::new(place.x, place.z) - low) / (high - low) * size;
         let at = texel.clamp(Vec2::ZERO, size - 1.0).as_uvec2();
         let index = (at.y * self.floor_size.x + at.x) as usize;
-        let caster = self.floor_caster[index];
-        let shown = state.shown(caster);
-        let light = &self.floor_light[4 * index..4 * index + 4];
-        let [open, key] = [0, 1].map(|i| {
-            let [with, without] = [light[i], light[i + 2]].map(|v| f32::from(v) / 255.0);
-            without + (with - without) * shown
-        });
+        let [open, key] = [0, 1].map(|i| f32::from(self.floor_light[4 * index + i]) / 255.0);
         let open = FLOOR_OPEN_LEAST + (1.0 - FLOOR_OPEN_LEAST) * open.powf(FLOOR_OPEN_POWER);
         let key = FLOOR_KEY_LEAST + (1.0 - FLOOR_KEY_LEAST) * key;
         [open, key]
@@ -377,19 +412,44 @@ fn read_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, data)
 }
 
+struct Layer {
+    pass: Pass,
+    entity: Entity,
+    visible: bool,
+}
+
+#[derive(Default)]
 struct Layers {
-    passes: Vec<(Pass, Entity)>,
+    passes: Vec<Layer>,
     shown: Vec<Pass>,
     opacity: f32,
+    clear: f32,
 }
 
 impl Layers {
-    /// `opacity` is that of the whole field, `own` of this part alone.
-    fn show(&mut self, opacity: f32, own: f32, warm_up: bool, world: &mut World) {
+    fn is_visible(&self, pass: Pass) -> bool {
+        self.passes
+            .iter()
+            .any(|layer| layer.pass == pass && layer.visible)
+    }
+
+    /// `opacity` is that of the whole field, `own` of this part alone, and `clear` how much it
+    /// clears where it covers the robot, if some of it may be translucent. `marked` is whether it
+    /// shows the robot's outline.
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        &mut self,
+        opacity: f32,
+        own: f32,
+        clear: Option<f32>,
+        marked: bool,
+        warm_up: bool,
+        world: &mut World,
+    ) {
         let total = opacity * own;
         let wanted: &[Pass] = if total <= 0.0 {
             &[]
-        } else if own < 1.0 {
+        } else if own < 1.0 || clear.is_some() {
             &[
                 Pass::GhostDepth,
                 Pass::GhostSurface,
@@ -398,20 +458,25 @@ impl Layers {
             ]
         } else if opacity < 1.0 {
             &[Pass::Depth, Pass::Surface, Pass::GlassDepth, Pass::Glass]
+        } else if marked {
+            &[Pass::Marked, Pass::GlassDepth, Pass::Glass]
         } else {
             &[Pass::Solid, Pass::GlassDepth, Pass::Glass]
         };
         // A mesh may miss the first frame it is made visible in, so two ways of drawing the same
         // thing overlap for one frame whenever one takes over from the other.
         let before = std::mem::replace(&mut self.shown, wanted.to_vec());
-        for &(pass, entity) in &self.passes {
-            let visible = wanted.contains(&pass) || (total > 0.0 && before.contains(&pass));
-            set_visible(entity, visible || warm_up, world);
+        for layer in &mut self.passes {
+            let Layer { pass, entity, .. } = *layer;
+            let is_shown = wanted.contains(&pass) || (total > 0.0 && before.contains(&pass));
+            layer.visible = is_shown || warm_up;
+            set_visible(entity, layer.visible, world);
         }
-        if self.opacity != total {
-            self.opacity = total;
-            for &(_, entity) in &self.passes {
-                set_opacity(entity, total, world);
+        let clear = clear.unwrap_or(0.0);
+        if (self.opacity, self.clear) != (total, clear) {
+            (self.opacity, self.clear) = (total, clear);
+            for layer in &self.passes {
+                set_tag(layer.entity, total, clear, world);
             }
         }
     }
@@ -429,9 +494,37 @@ fn set_visible(entity: Entity, visible: bool, world: &mut World) {
 }
 
 fn set_opacity(entity: Entity, opacity: f32, world: &mut World) {
-    let tag = MeshTag::new(opacity.to_bits());
+    set_tag(entity, opacity, 0.0, world);
+}
+
+/// As `field.wesl` reads it: the opacity in the low 16 bits, how much it clears in the high.
+fn set_tag(entity: Entity, opacity: f32, clear: f32, world: &mut World) {
+    let [opacity, clear] = [opacity, clear].map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u32);
+    let tag = MeshTag::new(opacity | clear << 16);
     if world.get(entity) != Some(&tag) {
         world.entity_mut(entity).insert(tag);
+    }
+}
+
+struct Paint {
+    pass: Pass,
+    handle: Handle<FieldMaterial>,
+    state: FieldState,
+}
+
+impl Paint {
+    fn takes_state(&self) -> bool {
+        !self.pass.is_depth() && !self.pass.is_glass()
+    }
+
+    /// Every write has the renderer prepare the material again, so this keeps to what changed.
+    fn set(&mut self, state: FieldState, materials: &mut Assets<FieldMaterial>) {
+        if self.state != state
+            && let Some(mut material) = materials.get_mut(&self.handle)
+        {
+            self.state = state;
+            material.state = state;
+        }
     }
 }
 
@@ -440,16 +533,44 @@ struct Standing {
     obstacle: Obstacle,
     presence: Presence,
     layers: Layers,
+    /// For the passes that follow the robot.
+    own: Vec<Paint>,
     footprint: Option<Entity>,
+}
+
+impl Standing {
+    /// Only while it hides the robot does it have to know where the robot is.
+    fn paint(
+        &mut self,
+        sight: Option<&Sight>,
+        outline: Option<&Outline>,
+        materials: &mut Assets<FieldMaterial>,
+    ) {
+        for paint in &mut self.own {
+            if !self.layers.is_visible(paint.pass) {
+                continue;
+            }
+            let mut state = FieldState {
+                outline: outline_uniform(outline, self.presence.outlined),
+                ..FieldState::default()
+            };
+            if let Some(sight) =
+                sight.filter(|_| paint.pass.is_ghost() && self.presence.clear > 0.0)
+            {
+                state.robot_box = robot_box_uniform(&sight.robot);
+            }
+            paint.set(state, materials);
+        }
+    }
 }
 
 pub struct Field {
     render_layers: RenderLayers,
     light: Light,
-    state: FieldState,
-    floors: Vec<Handle<FieldMaterial>>,
-    /// Their tape does not take the robot's light, so they change only as structures fade.
-    structure_materials: Vec<Handle<FieldMaterial>>,
+    floors: Vec<Paint>,
+    /// Of the structures and the rest. The tape in there does not take the robot's light, so they
+    /// change only as structures fade.
+    shared: Vec<Paint>,
     floor: Layers,
     robot_shadow: Entity,
     parked_ground: Entity,
@@ -463,14 +584,9 @@ impl Field {
         let mut field = Self {
             render_layers: render_layers.clone(),
             light,
-            state: FieldState::default(),
             floors: Vec::new(),
-            structure_materials: Vec::new(),
-            floor: Layers {
-                passes: Vec::new(),
-                shown: Vec::new(),
-                opacity: 0.0,
-            },
+            shared: Vec::new(),
+            floor: Layers::default(),
             robot_shadow: Entity::PLACEHOLDER,
             parked_ground: Entity::PLACEHOLDER,
             rest: Vec::new(),
@@ -485,9 +601,13 @@ impl Field {
         field.floor.passes = [Pass::Solid, Pass::Depth, Pass::Surface]
             .map(|pass| {
                 let shape = Shape::Floor;
-                (pass, field.spawn(&floor, shape, pass, carpet, world))
+                Layer {
+                    pass,
+                    entity: field.spawn(&floor, shape, pass, carpet, world),
+                    visible: false,
+                }
             })
-            .to_vec();
+            .into();
         let shadow = square(Vec2::splat(ROBOT_SHADOW_M), ROBOT_SHADOW_CUTS, world);
         field.robot_shadow = field.spawn(
             &shadow,
@@ -520,7 +640,11 @@ impl Field {
         let material = self.light.material(shape, pass);
         let material = world.resource_mut::<Assets<FieldMaterial>>().add(material);
         if shape == Shape::Floor {
-            self.floors.push(material.clone());
+            self.floors.push(Paint {
+                pass,
+                handle: material.clone(),
+                state: FieldState::default(),
+            });
         }
         world
             .spawn((
@@ -536,24 +660,27 @@ impl Field {
     }
 
     pub fn add_model(&mut self, parts: FieldParts, world: &mut World) {
-        let materials = Pass::ALL.map(|pass| {
-            let material = self.light.material(Shape::Structure, pass);
-            let handle = world.resource_mut::<Assets<FieldMaterial>>().add(material);
-            (pass, handle)
-        });
-        self.structure_materials
-            .extend(materials.iter().map(|(_, handle)| handle.clone()));
-        let layers = |part: Part, world: &mut World| {
+        let paint = |pass: Pass, world: &mut World| Paint {
+            pass,
+            handle: world
+                .resource_mut::<Assets<FieldMaterial>>()
+                .add(self.light.material(Shape::Structure, pass)),
+            state: FieldState::default(),
+        };
+        let layers = |part: Part, paints: &[&Paint], world: &mut World| {
             let mut passes = Vec::new();
             let mut add = |piece: Option<Piece>, is_glass: bool, world: &mut World| {
                 let Some(Piece { mesh, aabb }) = piece else {
                     return;
                 };
                 let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
-                for (pass, material) in &materials {
+                for &Paint { pass, handle, .. } in paints {
                     if pass.is_glass() == is_glass {
-                        let entity = self.spawn_piece(&mesh, aabb, material, world);
-                        passes.push((*pass, entity));
+                        passes.push(Layer {
+                            pass: *pass,
+                            entity: self.spawn_piece(&mesh, aabb, handle, world),
+                            visible: false,
+                        });
                     }
                 }
             };
@@ -561,48 +688,63 @@ impl Field {
             add(part.glass, true, world);
             Layers {
                 passes,
-                shown: Vec::new(),
-                opacity: 0.0,
+                ..Layers::default()
             }
         };
+        let shared: Vec<Paint> = Pass::ALL
+            .into_iter()
+            .filter(|pass| *pass == Pass::Surface || !pass.follows_robot())
+            .map(|pass| paint(pass, world))
+            .collect();
+        let for_rest: Vec<_> = shared
+            .iter()
+            .filter(|paint| !paint.pass.is_ghost())
+            .collect();
         let rest = parts
             .rest
             .into_iter()
-            .map(|part| layers(part, world))
+            .map(|part| layers(part, &for_rest, world))
             .collect();
         let structures: Vec<_> = parts
             .structures
             .into_iter()
             .map(|structure| {
-                let layers = layers(structure.part, world);
+                let own = [Pass::Marked, Pass::Surface, Pass::GhostSurface];
+                let own = own.map(|pass| paint(pass, world));
+                let shared = shared.iter().filter(|paint| !paint.pass.follows_robot());
+                let paints: Vec<_> = shared.chain(&own).collect();
+                let layers = layers(structure.part, &paints, world);
                 let (place, kind) = (structure.place, structure.kind);
-                (place, kind, structure.low, structure.high, layers)
+                let bounds = (structure.low, structure.high);
+                (place, kind, bounds, structure.bodies, own, layers)
             })
             .collect();
         self.rest = rest;
+        self.shared = shared;
         self.structures = structures
             .into_iter()
-            .map(|(place, kind, low, high, layers)| {
+            .map(|(place, kind, bounds, bodies, own, layers)| {
                 let footprint = (kind == Kind::Hub).then(|| {
                     let (near, far) = FOOTPRINT_X_M;
                     let mesh = square(Vec2::new(far - near, FOOTPRINT_Z_M), 0, world);
-                    let middle = low.midpoint(high).x.signum() * (near + far) / 2.0;
+                    let middle = bounds.0.midpoint(bounds.1).x.signum() * (near + far) / 2.0;
                     let place = Transform::from_xyz(middle, CARPET_Y + FOOTPRINT_LIFT_M, 0.0);
                     self.spawn(&mesh, Shape::Footprint, Pass::Surface, place, world)
                 });
-                let carpet = Vec3::Y * CARPET_Y;
+                let on_carpet = |(low, high): (Vec3, Vec3)| Block {
+                    low: low + Vec3::Y * CARPET_Y,
+                    high: high + Vec3::Y * CARPET_Y,
+                };
                 Standing {
                     place,
                     obstacle: Obstacle {
-                        low: low + carpet,
-                        high: high + carpet,
-                        margin_when_near: match kind {
-                            Kind::Hub => HUB_MARGIN_M,
-                            _ => 0.0,
-                        },
+                        bounds: on_carpet(bounds),
+                        bodies: bodies.into_iter().map(on_carpet).collect(),
+                        stays_whole: kind == Kind::Trench,
                     },
                     presence: Presence::default(),
                     layers,
+                    own: own.into(),
                     footprint,
                 }
             })
@@ -631,35 +773,39 @@ impl Field {
 
     /// How open to the sky the carpet under `place` is, and how much key light reaches it.
     pub fn light_at(&self, place: Vec3) -> [f32; 2] {
-        self.light.at(place, &self.state)
+        self.light.at(place)
     }
 
     /// `robot` is where the robot stands on the field, if it does. `sight` is what the driver has
-    /// to see, if anything. `warm_up` draws everything, so that no pipeline is compiled in the
-    /// middle of a fade. The robot's shadow also fades with the robot, but not all the way with
-    /// the field.
+    /// to see, if anything, and `outline` the robot's outline to draw where a structure hides it.
+    /// `warm_up` draws everything, so that no pipeline is compiled in the middle of a fade. The
+    /// robot's shadow also fades with the robot, but not all the way with the field.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
-        dt: f64,
         opacity: f32,
         robot: Option<Vec3>,
         robot_opacity: f32,
         sight: Option<&Sight>,
+        outline: Option<&Outline>,
         warm_up: bool,
         world: &mut World,
     ) {
         let mut state = FieldState::default();
-        self.floor.show(opacity, 1.0, warm_up, world);
+        self.floor.show(opacity, 1.0, None, false, warm_up, world);
         for layers in &mut self.rest {
-            layers.show(opacity, 1.0, warm_up, world);
+            layers.show(opacity, 1.0, None, false, warm_up, world);
         }
         for standing in &mut self.structures {
-            let presence = &mut standing.presence;
-            presence.step(dt, &standing.obstacle, sight);
+            standing.presence = sight.map_or_else(Presence::default, |sight| {
+                Presence::new(&standing.obstacle, sight)
+            });
+            let presence = &standing.presence;
+            let clear = presence.is_in_parts().then_some(presence.clear);
+            let marked = presence.outlined > 0.0;
             standing
                 .layers
-                .show(opacity, presence.opacity, warm_up, world);
+                .show(opacity, presence.opacity, clear, marked, warm_up, world);
             state.shown[standing.place / 4][standing.place % 4] = presence.opacity;
             if let Some(footprint) = standing.footprint {
                 let footprint_opacity = opacity * presence.footprint;
@@ -674,30 +820,23 @@ impl Field {
         set_visible(self.parked_ground, ground > 0.0 || warm_up, world);
         set_opacity(self.parked_ground, ground, world);
 
+        let mut materials = world.resource_mut::<Assets<FieldMaterial>>();
+        for paint in &mut self.shared {
+            if paint.takes_state() {
+                paint.set(state, &mut materials);
+            }
+        }
+        for standing in &mut self.structures {
+            standing.paint(sight, outline, &mut materials);
+        }
         if let Some(robot) = robot {
             let step = |v: f32| (v * 100.0).round() / 100.0;
             let lit = (robot_opacity * 64.0).round() / 64.0;
             state.robot = Vec4::new(step(robot.x), step(robot.z), lit, 0.0);
         }
-        if state != self.state {
-            let faded = state.shown != self.state.shown;
-            self.state = state;
-            let mut materials = world.resource_mut::<Assets<FieldMaterial>>();
-            for handle in &self.floors {
-                if let Some(mut material) = materials.get_mut(handle) {
-                    material.state = state;
-                }
-            }
-            if faded {
-                let without_robot = FieldState {
-                    robot: Vec4::ZERO,
-                    ..state
-                };
-                for handle in &self.structure_materials {
-                    if let Some(mut material) = materials.get_mut(handle) {
-                        material.state = without_robot;
-                    }
-                }
+        for paint in &mut self.floors {
+            if paint.takes_state() && self.floor.is_visible(paint.pass) {
+                paint.set(state, &mut materials);
             }
         }
     }
@@ -740,25 +879,132 @@ mod tests {
         }
     }
 
+    fn field_with_a_hub(world: &mut World) -> Field {
+        let robot = world.spawn_empty().id();
+        let mut field = Field::new(robot, &RenderLayers::default(), world);
+        let body = Block {
+            low: Vec3::new(-0.6, 0.0, -0.6),
+            high: Vec3::new(0.6, 1.8, 0.6),
+        };
+        let passes = [Pass::Marked, Pass::GhostSurface];
+        let paints = passes.map(|pass| Paint {
+            pass,
+            handle: world
+                .resource_mut::<Assets<FieldMaterial>>()
+                .add(field.light.material(Shape::Structure, pass)),
+            state: FieldState::default(),
+        });
+        let passes = [Pass::Solid, Pass::Marked, Pass::GhostSurface].map(|pass| Layer {
+            pass,
+            entity: world.spawn_empty().id(),
+            visible: false,
+        });
+        field.structures.push(Standing {
+            place: 0,
+            obstacle: Obstacle {
+                bounds: body,
+                bodies: vec![body],
+                stays_whole: false,
+            },
+            presence: Presence::default(),
+            layers: Layers {
+                passes: passes.into(),
+                ..Layers::default()
+            },
+            own: paints.into(),
+            footprint: None,
+        });
+        field
+    }
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<FieldMaterial>>();
+        app
+    }
+
+    fn sight_from(robot_x: f32, away: Vec3) -> (Sight, Outline) {
+        let robot = RobotBox {
+            middle: Vec3::new(robot_x, 0.27, 0.0),
+            half: Vec3::new(0.44, 0.27, 0.44),
+            yaw: 0.0,
+        };
+        let outline = Outline {
+            middle: robot.middle.with_y(0.14),
+            rotation: Quat::IDENTITY,
+            half: Vec2::splat(0.42),
+            opacity: 1.0,
+        };
+        let eye = robot.middle + away;
+        (Sight { eye, robot }, outline)
+    }
+
     #[test]
-    fn the_carpet_light_is_read_where_it_lies_and_sheds_faded_structures() {
+    fn a_structure_is_solid_again_once_it_no_longer_hides_the_robot() {
+        let mut app = app();
+        let world = app.world_mut();
+        let mut field = field_with_a_hub(world);
+        let mut show = |robot_x: f32, away: Vec3, world: &mut World| {
+            let (sight, outline) = sight_from(robot_x, away);
+            field.show(1.0, None, 1.0, Some(&sight), Some(&outline), false, world);
+            let layers = &field.structures[0].layers;
+            let visible = layers.passes.iter().filter(|layer| layer.visible);
+            let visible: Vec<_> = visible.map(|layer| layer.pass).collect();
+            (visible, layers.opacity, layers.clear)
+        };
+        let (from_behind, from_beyond) = (Vec3::new(-4.0, 2.4, 0.0), Vec3::new(4.0, 2.8, 0.0));
+        for (robot_x, hiding) in [(2.0, Pass::GhostSurface), (1.1, Pass::Marked)] {
+            show(robot_x, from_behind, world);
+            assert_eq!(show(robot_x, from_behind, world).0, [hiding]);
+            show(robot_x, from_beyond, world);
+            let solid = (vec![Pass::Solid], 1.0, 0.0);
+            assert_eq!(show(robot_x, from_beyond, world), solid);
+        }
+    }
+
+    #[test]
+    fn a_structure_learns_of_the_robot_only_once_it_hides_it() {
+        let mut app = app();
+        let world = app.world_mut();
+        let mut field = field_with_a_hub(world);
+        let mut show = |robot_x: f32, away: Vec3, world: &mut World| {
+            let (sight, outline) = sight_from(robot_x, away);
+            field.show(1.0, None, 1.0, Some(&sight), Some(&outline), false, world);
+            let states = field.structures[0].own.iter().map(|paint| {
+                let materials = world.resource::<Assets<FieldMaterial>>();
+                let state = materials.get(&paint.handle).expect("added above").state;
+                assert_eq!(state, paint.state);
+                state
+            });
+            states.collect::<Vec<_>>()
+        };
+        for step in 0..=40 {
+            let states = show(5.0 - 0.05 * step as f32, Vec3::new(4.0, 2.8, 0.0), world);
+            assert_eq!(states, [FieldState::default(); 2], "{step}");
+        }
+        let behind_the_hub = Vec3::new(-4.0, 2.4, 0.0);
+        let (sight, _) = sight_from(2.0, behind_the_hub);
+        let [_, ghost] = show(2.0, behind_the_hub, world)[..] else {
+            panic!("two materials");
+        };
+        assert_eq!(ghost.robot_box, robot_box_uniform(&sight.robot));
+        assert_eq!(ghost.outline[0].w, 1.0);
+    }
+
+    #[test]
+    fn the_robot_light_is_read_where_it_lies_in_the_shade_of_every_structure() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>();
         let light = Light::new(app.world_mut());
-        let mut state = FieldState::default();
         let in_trenches =
             [1.0, -1.0].map(|side| Vec3::new(3.645 * side, CARPET_Y + 0.1, 2.6 * side));
         for place in in_trenches {
-            let [open, key] = light.at(place, &state);
+            let [open, key] = light.at(place);
             assert!(open < 0.7 && key < 0.5, "{open} {key}");
         }
-        let [open, key] = light.at(Vec3::new(0.0, CARPET_Y + 0.3, 1.5), &state);
+        let [open, key] = light.at(Vec3::new(0.0, CARPET_Y + 0.3, 1.5));
         assert!(open > 0.95 && key > 0.95, "{open} {key}");
-
-        state.shown = [Vec4::ZERO; 3];
-        for place in in_trenches {
-            let [open, key] = light.at(place, &state);
-            assert!(open > 0.8 && key > 0.8, "{open} {key}");
-        }
     }
 }

@@ -19,7 +19,7 @@ use crate::model::Model;
 
 const SHADER: Handle<Shader> = uuid_handle!("c2b1a7f0-53f1-4a3e-9d57-1e0f6f7a9b46");
 /// What the bumper is made of in every export of the robot.
-const BUMPER_MATERIAL: &str = "Material.005";
+pub const BUMPER_MATERIAL: &str = "Material.005";
 const DRIVING_SHIFT: u32 = 24;
 const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
