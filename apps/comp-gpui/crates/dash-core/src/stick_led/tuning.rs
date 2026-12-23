@@ -62,9 +62,14 @@ pub const DISABLE_EDGE_MM: f32 = 200.0;
 pub const FAULT_IN_S: f64 = 0.3;
 pub const TEST_IN_S: f64 = 0.6;
 pub const TEST_IN_EDGE_MM: f32 = 40.0;
-pub const LEAVE_AI_OUT_S: f64 = 0.4;
-pub const LEAVE_AI_DARK_S: f64 = 0.12;
-pub const LEAVE_AI_IN_S: f64 = 0.5;
+/// Into HUMAN, green runs out from one point of the ring, where the stick is pushed or else in
+/// front of the driver, and climbs the grip; the old look goes dark just ahead of it.
+pub const WAVE_S: f64 = 0.6;
+pub const WAVE_HEAD_START_MM: f32 = 40.0;
+pub const WAVE_EDGE_MM: f32 = 60.0;
+pub const WAVE_DARK_MM: f32 = 60.0;
+pub const WAVE_FADE_S: f64 = 0.2;
+pub const WAVE_FADE_DEPTH: f32 = 0.5;
 /// Robot data may pause this long before the stick shows the link as lost.
 pub const STALE_GRACE_S: f64 = 1.0;
 

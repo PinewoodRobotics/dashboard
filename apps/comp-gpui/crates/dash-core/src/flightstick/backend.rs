@@ -11,8 +11,10 @@ pub struct Scene<'a> {
     pub enabled: bool,
     pub drive: Option<DriveState>,
     pub animated: &'a StickLeds,
-    /// The same state settled and still, for backends that send only changes.
+    /// The same state without highlights: a change of state settling in, then the still look.
     pub still: &'a StickLeds,
+    /// A change of state is still playing out in `still`.
+    pub settling: bool,
 }
 
 /// Turns scenes into output reports for one interface version of the firmware. The session paces
@@ -40,6 +42,9 @@ pub mod rates {
     /// Enabled in AUTO or FSD: the robot drives itself and the stick is only watched for a
     /// takeover.
     pub const SELF_DRIVING_HZ: f64 = 20.0;
+    /// Enabled otherwise, while a change of state plays out: the firmware's 30 frames a second,
+    /// for well under a second.
+    pub const SETTLING_HZ: f64 = 30.0;
     /// Every frame is sent again this often, well inside the TTL.
     pub const REFRESH_S: f64 = 0.5;
     /// A still look that changes without a change of state waits this long, so a flickering look
@@ -57,12 +62,16 @@ pub enum Pacing {
     Animate {
         hz: f64,
     },
+    /// The change of state without highlights, then [`Pacing::Still`].
+    Settling {
+        hz: f64,
+    },
     /// The settled look, on a change of state and every refresh: a driver has the stick.
     Still,
 }
 
 impl Pacing {
-    pub fn of(enabled: bool, drive: Option<DriveState>) -> Pacing {
+    pub fn of(enabled: bool, drive: Option<DriveState>, settling: bool) -> Pacing {
         match (enabled, drive) {
             (false, _) => Pacing::Animate {
                 hz: rates::NOT_ENABLED_HZ,
@@ -70,13 +79,24 @@ impl Pacing {
             (true, Some(DriveState::Fsd | DriveState::Auto)) => Pacing::Animate {
                 hz: rates::SELF_DRIVING_HZ,
             },
+            (true, _) if settling => Pacing::Settling {
+                hz: rates::SETTLING_HZ,
+            },
             (true, _) => Pacing::Still,
+        }
+    }
+
+    fn hz(self) -> Option<f64> {
+        match self {
+            Pacing::Animate { hz } | Pacing::Settling { hz } => Some(hz),
+            Pacing::Still => None,
         }
     }
 
     pub fn describe(self) -> String {
         match self {
             Pacing::Animate { hz } => format!("animating at {hz:.0} Hz"),
+            Pacing::Settling { hz } => format!("the change of state at {hz:.0} Hz"),
             Pacing::Still => format!(
                 "the still look on change and every {:.0} ms",
                 rates::REFRESH_S * 1e3
@@ -92,15 +112,18 @@ pub struct LedSetFrames {
     last_sent: Option<(f64, Levels)>,
     state: Option<(Option<DriveState>, bool)>,
     next_slot: f64,
+    /// The last frame went out while settling, so the settled look that follows keeps to the slots
+    /// instead of waiting out [`rates::STILL_MIN_GAP_S`].
+    finishing: bool,
 }
 
 impl LedBackend for LedSetFrames {
     fn tick(&mut self, scene: &Scene) -> Vec<OutReport> {
         let now = scene.now_s;
-        let pacing = Pacing::of(scene.enabled, scene.drive);
+        let pacing = Pacing::of(scene.enabled, scene.drive, scene.settling);
         let leds = match pacing {
-            Pacing::Still => scene.still,
             Pacing::Animate { .. } => scene.animated,
+            Pacing::Settling { .. } | Pacing::Still => scene.still,
         };
         let levels: Levels = leds.map(device_rgb);
         let state = (scene.drive, scene.enabled);
@@ -108,17 +131,21 @@ impl LedBackend for LedSetFrames {
         let due = match &self.last_sent {
             None => true,
             Some((at, sent)) => {
-                let may_change = match pacing {
-                    Pacing::Still => now - at >= rates::STILL_MIN_GAP_S,
-                    Pacing::Animate { .. } => now >= self.next_slot,
+                let may_change = match pacing.hz() {
+                    None if !self.finishing => now - at >= rates::STILL_MIN_GAP_S,
+                    _ => now >= self.next_slot,
                 };
                 state_changed || now - at >= rates::REFRESH_S || (levels != *sent && may_change)
             }
         };
+        if pacing == Pacing::Still && self.last_sent.as_ref().is_some_and(|l| l.1 == levels) {
+            self.finishing = false;
+        }
         if !due {
             return Vec::new();
         }
-        if let Pacing::Animate { hz } = pacing {
+        self.finishing = matches!(pacing, Pacing::Settling { .. });
+        if let Some(hz) = pacing.hz() {
             let period = 1.0 / hz;
             self.next_slot = if state_changed {
                 now + period
@@ -138,8 +165,12 @@ impl LedBackend for LedSetFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dash::Link;
     use crate::stick_led::color::srgb_to_linear;
-    use crate::stick_led::{LED_COUNT, Rgb};
+    use crate::stick_led::tuning;
+    use crate::stick_led::{
+        LED_COUNT, Rgb, RobotMotion, StickControls, StickInput, StickLedEngine, StickRole,
+    };
 
     struct Run {
         backend: LedSetFrames,
@@ -162,6 +193,7 @@ mod tests {
                 drive: Some(drive),
                 animated: &a,
                 still: &s,
+                settling: false,
             });
             if !reports.is_empty() {
                 assert_eq!(reports.len(), 3);
@@ -171,13 +203,6 @@ mod tests {
 
         fn times(&self) -> Vec<f64> {
             self.sends.iter().map(|s| s.0).collect()
-        }
-
-        fn sends_between(&self, from: f64, to: f64) -> Vec<f64> {
-            self.times()
-                .into_iter()
-                .filter(|t| (from..to).contains(t))
-                .collect()
         }
     }
 
@@ -271,6 +296,7 @@ mod tests {
             drive: Some(DriveState::Parked),
             animated: &leds,
             still: &leds,
+            settling: false,
         });
         assert_eq!(reports.len(), 3);
         assert!(reports.iter().all(|r| !aliases_input_report(r)));
@@ -294,60 +320,190 @@ mod tests {
         assert_eq!(r.sends.len(), 4, "{:?}", r.times());
     }
 
-    #[test]
-    fn entering_human_cuts_to_the_still_green_on_the_same_tick() {
-        for from in [DriveState::Fsd, DriveState::Auto] {
-            let mut r = Run::new();
-            let mut switched = None;
-            for t in ticks(0.0, 3.0) {
-                let drive = if t < 1.0 { from } else { DriveState::Human };
-                if drive == DriveState::Human && switched.is_none() {
-                    switched = Some(t);
+    struct Stick {
+        engine: StickLedEngine,
+        backend: LedSetFrames,
+        sends: Vec<(f64, Levels)>,
+    }
+
+    impl Stick {
+        fn new() -> Self {
+            Stick {
+                engine: StickLedEngine::new(StickRole::Driving),
+                backend: LedSetFrames::default(),
+                sends: Vec::new(),
+            }
+        }
+
+        fn run(&mut self, from: f64, to: f64, script: impl Fn(f64) -> StickInput) {
+            for t in ticks(from, to) {
+                let input = script(t);
+                let animated = self.engine.tick(&input);
+                let still = self.engine.still();
+                let reports = self.backend.tick(&Scene {
+                    now_s: t,
+                    enabled: input.drive.is_some_and(DriveState::is_enabled),
+                    drive: input.drive,
+                    animated: &animated,
+                    still: &still,
+                    settling: self.engine.settling(),
+                });
+                if !reports.is_empty() {
+                    self.sends.push((t, shown(&reports)));
                 }
-                r.at(
-                    t,
-                    drive,
-                    true,
-                    moving(t),
-                    if t < 1.0 { Rgb::BLACK } else { green() },
-                );
             }
-            let at = switched.unwrap();
-            let last_fsd = r.sends_between(0.0, at).last().copied().unwrap();
+        }
+    }
+
+    fn feed(t: f64, link: Link, drive: DriveState, push: [f32; 2]) -> StickInput {
+        let mut controls = StickControls::default();
+        controls.axes[0] = push[0];
+        controls.axes[1] = -push[1];
+        controls.buttons = u32::from(push != [0.0; 2]);
+        StickInput {
+            now_s: t,
+            link,
+            drive: Some(drive),
+            is_red: Some(false),
+            motion: Some(RobotMotion {
+                vx: 2.0,
+                vy: 1.0,
+                heading: 0.3,
+                omega: 1.0,
+            }),
+            controls,
+        }
+    }
+
+    fn assert_within_the_firmware_rates(sends: &[(f64, Levels)]) {
+        for (n, &(t, _)) in sends.iter().enumerate() {
+            let in_a_second = sends[n..].iter().take_while(|s| s.0 < t + 1.0).count();
             assert!(
-                at - last_fsd < 1.0 / rates::SELF_DRIVING_HZ,
-                "an FSD frame was just sent"
+                in_a_second <= 31,
+                "{in_a_second} frames in the second from {t}"
             );
-            let cut = r.sends.iter().find(|s| s.0 >= at).unwrap();
-            assert_eq!(cut.0, at, "sent on the tick the state changed");
-            assert_eq!(cut.1, [green(); LED_COUNT].map(device_rgb));
-            let human = r.sends_between(at, 3.0);
-            let want: Vec<f64> = (0..4).map(|n| at + n as f64 * rates::REFRESH_S).collect();
-            assert_eq!(human.len(), want.len(), "{human:?}");
-            for (got, want) in human.iter().zip(want) {
-                assert!((got - want).abs() < 0.005, "{human:?}");
-            }
+        }
+        for w in sends.windows(3) {
             assert!(
-                r.sends.iter().filter(|s| s.0 >= at).all(|s| s.1 == cut.1),
-                "stays still"
+                w[2].0 - w[0].0 >= 1.0 / 50.0,
+                "{:?}",
+                [w[0].0, w[1].0, w[2].0]
             );
         }
     }
 
     #[test]
-    fn enabling_into_human_cuts_at_once_and_stays_still() {
-        let mut r = Run::new();
-        for t in ticks(0.0, 0.5) {
-            r.at(t, DriveState::Parked, false, moving(t), Rgb::BLACK);
+    fn every_way_into_human_moves_from_its_own_tick_and_settles_green() {
+        let green = [device_rgb(tuning::green().at_level(tuning::HUMAN_LEVEL)); LED_COUNT];
+        let full = |l: &Levels| l.iter().filter(|&&c| c == green[0]).count();
+        let ways: [(&str, DriveState, Link, [f32; 2], f64); 6] = [
+            (
+                "enable",
+                DriveState::Parked,
+                Link::Live,
+                [0.0; 2],
+                tuning::WAVE_S,
+            ),
+            (
+                "after HOLD",
+                DriveState::Hold,
+                Link::Live,
+                [0.0; 2],
+                tuning::WAVE_S,
+            ),
+            (
+                "takeover from FSD",
+                DriveState::Fsd,
+                Link::Live,
+                [0.0, 0.6],
+                tuning::WAVE_S,
+            ),
+            (
+                "AUTO to TELEOP",
+                DriveState::Auto,
+                Link::Live,
+                [0.0; 2],
+                tuning::WAVE_S,
+            ),
+            (
+                "leaving TEST",
+                DriveState::Test,
+                Link::Live,
+                [0.0; 2],
+                tuning::WAVE_S,
+            ),
+            (
+                "link restored",
+                DriveState::Human,
+                Link::NoLink,
+                [0.0; 2],
+                1.8,
+            ),
+        ];
+        for (name, before, link, push, lasts) in ways {
+            let mut s = Stick::new();
+            s.run(0.0, 4.0, |t| feed(t, link, before, [0.0; 2]));
+            let old = s.sends.last().unwrap().1;
+            let at = 4.0;
+            s.run(at, at + 4.0, |t| {
+                feed(t, Link::Live, DriveState::Human, push)
+            });
+
+            let after: Vec<_> = s.sends.iter().filter(|x| x.0 >= at).cloned().collect();
+            assert_eq!(after[0].0, at, "{name}: sent on the tick it changed");
+            assert_ne!(after[0].1, old, "{name}: the first frame already moves");
+            assert!(full(&after[0].1) < LED_COUNT, "{name}: not a cut to green");
+
+            let done = after.iter().position(|x| x.1 == green).unwrap();
+            let took = after[done].0 - at;
+            assert!(
+                took <= lasts + 1.0 / rates::SETTLING_HZ,
+                "{name}: took {took} s"
+            );
+            assert!(
+                done as f64 >= took * rates::SETTLING_HZ * 0.85,
+                "{name}: {done} frames in {took} s"
+            );
+            for w in after[..=done].windows(2) {
+                assert_ne!(w[0].1, w[1].1, "{name}: a repeat at {}", w[1].0);
+                assert!(
+                    w[1].0 - w[0].0 >= 1.0 / rates::SETTLING_HZ - rates::SLOT_SLACK_S - 1e-9,
+                    "{name}: {:?}",
+                    [w[0].0, w[1].0]
+                );
+                assert!(full(&w[1].1) >= full(&w[0].1), "{name}: green only spreads");
+            }
+            assert!(
+                after[done..].iter().all(|x| x.1 == green),
+                "{name}: stays green"
+            );
+            for w in after[done..].windows(2) {
+                assert!(
+                    (w[1].0 - w[0].0 - rates::REFRESH_S).abs() < 0.005,
+                    "{name}: only the refresh once settled, {:?}",
+                    [w[0].0, w[1].0]
+                );
+            }
+            assert_within_the_firmware_rates(&s.sends);
         }
-        let before = r.sends.len();
-        r.at(0.5, DriveState::Human, true, moving(0.5), green());
-        assert_eq!(r.sends.len(), before + 1);
-        assert_eq!(r.sends.last().unwrap().0, 0.5);
-        for t in ticks(0.504, 2.5) {
-            r.at(t, DriveState::Human, true, moving(t), green());
+    }
+
+    #[test]
+    fn a_takeover_mid_fsd_frame_keeps_to_the_rates() {
+        for offset in [0.0, 0.004, 0.024, 0.048] {
+            let mut s = Stick::new();
+            s.run(0.0, 4.0 + offset, |t| {
+                feed(t, Link::Live, DriveState::Fsd, [0.0; 2])
+            });
+            s.run(4.0 + offset, 6.0, |t| {
+                feed(t, Link::Live, DriveState::Human, [0.4, 0.4])
+            });
+            assert_eq!(
+                s.sends.iter().find(|x| x.0 >= 4.0 + offset).unwrap().0,
+                4.0 + offset
+            );
+            assert_within_the_firmware_rates(&s.sends);
         }
-        assert_eq!(r.sends_between(0.5, 2.5).len(), 4, "{:?}", r.times());
     }
 
     #[test]
@@ -408,23 +564,32 @@ mod tests {
     #[test]
     fn pacing_follows_the_policy() {
         let animate = |hz| Pacing::Animate { hz };
-        for drive in DriveState::ALL {
+        for settling in [false, true] {
+            for drive in DriveState::ALL {
+                assert_eq!(
+                    Pacing::of(false, Some(drive), settling),
+                    animate(rates::NOT_ENABLED_HZ)
+                );
+            }
             assert_eq!(
-                Pacing::of(false, Some(drive)),
+                Pacing::of(false, None, settling),
                 animate(rates::NOT_ENABLED_HZ)
             );
+            for drive in [DriveState::Fsd, DriveState::Auto] {
+                assert_eq!(
+                    Pacing::of(true, Some(drive), settling),
+                    animate(rates::SELF_DRIVING_HZ)
+                );
+            }
         }
-        assert_eq!(Pacing::of(false, None), animate(rates::NOT_ENABLED_HZ));
-        assert_eq!(
-            Pacing::of(true, Some(DriveState::Fsd)),
-            animate(rates::SELF_DRIVING_HZ)
-        );
-        assert_eq!(
-            Pacing::of(true, Some(DriveState::Auto)),
-            animate(rates::SELF_DRIVING_HZ)
-        );
         for drive in [DriveState::Human, DriveState::Test, DriveState::Fault] {
-            assert_eq!(Pacing::of(true, Some(drive)), Pacing::Still);
+            assert_eq!(Pacing::of(true, Some(drive), false), Pacing::Still);
+            assert_eq!(
+                Pacing::of(true, Some(drive), true),
+                Pacing::Settling {
+                    hz: rates::SETTLING_HZ
+                }
+            );
         }
     }
 

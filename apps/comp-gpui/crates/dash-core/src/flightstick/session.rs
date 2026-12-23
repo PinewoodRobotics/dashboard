@@ -417,6 +417,7 @@ impl<T: Transport> Session<T> {
             controls: self.controls,
         });
         let still = self.engine.still();
+        let settling = self.engine.settling();
         let Some(backend) = &mut self.backend else {
             return;
         };
@@ -426,8 +427,9 @@ impl<T: Transport> Session<T> {
             drive: robot.drive,
             animated: &animated,
             still: &still,
+            settling,
         });
-        let pacing = Pacing::of(robot.enabled, robot.drive);
+        let pacing = Pacing::of(robot.enabled, robot.drive, settling);
         self.track_pace(now, pacing, robot, !reports.is_empty());
         if !reports.is_empty() {
             if self.confirm.is_none() && !self.confirmed {
@@ -957,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn a_takeover_from_fsd_sends_the_still_green_frame_first() {
+    fn a_takeover_from_fsd_waves_green_in_from_the_same_tick() {
         let mut b = Bench::new(FakeStick::f2(4));
         b.robot.drive = Some(DriveState::Fsd);
         b.robot.enabled = true;
@@ -971,24 +973,33 @@ mod tests {
         b.s.transport.emit();
         b.s.poll(b.t, &b.robot, true);
         let before = b.s.transport.reports.len();
+        let fsd = b.s.transport.reports[before - 3..before].to_vec();
         b.robot.drive = Some(DriveState::Human);
         b.s.transport.emit();
         b.s.poll(b.t, &b.robot, true);
-        b.run(0.3);
-        let after = &b.s.transport.reports[before..];
-        assert!(after.len() >= 3);
+        b.run(1.5);
         let green = crate::stick_led::device_rgb(
             crate::stick_led::tuning::green().at_level(crate::stick_led::tuning::HUMAN_LEVEL),
         );
-        let frame = crate::flightstick::report::led_frame(
+        let green = crate::flightstick::report::led_frame(
             &[green; crate::stick_led::LED_COUNT],
             crate::flightstick::backend::TTL,
         );
-        assert_eq!(
-            after[..3],
-            frame,
-            "the first frame after the takeover is the still green"
+        let after: Vec<_> = b.s.transport.reports[before..].chunks(3).collect();
+        assert_ne!(
+            after[0], fsd,
+            "the first frame after the takeover already moves"
         );
-        assert!(after.chunks(3).all(|f| f == frame), "and it stays still");
+        assert_ne!(after[0], green, "and is not a cut to green");
+        let done = after.iter().position(|f| *f == green).unwrap();
+        assert!((15..=20).contains(&done), "{done} frames of the wave");
+        assert!(after[..done].windows(2).all(|w| w[0] != w[1]));
+        assert!(
+            after[done..].iter().all(|f| *f == green),
+            "then the still green"
+        );
+        assert!(after.len() - done <= 3, "and only the refresh");
+        assert!(b.logged("HUMAN, enabled: the change of state at 30 Hz"));
+        assert!(b.logged("HUMAN, enabled: the still look on change and every 500 ms"));
     }
 }
