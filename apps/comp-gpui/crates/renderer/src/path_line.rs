@@ -763,6 +763,8 @@ fn crossing((a, b): (Point, Point), (c, d): (Point, Point)) -> Option<Point> {
 }
 
 #[cfg(all(test, unix))]
+mod cover;
+#[cfg(all(test, unix))]
 mod replay;
 
 #[cfg(test)]

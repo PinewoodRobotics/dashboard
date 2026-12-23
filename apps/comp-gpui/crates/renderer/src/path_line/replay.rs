@@ -8,8 +8,8 @@ use bevy::mesh::VertexAttributeValues;
 use camera_rig::{CameraRig, Mode, RigInput, RobotPose};
 use dash_core::dash::replay::Replay;
 use dash_core::dash::{DriveState, PathShown};
-use dash_core::field::Vec3;
 
+use super::cover::{Cover, field_points};
 use super::*;
 
 /// A path at least this long ahead of the robot is one the ribbon should show.
@@ -35,6 +35,9 @@ const PUMP_M: f64 = 1.0;
 const PUMP_WITHIN_S: f64 = 0.5;
 /// Beyond this from the start, nobody sees the end move.
 const PUMP_REACH_M: f64 = 4.0;
+/// Narrower than this the ribbon looks pinched to a point, and than this pinched on one side.
+const PINCHED_M: f64 = 0.1;
+const HALF_WIDTH_M: f64 = 0.35;
 
 struct Frame {
     t: f64,
@@ -49,6 +52,9 @@ struct Frame {
     detached: Option<f64>,
     /// How far from its start the ribbon is drawn.
     reach: Option<f64>,
+    /// The least width of the ribbon between its start and where its end fades and tapers, the
+    /// whole of what is drawn counted, so that a part another covers is not narrow.
+    narrowest: Option<f64>,
     middle: Vec<Point>,
     raw: Vec<Point>,
     valid: bool,
@@ -172,6 +178,7 @@ fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
             flipped_m2: 0.0,
             detached: None,
             reach: None,
+            narrowest: None,
             middle: Vec::new(),
             valid: robot_at.is_some_and(|at| ahead(&plausible(&raw), at) >= SHOWN_M),
             raw,
@@ -206,7 +213,7 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
     let Some(Indices::U32(indices)) = mesh.indices() else {
         panic!("indices");
     };
-    let positions = displayed(ribbon, mesh);
+    let positions = field_points(mesh);
     let (start, end) = (ribbon.start.unwrap_or(0.0), ribbon.end());
     frame.reach = Some(end - start);
     let shown = |v: u32| (start - 1e-6..=end + 1e-6).contains(&f64::from(uvs[v as usize][0]));
@@ -232,6 +239,20 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
     let alongs: Vec<f64> = (0..frame.rows)
         .map(|r| f64::from(uvs[r * row][0]))
         .collect();
+    let faint = fade(start, end);
+    // The robot stands on what is cut off before the start.
+    let cover = Cover::new(&positions, |r| (start - WIDTH_M..=end).contains(&alongs[r]));
+    frame.narrowest = (0..frame.rows)
+        .filter(|&r| (start..end - faint).contains(&alongs[r]))
+        .map(|r| {
+            let across = gap(positions[r * row], positions[r * row + SPANS_ACROSS]);
+            if across > 0.9 * WIDTH_M {
+                across
+            } else {
+                cover.width_at(positions[r * row + SPANS_ACROSS / 2])
+            }
+        })
+        .min_by(f64::total_cmp);
     let middle_at = |at: f64| {
         let next = alongs.partition_point(|&a| a < at).clamp(1, frame.rows - 1);
         let (a, b) = (
@@ -250,23 +271,6 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
     if let (Some(pose), Some(&first)) = (pose, frame.middle.first()) {
         frame.detached = Some(pose.distance_to(first));
     }
-}
-
-fn displayed(_ribbon: &Ribbon, mesh: &Mesh) -> Vec<Point> {
-    let Some(VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    else {
-        panic!("positions");
-    };
-    positions
-        .iter()
-        .map(|p| field_point(f64::from(p[0]), f64::from(p[2])))
-        .collect()
-}
-
-fn field_point(x: f64, z: f64) -> Point {
-    let (x, y) = frame::from_world(Vec3::new(x, 0.0, z));
-    [x, y]
 }
 
 fn plausible(raw: &[Point]) -> Vec<Point> {
@@ -519,7 +523,18 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
             blinks.push((f.t, lowest, cause));
         }
     }
+    let narrower = |least: f64| {
+        shown
+            .iter()
+            .filter(|f| f.narrowest.is_some_and(|width| width < least))
+            .count()
+    };
     if events {
+        for f in &shown {
+            if let Some(width) = f.narrowest.filter(|&width| width < HALF_WIDTH_M) {
+                println!("narrow at {:.2} s: {:.1} cm", f.t, 100.0 * width);
+            }
+        }
         for (t, lowest, cause) in &blinks {
             println!("blink at {t:.2} s to {lowest:.2}: {cause}");
         }
@@ -560,6 +575,14 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
         ("seen jumps > 15 cm / min", per_minute(&seen[0].events)),
         ("seen jumps > 30 cm / min", per_minute(&seen[1].events)),
         ("end pumps > 1 m / min", per_minute(&pumps)),
+        (
+            "narrower than 10 cm frames %",
+            share(narrower(PINCHED_M), shown.len()),
+        ),
+        (
+            "narrower than 35 cm frames %",
+            share(narrower(HALF_WIDTH_M), shown.len()),
+        ),
         ("flipped-triangle frames %", share(flipped, shown.len())),
         (
             "  over 1 cm2 %",
