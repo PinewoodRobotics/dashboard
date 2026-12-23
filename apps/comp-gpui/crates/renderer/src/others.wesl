@@ -26,14 +26,19 @@ const RIM_M = 0.06;
 // Lit from above, #1c1e21: at least three times darker than the carpet, so that a robot reads as a
 // solid thing on it whatever its alliance.
 const BODY = vec3<f32>(0.0092, 0.0105, 0.0129);
-const BODY_WHEN_OUTLINED = 0.3;
+// An outline has a wider bumper in a brighter color, on a pane tinted with it.
+const PANE = 0.5;
+const PANE_SHADE = 0.45;
+const RIM_WHEN_OUTLINED_M = 0.085;
+const RIM_BRIGHTER_WHEN_OUTLINED = 1.25;
 // A long arrow and a lighter front bumper: a short wedge seen this flat reads as pointing
 // sideways.
 const WEDGE_TIP = 0.33;
 const WEDGE_BASE = -0.12;
 const WEDGE_HALF = 0.12;
-const WEDGE_LIGHTER = 0.35;
-const FRONT_LIGHTER = 0.06;
+// Brighter as a multiple: mixed with white, red turns pink.
+const WEDGE_BRIGHTER = 1.6;
+const FRONT_BRIGHTER = 1.35;
 const DASHES = 20.0;
 const DASH_SHARE = 0.55;
 const LEAN_REACH = 0.35;
@@ -130,25 +135,26 @@ fn body_fragment(in: Body) -> @location(0) vec4<f32> {
     let round = slot.look.z;
     let coasting = slot.tint.w;
     let contact = slot.extra.y * pulse();
-    let rim_color = mix(slot.tint.rgb, CONTACT, contact);
+    let tint = slot.tint.rgb;
+    let rim_color = mix(tint * mix(RIM_BRIGHTER_WHEN_OUTLINED, 1.0, fill), CONTACT, contact);
 
     let p = in.local;
     let inside = -bumper_edge(p, round);
-    var rim = 1.0 - aa(inside - RIM_M);
+    var rim = 1.0 - aa(inside - mix(RIM_WHEN_OUTLINED_M, RIM_M, fill));
     let around = fract(atan2(p.x, p.y) / TAU * DASHES);
     let dash = aa(min(around, DASH_SHARE - around) * HALF * TAU / DASHES);
     rim *= mix(1.0, dash, coasting);
     let tip = WEDGE_TIP - p.y - abs(p.x) * (WEDGE_TIP - WEDGE_BASE) / WEDGE_HALF;
     let wedge = aa(min(tip, p.y - WEDGE_BASE)) * slot.look.w;
-    let arrow = mix(slot.tint.rgb, vec3(1.0), WEDGE_LIGHTER);
-    let top = lit(mix(BODY, arrow, wedge), in.normal);
+    let body = mix(tint * PANE_SHADE, BODY, fill);
+    let top = lit(mix(body, tint * WEDGE_BRIGHTER, wedge), in.normal);
     let front = aa(p.y - (HALF - CORNER)) * aa(HALF - CORNER - abs(p.x)) * slot.look.w;
-    let band = mix(rim_color, vec3(1.0), FRONT_LIGHTER * front);
+    let band = rim_color * mix(1.0, FRONT_BRIGHTER, front * fill);
 
     let is_side = in.side > 0.5;
     let color = select(mix(top, lit(band, vec3(0.0, 1.0, 0.0)), rim), lit(band, in.normal), is_side);
-    let body = mix(BODY_WHEN_OUTLINED, 1.0, fill);
-    var alpha = select(max(body, rim), body, is_side);
+    let pane = mix(PANE, 1.0, fill);
+    var alpha = select(max(pane, max(rim, wedge)), pane, is_side);
     alpha *= opacity;
     if alpha < 0.01 {
         discard;

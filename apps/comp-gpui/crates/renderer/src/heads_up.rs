@@ -181,7 +181,7 @@ impl HeadsUp {
             warm_up,
             world,
         );
-        self.others.update(dt, driving, warm_up, world);
+        self.others.update(dt, eye, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,
             eye.distance(stage::vec3(view.target)),

@@ -1,7 +1,7 @@
 //! The other robots on the field: low dark pucks at bumper size with bumpers in their alliance
-//! colour, each on a soft halo as wide as its position is uncertain. All of them are two draws,
-//! the halos on the carpet under the path and the pucks over it, from one mesh each that holds
-//! every slot; where each robot is and how it looks lives in one uniform.
+//! colour, each on a soft halo as wide as its position is uncertain. All of them are three draws,
+//! the halos on the carpet under the path, then the solid pucks and the outlines over it, from one
+//! mesh each that holds every slot; where each robot is and how it looks lives in one uniform.
 
 use std::f64::consts::FRAC_PI_2;
 
@@ -18,7 +18,7 @@ use bevy::shader::{Shader, ShaderRef};
 use dash_core::field::{frame, lerp_angle};
 use protocol::{Bumpers, OtherRobot, ROBOTS_VERSION, Robots};
 
-use crate::look::{OTHERS_HALO_SORT_BIAS, OTHERS_SORT_BIAS};
+use crate::look::{OTHERS_HALO_SORT_BIAS, OTHERS_OUTLINE_SORT_BIAS, OTHERS_SORT_BIAS};
 
 const SHADER: Handle<Shader> = uuid_handle!("9a4e2c71-58b3-4f0d-b6e1-3c7d0a2f8e95");
 const ATTRIBUTE_SQUARE: MeshVertexAttribute =
@@ -50,9 +50,9 @@ const OPACITY_AT_NONE: f64 = 0.4;
 const OPACITY_UNKNOWN: f64 = 0.7;
 const OUTLINE_BELOW: f32 = 0.5;
 
-/// The bumpers, in the colors of the field's own red and blue parts.
-const RED: [u8; 3] = [0xb4, 0x46, 0x40];
-const BLUE: [u8; 3] = [0x48, 0x6c, 0xbc];
+/// The bumpers, a little stronger than the field's own red and blue parts.
+const RED: [u8; 3] = [0xc0, 0x30, 0x2b];
+const BLUE: [u8; 3] = [0x34, 0x62, 0xc8];
 const GREY: [u8; 3] = [0x8e, 0x93, 0x9a];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -86,7 +86,22 @@ pub struct OthersMaterial {
 pub enum Pass {
     #[default]
     Halo,
+    /// The robots that are sure enough to be solid.
     Body,
+    /// Those that are only an outline, which one sees through.
+    Outline,
+}
+
+impl Pass {
+    fn draws(self, slot: &SlotUniform) -> bool {
+        let is_solid = slot.look.y >= 1.0;
+        slot.look.x > 0.0
+            && match self {
+                Self::Halo => true,
+                Self::Body => is_solid,
+                Self::Outline => !is_solid,
+            }
+    }
 }
 
 impl From<&OthersMaterial> for Pass {
@@ -112,6 +127,7 @@ impl Material for OthersMaterial {
         match self.pass {
             Pass::Halo => OTHERS_HALO_SORT_BIAS,
             Pass::Body => OTHERS_SORT_BIAS,
+            Pass::Outline => OTHERS_OUTLINE_SORT_BIAS,
         }
     }
 
@@ -129,7 +145,8 @@ impl Material for OthersMaterial {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let is_body = key.bind_group_data == Pass::Body;
+        let pass = key.bind_group_data;
+        let is_body = pass != Pass::Halo;
         let mut attributes = vec![Mesh::ATTRIBUTE_POSITION.at_shader_location(0)];
         if is_body {
             attributes.push(ATTRIBUTE_SQUARE.at_shader_location(1));
@@ -147,7 +164,9 @@ impl Material for OthersMaterial {
         }
         descriptor.primitive.cull_mode = is_body.then_some(Face::Back);
         // A puck that is drawn first hides the parts of those behind it, even though it blends.
-        if is_body && let Some(depth) = &mut descriptor.depth_stencil {
+        if pass == Pass::Body
+            && let Some(depth) = &mut descriptor.depth_stencil
+        {
             depth.depth_write_enabled = Some(true);
         }
         Ok(())
@@ -167,14 +186,20 @@ pub fn plugin(app: &mut App) {
 
 pub struct OtherRobots {
     tracks: Tracks,
-    layers: [(Pass, Entity, Handle<OthersMaterial>); 2],
+    layers: [(Pass, Entity, Handle<OthersMaterial>); 3],
     time: f64,
 }
 
 impl OtherRobots {
     pub fn new(render_layers: &RenderLayers, world: &mut World) -> Self {
-        let layers = [(Pass::Halo, halo_mesh()), (Pass::Body, body_mesh())].map(|(pass, mesh)| {
-            let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let (halo, body) = (meshes.add(halo_mesh()), meshes.add(body_mesh()));
+        let layers = [
+            (Pass::Halo, halo),
+            (Pass::Body, body.clone()),
+            (Pass::Outline, body),
+        ]
+        .map(|(pass, mesh)| {
             let material = world
                 .resource_mut::<Assets<OthersMaterial>>()
                 .add(OthersMaterial { pass, ..default() });
@@ -203,11 +228,14 @@ impl OtherRobots {
 
     /// `opacity` is that of the field they stand on. `warm_up` draws them even with none, so
     /// that the first robot does not wait for its pipelines.
-    pub fn update(&mut self, dt: f64, opacity: f32, warm_up: bool, world: &mut World) {
+    pub fn update(&mut self, dt: f64, eye: Vec3, opacity: f32, warm_up: bool, world: &mut World) {
         self.tracks.step(dt);
         self.time = (self.time + dt) % 1e3;
-        let slots = self.tracks.slots(opacity);
+        let mut slots = self.tracks.slots(opacity);
+        far_to_near(&mut slots, eye);
         let shown = slots.iter().any(|slot| slot.look.x > 0.0);
+        // The same for every pass: a mesh may miss the first frame it is made visible in, and a
+        // robot would blink as it goes from one to another.
         let visibility = if shown || warm_up {
             Visibility::Inherited
         } else {
@@ -221,7 +249,7 @@ impl OtherRobots {
                 continue;
             }
             let others = OthersUniform {
-                slots,
+                slots: slots.map(|slot| if pass.draws(&slot) { slot } else { default() }),
                 time: Vec4::new(self.time as f32, 0.0, 0.0, 0.0),
             };
             let mut materials = world.resource_mut::<Assets<OthersMaterial>>();
@@ -410,6 +438,12 @@ impl Tracks {
         }
         slots
     }
+}
+
+/// One draw blends its robots in the order of their slots.
+fn far_to_near(slots: &mut [SlotUniform], eye: Vec3) {
+    let distance = |slot: &SlotUniform| slot.place.xy().distance_squared(eye.xz());
+    slots.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
 }
 
 fn round_target(robot: &OtherRobot) -> f64 {
@@ -708,6 +742,27 @@ mod tests {
         assert!((coasting.look.x - 0.5 * COASTING_DIM as f32).abs() < 1e-6);
         let grey = Color::srgb_u8(GREY[0], GREY[1], GREY[2]).to_linear();
         assert_eq!(coasting.tint.x, grey.red);
+    }
+
+    #[test]
+    fn an_unsure_robot_is_drawn_after_the_solid_ones_and_each_from_far_to_near() {
+        let at = |id: u8, x: f64, confidence: f32| OtherRobot {
+            position: [x, 4.0],
+            confidence: Some(confidence),
+            ..robot(id)
+        };
+        let tracks = settled(vec![at(1, 3.0, 1.0), at(2, 5.0, 0.3), at(3, 7.0, 0.8)]);
+        let mut slots = tracks.slots(1.0);
+        let eye = frame::to_world(1.0, 4.0);
+        far_to_near(&mut slots, Vec3::new(eye.x as f32, 2.0, eye.z as f32));
+        let drawn = |pass: Pass| {
+            let seen = slots.iter().filter(|slot| pass.draws(slot));
+            seen.map(|slot| (8.2705 - f64::from(slot.place.x)).round() as i32)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(Pass::Halo), [7, 5, 3]);
+        assert_eq!(drawn(Pass::Body), [7, 3]);
+        assert_eq!(drawn(Pass::Outline), [5]);
     }
 
     #[test]
