@@ -21,7 +21,7 @@ pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
 pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
 pub const GLASS_DEPTH_SORT_BIAS: f32 = -1.0e3;
 
-const FIELD_DARKEST: [u8; 3] = [0x9e, 0x9d, 0x9b];
+const FIELD_DARKEST: [u8; 3] = [0x6e, 0x6e, 0x6c];
 const FIELD_LIGHTEST: [u8; 3] = [0xbd, 0xbb, 0xb6];
 const FIELD_RED: [u8; 3] = [0xb4, 0x46, 0x40];
 const FIELD_BLUE: [u8; 3] = [0x48, 0x6c, 0xbc];
