@@ -25,7 +25,6 @@ const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
 const OPACITY_STEPS: f32 = 255.0;
 const LIGHT_STEPS: f32 = 63.0;
-const GLASS_ALPHA: f32 = 0.14;
 
 /// Binds nothing, but has to be bindless for the robot's materials to stay so: otherwise each of
 /// them is drawn on its own, at twice the CPU time per frame.
@@ -76,8 +75,8 @@ struct Part {
     is_bumper: bool,
 }
 
-/// The alpha of an opaque material is free, so it carries how much of the robot shows. Its color
-/// is free too, and carries the light where the robot stands.
+/// The alpha of an opaque material is free, so it carries how much of the robot shows. Its
+/// emissive color is unused, and carries the light where the robot stands.
 struct Paint {
     material: Handle<RobotMaterial>,
     alpha: f32,
@@ -121,11 +120,8 @@ impl RobotLooks {
                     let [r, g, b] = look::BUMPER;
                     base.base_color = Color::srgb_u8(r, g, b);
                     look::BUMPER
-                } else if base.alpha_mode == AlphaMode::Opaque {
-                    look::robot_color(base.base_color)
                 } else {
-                    base.base_color.set_alpha(GLASS_ALPHA);
-                    look::robot_glass_color()
+                    look::robot_color(base.base_color)
                 };
                 let handle = world
                     .resource_mut::<Assets<RobotMaterial>>()
@@ -211,8 +207,7 @@ impl RobotLooks {
         let mut materials = world.resource_mut::<Assets<RobotMaterial>>();
         for paint in &self.paints {
             if let Some(mut material) = materials.get_mut(&paint.material) {
-                let alpha = material.base.base_color.alpha();
-                material.base.base_color = Color::linear_rgba(open, key, 0.0, alpha);
+                material.base.emissive = LinearRgba::rgb(open, key, 0.0);
             }
         }
     }

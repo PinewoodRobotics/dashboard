@@ -32,16 +32,15 @@ const TAPE_BLACK: [u8; 3] = [0x4a, 0x4d, 0x53];
 const TAPE_RED: [u8; 3] = [0x9c, 0x4a, 0x46];
 const TAPE_BLUE: [u8; 3] = [0x45, 0x62, 0x9c];
 
-/// The robot in three values only, so that its many small parts read as one shape: the light
-/// frame, the mid-gray mechanisms in it and the bumper.
-const ROBOT_FRAME: [u8; 3] = [0xb6, 0xb6, 0xb3];
-const ROBOT_MECHANISM: [u8; 3] = [0x86, 0x88, 0x8b];
-const ROBOT_FRAME_FROM: f32 = 0.5;
+const ROBOT_SATURATION: f32 = 0.6;
+const ROBOT_DARKEST: f32 = 0.1;
+const ROBOT_LIGHTEST: f32 = 0.85;
+const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
 pub const BACKGROUND: Color = Color::srgb_u8(0x1e, 0x20, 0x23);
 
-/// The brand green, `theme::BRAND_GREEN` of the app, at three quarters of its chroma, which the
-/// key light brings back up to its brightness on top.
-pub const BUMPER: [u8; 3] = [0x73, 0xb2, 0x52];
+/// The brand green of the display, `theme::ACCENT` of the app. `robot.wesl` lights the bumper so
+/// that its top shows this color where the key light falls on it.
+pub const BUMPER: [u8; 3] = [0x70, 0xcd, 0x35];
 
 enum Paint {
     Red,
@@ -100,16 +99,19 @@ pub fn is_hook_tape(cad: Color) -> bool {
 }
 
 pub fn robot_color(cad: Color) -> [u8; 3] {
+    let LinearRgba {
+        red, green, blue, ..
+    } = cad.to_linear();
+    if green > 1.6 * red && green > 1.6 * blue {
+        return ROBOT_GREEN;
+    }
     let Srgba {
         red, green, blue, ..
     } = cad.to_srgba();
-    if luminance([red, green, blue]) >= ROBOT_FRAME_FROM {
-        ROBOT_FRAME
-    } else {
-        ROBOT_MECHANISM
-    }
-}
-
-pub fn robot_glass_color() -> [u8; 3] {
-    ROBOT_MECHANISM
+    let gray = luminance([red, green, blue]);
+    [red, green, blue].map(|c| {
+        let muted = gray + (c - gray) * ROBOT_SATURATION;
+        let lifted = ROBOT_DARKEST + (ROBOT_LIGHTEST - ROBOT_DARKEST) * muted;
+        (lifted.clamp(0.0, 1.0) * 255.0) as u8
+    })
 }
