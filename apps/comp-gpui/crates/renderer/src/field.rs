@@ -460,8 +460,8 @@ pub struct Field {
     state: FieldState,
     structure_state: FieldState,
     floors: Vec<Handle<FieldMaterial>>,
-    /// Their tape does not take the robot's light, so they change only as structures fade, and
-    /// as the robot moves while one may clear for it.
+    /// Their tape does not take the robot's light, so they change only as structures fade and as
+    /// the robot moves.
     structure_materials: Vec<Handle<FieldMaterial>>,
     floor: Layers,
     robot_shadow: Entity,
@@ -663,12 +663,10 @@ impl Field {
         for layers in &mut self.rest {
             layers.show(opacity, 1.0, None, warm_up, world);
         }
-        let mut may_clear = false;
         for standing in &mut self.structures {
             let presence = &mut standing.presence;
             presence.step(&standing.obstacle, sight);
             let clear = presence.may_clear().then_some(presence.clear);
-            may_clear |= clear.is_some();
             standing
                 .layers
                 .show(opacity, presence.opacity, clear, warm_up, world);
@@ -691,26 +689,24 @@ impl Field {
             let lit = (robot_opacity * 64.0).round() / 64.0;
             state.robot = Vec4::new(step(robot.x), step(robot.z), lit, 0.0);
         }
+        let mut materials = world.resource_mut::<Assets<FieldMaterial>>();
         if state != self.state {
-            let faded = state.shown != self.state.shown;
-            let moved = state.robot_box != self.structure_state.robot_box;
             self.state = state;
-            let mut materials = world.resource_mut::<Assets<FieldMaterial>>();
             for handle in &self.floors {
                 if let Some(mut material) = materials.get_mut(handle) {
                     material.state = state;
                 }
             }
-            if faded || (moved && may_clear) {
-                let without_robot = FieldState {
-                    robot: Vec4::ZERO,
-                    ..state
-                };
-                self.structure_state = without_robot;
-                for handle in &self.structure_materials {
-                    if let Some(mut material) = materials.get_mut(handle) {
-                        material.state = without_robot;
-                    }
+        }
+        let without_robot = FieldState {
+            robot: Vec4::ZERO,
+            ..state
+        };
+        if without_robot != self.structure_state {
+            self.structure_state = without_robot;
+            for handle in &self.structure_materials {
+                if let Some(mut material) = materials.get_mut(handle) {
+                    material.state = without_robot;
                 }
             }
         }
@@ -752,6 +748,58 @@ mod tests {
         ] {
             assert!(shader.contains(&line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_structure_clears_at_the_robot_where_it_stopped() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<FieldMaterial>>();
+        let world = app.world_mut();
+        let robot = world.spawn_empty().id();
+        let mut field = Field::new(robot, &RenderLayers::default(), world);
+        let material = field.light.material(Shape::Structure, Pass::GhostSurface);
+        let material = world.resource_mut::<Assets<FieldMaterial>>().add(material);
+        field.structure_materials.push(material.clone());
+        field.structures.push(Standing {
+            place: 0,
+            obstacle: Obstacle {
+                low: Vec3::new(-0.6, 0.0, -0.6),
+                high: Vec3::new(0.6, 1.8, 0.6),
+            },
+            presence: Presence::default(),
+            layers: Layers::default(),
+            footprint: None,
+        });
+        let robot_at = |x: f32| RobotBox {
+            middle: Vec3::new(x, 0.27, 0.0),
+            half: Vec3::new(0.44, 0.27, 0.44),
+            yaw: 0.0,
+        };
+        let mut show = |robot: RobotBox, eye: Vec3, world: &mut World| {
+            let sight = Sight { eye, robot };
+            field.show(1.0, None, 1.0, Some(&sight), false, world);
+            let presence = &field.structures[0].presence;
+            (presence.opacity, presence.may_clear())
+        };
+        for step in 0..=40 {
+            let robot = robot_at(5.0 - 0.05 * step as f32);
+            let eye = robot.middle + Vec3::new(6.0, 3.5, 0.0);
+            assert_eq!(show(robot, eye, world), (1.0, false));
+        }
+        let stopped = robot_at(3.0);
+        for step in 0..=180 {
+            let (sin, cos) = (step as f32).to_radians().sin_cos();
+            let eye = stopped.middle + Vec3::new(6.0 * cos, 3.5, 6.0 * sin);
+            let (opacity, _) = show(stopped, eye, world);
+            assert_eq!(opacity, 1.0, "{step}");
+        }
+        let eye = stopped.middle + Vec3::new(-6.0, 3.5, 0.0);
+        assert_eq!(show(stopped, eye, world), (1.0, true));
+        let materials = world.resource::<Assets<FieldMaterial>>();
+        let state = materials.get(&material).expect("added above").state;
+        assert_eq!(state.robot_box, robot_box_uniform(&stopped));
     }
 
     #[test]
