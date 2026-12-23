@@ -7,15 +7,18 @@
 //! hub with a path past it and with a path that has just ended, the robot under a trench and just
 //! out of it, the robot just past the hub, a little farther, where the hub half clears for it, and
 //! farther past it, and just past the hub with the camera zoomed all the way out, where the hub
-//! hides it. Prints the median GPU and main thread time of each shot's last frames. `--orbit` turns
+//! hides it. The robots shots put other robots near, far and one behind another, and the rail
+//! and gate shots have a guardrail close by. Prints the median GPU and main thread time of each shot's last frames. `--orbit` turns
 //! the camera around the robot in 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png`
 //! and on, after a turn of the wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving`
 //! drives the robot back and forth along its heading, for the times.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
 //!     [--only human,fsd,parked,parked-start,parked-bump,trench,wide,others,hub-path,hub-ended,
-//!     trench-under,trench-out,near-hub,mid-hub,past-hub,hub-hides]
-//!     [--orbit [--wheel DELTA] [--tilt PX]] [--moving] [renderer flags such as --robot PATH]
+//!     trench-under,trench-out,near-hub,mid-hub,past-hub,hub-hides,robots-near,robots-far,
+//!     robots-overlap,rail,gate]
+//!     [--orbit [--wheel DELTA] [--tilt PX]] [--moving] [--renderer PATH]
+//!     [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -253,6 +256,76 @@ fn main() {
             zoom_out: true,
             others: &[],
         },
+        Shot {
+            name: "robots-near",
+            mode: DriveMode::Ai,
+            pose: [6.4, 3.3, 0.2],
+            through: &[[6.4, 3.3], [7.6, 3.5], [9.0, 3.6], [10.6, 3.2]],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[
+                (Bumpers::Red, [7.7, 4.6], Some(-0.6), 1.0),
+                (Bumpers::Blue, [7.9, 2.4], Some(0.9), 1.0),
+                (Bumpers::Red, [9.2, 2.3], Some(2.6), 0.3),
+                (Bumpers::Blue, [9.2, 4.9], Some(-2.2), 0.3),
+            ],
+        },
+        Shot {
+            name: "robots-far",
+            mode: DriveMode::Human,
+            pose: [6.2, 4.0, 0.0],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[
+                (Bumpers::Red, [10.0, 4.9], Some(2.8), 1.0),
+                (Bumpers::Blue, [10.0, 3.2], Some(-2.8), 1.0),
+                (Bumpers::Red, [10.2, 2.0], Some(3.0), 0.3),
+                (Bumpers::Blue, [10.2, 6.1], None, 0.3),
+            ],
+        },
+        Shot {
+            name: "robots-overlap",
+            mode: DriveMode::Human,
+            pose: [6.4, 4.0, 0.0],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[
+                (Bumpers::Red, [8.1, 4.85], Some(0.0), 0.3),
+                (Bumpers::Blue, [9.1, 4.9], Some(0.0), 1.0),
+                (Bumpers::Blue, [8.1, 3.15], None, 0.1),
+                (Bumpers::Red, [9.1, 3.1], Some(3.1), 0.3),
+            ],
+        },
+        Shot {
+            name: "rail",
+            mode: DriveMode::Human,
+            pose: [7.4, 1.0, -0.35],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[],
+        },
+        Shot {
+            name: "gate",
+            mode: DriveMode::Human,
+            pose: [12.8, 1.1, -0.35],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[],
+        },
     ];
 
     let mut args = std::env::args().skip(1);
@@ -261,6 +334,9 @@ fn main() {
     let mut only: Option<String> = None;
     let mut orbit = false;
     let mut moving = false;
+    let mut renderer = std::env::current_exe()
+        .unwrap()
+        .with_file_name("../comp-renderer");
     let (mut wheel, mut tilt) = (0.0, 0.0);
     let mut flags: Vec<String> = ["--max-ahead", "1", "--step-hz", "60"]
         .map(String::from)
@@ -271,6 +347,7 @@ fn main() {
             "--only" => only = args.next(),
             "--orbit" => orbit = true,
             "--moving" => moving = true,
+            "--renderer" => renderer = args.next().expect("a path").into(),
             "--wheel" => wheel = args.next().expect("a delta").parse().unwrap(),
             "--tilt" => tilt = args.next().expect("pixels").parse().unwrap(),
             _ => flags.push(arg),
@@ -279,9 +356,6 @@ fn main() {
     let (width, height) = size.split_once('x').expect("size as WxH");
     let size = (width.parse().unwrap(), height.parse().unwrap());
     std::fs::create_dir_all(&out).unwrap();
-    let renderer = std::env::current_exe()
-        .unwrap()
-        .with_file_name("../comp-renderer");
 
     let pointer = |phase, x: f32, y: f32, wheel_y: f32| {
         ToProducer::Pointer(Pointer {
