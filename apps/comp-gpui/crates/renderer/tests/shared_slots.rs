@@ -441,3 +441,42 @@ fn a_finger_turns_the_heads_up_view_until_it_lifts_even_across_a_driver_change()
     host.send(&touch(1, PointerPhase::Up, 50.0));
     assert!(path_is(&mut host, 3, BLUE), "lifted");
 }
+
+#[test]
+fn the_parked_view_is_the_same_wherever_the_robot_stands() {
+    let flags = ["--max-ahead", "1", "--step-hz", "60"].map(String::from);
+    let mut parked_at = |x, y| {
+        let mut host = FakeHost::launch(RENDERER, &flags);
+        host.send(&ToProducer::Drive(DriveState {
+            mode: DriveMode::Parked,
+            is_red: Some(true),
+            pose: Some(FieldPose {
+                x,
+                y,
+                heading: std::f64::consts::PI,
+            }),
+            pose_trusted: true,
+        }));
+        host.open(1, Scene::HeadsUp, (1280, 720), 1000);
+        let ring = host.ring(1, TIMEOUT);
+        let mut slot = 0;
+        for _ in 0..30 {
+            slot = host.frame(1, ring.generation, TIMEOUT).slot;
+        }
+        ring.read(slot)
+    };
+    let mid_field = parked_at(8.27, 4.035);
+    for (place, x, y) in [
+        ("where a match starts", 14.141, 1.3),
+        ("on a bump", 12.2, 2.6),
+        ("in a trench", 11.9, 0.66),
+    ] {
+        let image = parked_at(x, y);
+        let pairs = image.rgba.iter().zip(&mid_field.rgba);
+        let most = pairs.map(|(a, b)| a.abs_diff(*b)).max();
+        let differing = image.rgba.chunks(4).zip(mid_field.rgba.chunks(4));
+        let differing = differing.filter(|(a, b)| a != b).count();
+        eprintln!("{place}: {differing} pixels differ, by up to {most:?}");
+        assert!(most <= Some(1), "{place}: {differing} pixels, {most:?}");
+    }
+}

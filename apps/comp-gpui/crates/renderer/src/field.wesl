@@ -142,6 +142,11 @@ fn clear_of(instance: u32) -> f32 {
     return f32(get_tag(instance) >> 16u) / 65535.0;
 }
 
+// How far the robot's shadow follows the bumps up, in place of how much a structure clears.
+fn raised_of(instance: u32) -> f32 {
+    return clear_of(instance);
+}
+
 fn distance_to_box(p: vec3<f32>, half: vec3<f32>) -> f32 {
     let q = abs(p) - half;
     return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
@@ -380,7 +385,7 @@ fn flat_vertex(@builtin(instance_index) instance: u32, @location(0) position: ve
     let world_from_local = get_world_from_local(instance);
     var world = mesh_position_local_to_world(world_from_local, vec4(position, 1.0));
     @if(ROBOT_SHADOW)
-    world.y = CARPET_Y + ROBOT_SHADOW_LIFT + bump_height(world.xz);
+    world.y = CARPET_Y + ROBOT_SHADOW_LIFT + raised_of(instance) * bump_height(world.xz);
 
     var out: FlatFragment;
     out.clip = position_world_to_clip(world.xyz);
