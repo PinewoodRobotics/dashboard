@@ -8,7 +8,8 @@ use bevy::app::PluginsState;
 use bevy::camera::NormalizedRenderTarget;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::upscaling::upscaling;
-use bevy::light::GlobalAmbientLight;
+use bevy::light::cluster::GlobalClusterSettings;
+use bevy::light::{DirectionalLightShadowMap, GlobalAmbientLight, PointLightShadowMap};
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::error_handler::RenderErrorHandler;
@@ -56,6 +57,9 @@ pub fn start() -> App {
         crate::others::plugin,
     ))
     .insert_resource(GlobalAmbientLight::NONE)
+    // Bevy binds both shadow maps even though none of our lights casts a shadow.
+    .insert_resource(DirectionalLightShadowMap { size: 1 })
+    .insert_resource(PointLightShadowMap { size: 1 })
     // The supervisor in the host respawns the process, which recovers from anything a lost
     // device or a bad command can leave behind.
     .insert_resource(RenderErrorHandler(|error, _, _| {
@@ -88,6 +92,10 @@ pub fn start() -> App {
     }
     app.finish();
     app.cleanup();
+    // Only directional lights illuminate the stages. They never enter the cluster lists.
+    app.world_mut()
+        .resource_mut::<GlobalClusterSettings>()
+        .gpu_clustering = None;
     #[cfg(windows)]
     if let Err(error) = crate::d3d12::check(&app) {
         eprintln!("renderer: {error:#}");
