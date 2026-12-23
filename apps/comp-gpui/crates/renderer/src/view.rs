@@ -56,6 +56,7 @@ pub struct View {
     warm_up: u32,
     next_due: Instant,
     lock: PaintLock,
+    refresh: Option<Duration>,
     last_step: Instant,
     input_stamp: u64,
     drawing: Option<u32>,
@@ -100,6 +101,7 @@ impl View {
             warm_up: WARM_UP_FRAMES,
             next_due: now,
             lock: PaintLock::default(),
+            refresh: None,
             last_step: now,
             input_stamp: 0,
             drawing: None,
@@ -159,13 +161,19 @@ impl View {
         if generation == self.generation {
             self.ring.ack(slot, seq);
             if let Some(painted) = painted {
+                self.refresh = painted
+                    .refresh_us
+                    .filter(|&us| us > 0)
+                    .map(Duration::from_micros);
                 self.lock.painted(painted, self.period());
             }
         }
     }
 
+    /// A frame more often than the display refreshes would never be shown.
     fn period(&self) -> Duration {
-        Duration::from_secs(1) / self.fps.max(1)
+        let asked = Duration::from_secs(1) / self.fps.max(1);
+        self.refresh.map_or(asked, |refresh| asked.max(refresh))
     }
 
     pub fn pointer_stamp(&mut self, stamp: u64) {
