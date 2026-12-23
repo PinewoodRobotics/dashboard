@@ -30,7 +30,9 @@ pub struct CopyTo {
 }
 
 pub fn start() -> App {
-    raise_thread_priority();
+    favor_this_thread();
+    #[cfg(windows)]
+    crate::d3d12::keep_full_speed();
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -129,13 +131,14 @@ fn copy_to_slot(view: ViewQuery<(&ViewTarget, &CopyTo)>, mut context: RenderCont
     copy.encoded_us.store(protocol::now_us(), Ordering::Relaxed);
 }
 
-/// Without it macOS may run a process that has no window on the efficiency cores and coalesce
-/// its timers.
-fn raise_thread_priority() {
+/// For every thread a frame waits on. Without it macOS may run a process that has no window on
+/// the efficiency cores and coalesce its timers, and a busy CPU, such as the simulator's, takes
+/// turns with them.
+pub fn favor_this_thread() {
     #[cfg(target_os = "macos")]
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
     #[cfg(windows)]
-    crate::d3d12::keep_full_speed();
+    crate::d3d12::favor_this_thread();
 }

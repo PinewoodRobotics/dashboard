@@ -205,6 +205,8 @@ fn run() -> anyhow::Result<()> {
     if updates::startup() {
         return Ok(());
     }
+    #[cfg(windows)]
+    host::godot::favor_this_thread();
     let args = parse_args(std::env::args().skip(1))?;
     if let Some(seconds) = args.stick_viewer {
         return sticks::run_input_viewer(seconds);

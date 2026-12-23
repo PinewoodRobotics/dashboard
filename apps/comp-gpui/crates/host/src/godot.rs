@@ -274,7 +274,10 @@ impl GodotSupervisor {
         let shutdown = supervisor.shutdown.clone();
         std::thread::Builder::new()
             .name("godot-supervisor".into())
-            .spawn(move || supervise(config, link, child, shutdown, tx))?;
+            .spawn(move || {
+                favor_this_thread();
+                supervise(config, link, child, shutdown, tx)
+            })?;
         Ok((supervisor, rx))
     }
 
@@ -294,6 +297,22 @@ impl Drop for GodotSupervisor {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+/// For the threads a 3D frame passes through on its way to the screen, which a busy CPU, such as
+/// the simulator's, would otherwise take turns with.
+pub fn favor_this_thread() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
 }
 

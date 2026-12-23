@@ -27,9 +27,10 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Media::timeBeginPeriod;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, INFINITE,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     WaitForSingleObject,
 };
 use windows::core::{HSTRING, Interface, PCSTR, s};
@@ -261,6 +262,14 @@ pub fn keep_full_speed() {
     }
 }
 
+/// Above the normal threads of other processes, which Windows would otherwise give the same
+/// turns.
+pub fn favor_this_thread() {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
 type Job = Box<dyn Fn() + Send>;
 
 /// Runs jobs, in order, once the GPU has finished what was submitted before them.
@@ -282,6 +291,7 @@ impl FenceWaiter {
         std::thread::Builder::new()
             .name("slot-fence".into())
             .spawn(move || {
+                favor_this_thread();
                 if let Err(error) = wait_for_jobs(&device, &waiting_on, pending) {
                     // The supervisor in the host starts a new process.
                     eprintln!("renderer: exiting, {error:#}");
