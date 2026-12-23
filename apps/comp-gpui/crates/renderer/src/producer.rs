@@ -149,7 +149,13 @@ impl Producer {
 
     fn handle_host(&mut self, message: ToProducer) -> Result<()> {
         if !matches!(message, ToProducer::Ack { .. }) {
-            self.stirred = Instant::now();
+            let now = Instant::now();
+            if now - self.stirred >= SETTLE {
+                for view in self.views.values_mut() {
+                    view.wake(now);
+                }
+            }
+            self.stirred = now;
         }
         match message {
             ToProducer::OpenView {

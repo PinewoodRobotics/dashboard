@@ -55,6 +55,7 @@ pub struct View {
     max_ahead: usize,
     warm_up: u32,
     next_due: Instant,
+    skipped: bool,
     lock: PaintLock,
     refresh: Option<Duration>,
     last_step: Instant,
@@ -102,6 +103,7 @@ impl View {
             max_ahead,
             warm_up: WARM_UP_FRAMES,
             next_due: now,
+            skipped: false,
             lock: PaintLock::default(),
             refresh: None,
             last_step: now,
@@ -202,6 +204,7 @@ impl View {
         };
         self.seq += 1;
         self.drawing = Some(slot);
+        self.skipped = false;
         self.advance(now);
         self.encoded_us.store(0, Ordering::Relaxed);
         let mut camera = world.entity_mut(self.camera);
@@ -223,7 +226,14 @@ impl View {
 
     /// Lets a frame that is due go by undrawn.
     pub fn skip(&mut self, now: Instant) {
+        self.skipped = true;
         self.advance(now);
+    }
+
+    pub fn wake(&mut self, now: Instant) {
+        if self.skipped {
+            self.next_due = now + SLACK;
+        }
     }
 
     fn advance(&mut self, now: Instant) {
@@ -284,5 +294,26 @@ impl View {
             },
             &self.slots[slot as usize],
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_skipped_frame_can_be_replaced_immediately() {
+        let mut view = View::new(1, StageKind::HeadsUp, 1, &mut World::new());
+        let start = view.due_at();
+        view.advance(start);
+        let input = start + Duration::from_millis(4);
+        view.wake(input);
+        assert_eq!(view.due_at(), start + view.period());
+        view.skip(view.due_at());
+        let input = input + view.period();
+        view.wake(input);
+        assert_eq!(view.due_at(), input);
+        view.advance(input);
+        assert_eq!(view.due_at(), input + view.period());
     }
 }
