@@ -202,7 +202,7 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
         panic!("indices");
     };
     let positions = displayed(ribbon, mesh);
-    let (start, end) = (ribbon.start.unwrap_or(0.0), shown_end(ribbon));
+    let (start, end) = (ribbon.start.unwrap_or(0.0), ribbon.shown_end());
     let whole = (ribbon.end() - start).min(SEEN_WITHIN_M);
     frame.hidden = (whole > 0.0).then(|| (whole - (end - start).min(SEEN_WITHIN_M)) / whole);
     let shown = |v: u32| (start - 1e-6..=end + 1e-6).contains(&f64::from(uvs[v as usize][0]));
@@ -246,10 +246,6 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
     if let (Some(pose), Some(&first)) = (pose, frame.middle.first()) {
         frame.detached = Some(pose.distance_to(first));
     }
-}
-
-fn shown_end(ribbon: &Ribbon) -> f64 {
-    ribbon.end()
 }
 
 fn displayed(_ribbon: &Ribbon, mesh: &Mesh) -> Vec<Point> {
