@@ -280,8 +280,14 @@ fn main() {
             const TURN_PX: f32 = 1030.0;
             let dir = out.join(format!("{}-orbit", shot.name));
             std::fs::create_dir_all(&dir).unwrap();
-            for _ in 0..90 {
+            for index in 0..90 {
                 host_frame(&mut host, ring.generation);
+                if shot.path_ends_at == Some(index) {
+                    host.send(&ToProducer::PlannedPath {
+                        points: Vec::new(),
+                        rolling: false,
+                    });
+                }
             }
             let start = 20.0;
             host.send(&pointer(PointerPhase::Down, start, 270.0, 0.0));
