@@ -11,19 +11,19 @@ use protocol::{
 use crate::centerline::Pose;
 use crate::field::Field;
 use crate::ground::Stance;
-use crate::look::CARPET_Y;
+use crate::look::{BACKGROUND, CARPET_Y};
 use crate::model::{Model, ModelKey};
 use crate::others::OtherRobots;
 use crate::path_line::PathLine;
 use crate::robot_look::RobotLooks;
 use crate::sight::Sight;
 use crate::stage::{self, Shot, StageKind};
-use crate::view::{CLEAR_COLOR, WARM_UP_FRAMES};
+use crate::view::WARM_UP_FRAMES;
 
 /// Half the bumper, and heights above the carpet between which the robot should be seen.
 const ROBOT_HALF_M: f64 = 0.4;
-const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.6];
-const ROBOT_MIDDLE_M: f32 = 0.3;
+const ROBOT_SEEN_M: [f32; 2] = [0.1, 0.45];
+const ROBOT_MIDDLE_M: f32 = 0.25;
 /// From how far the camera sees the far model instead of the near one, and from how near it goes
 /// back. The parked close-up is at 1.96 m.
 const FAR_FROM_M: f32 = 2.5;
@@ -150,8 +150,16 @@ impl HeadsUp {
             robot: on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised),
             points: &seen,
         });
-        self.field
-            .show(dt, driving, opacity, sight.as_ref(), warm_up, world);
+        let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
+        self.field.show(
+            dt,
+            driving,
+            standing,
+            opacity,
+            sight.as_ref(),
+            warm_up,
+            world,
+        );
         self.others.update(dt, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,
@@ -159,9 +167,15 @@ impl HeadsUp {
             self.near.is_loaded(),
             self.far.is_loaded(),
         );
+        let light = shown.map_or([1.0; 2], |robot| {
+            let middle = on_field(robot.x, robot.y, ROBOT_MIDDLE_M + raised);
+            self.field
+                .light_at(middle)
+                .map(|lit| 1.0 + (lit - 1.0) * driving)
+        });
         // Warming up, both are drawn, so that the first switch does not have to prepare anything.
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
-            looks.show((seen || warm_up).then_some(driving), opacity, world);
+            looks.show((seen || warm_up).then_some(driving), opacity, light, world);
         }
 
         // Until there is a pose the parked view still shows the robot, but the field must not
@@ -192,7 +206,7 @@ impl HeadsUp {
             },
             fov_y_deg: view.fov_y_deg as f32,
             ambient: stage::ambient(StageKind::Robot),
-            background: CLEAR_COLOR.mix(&Color::BLACK, driving),
+            background: BACKGROUND,
         }
     }
 

@@ -1,0 +1,251 @@
+//! Renders the heads-up view at a fixed list of shots, for comparing looks: a person driving
+//! mid-field, FSD following its path, the parked close-up, the robot under a trench, a high view
+//! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
+//! stand in the driving shots.
+//!
+//! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
+//!     [--only human,fsd,parked,trench,wide,others] [renderer flags such as --robot PATH]
+
+#[cfg(target_os = "macos")]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use protocol::{
+        Bumpers, DriveMode, DriveState, FieldPose, OtherRobot, Pointer, PointerKind, PointerPhase,
+        ROBOTS_VERSION, Robots, Scene, ToProducer, buttons,
+    };
+
+    use common::FakeHost;
+
+    struct Shot {
+        name: &'static str,
+        mode: DriveMode,
+        pose: [f64; 3],
+        through: &'static [[f64; 2]],
+        wide: bool,
+        /// Alliance, place, heading and confidence.
+        others: &'static [(Bumpers, [f64; 2], Option<f64>, f32)],
+    }
+    let shots = [
+        Shot {
+            name: "human",
+            mode: DriveMode::Human,
+            pose: [6.4, 3.3, 0.5],
+            through: &[
+                [6.4, 3.3],
+                [7.5, 3.75],
+                [8.8, 3.7],
+                [10.0, 2.8],
+                [11.2, 2.0],
+            ],
+            wide: false,
+            others: &[
+                (Bumpers::Red, [8.6, 2.5], Some(2.8), 1.0),
+                (Bumpers::Blue, [9.6, 4.7], Some(-2.2), 1.0),
+                (Bumpers::Red, [10.6, 3.3], None, 0.3),
+                (Bumpers::Blue, [7.9, 5.1], Some(-1.0), 0.3),
+            ],
+        },
+        Shot {
+            name: "fsd",
+            mode: DriveMode::Ai,
+            pose: [7.1, 1.9, 0.12],
+            through: &[
+                [7.1, 1.9],
+                [8.5, 2.12],
+                [9.8, 2.9],
+                [10.45, 4.2],
+                [10.1, 5.6],
+                [8.8, 6.4],
+            ],
+            wide: false,
+            others: &[
+                (Bumpers::Red, [9.1, 1.2], Some(2.6), 1.0),
+                (Bumpers::Blue, [8.6, 3.6], Some(-0.4), 1.0),
+                (Bumpers::Blue, [10.9, 1.9], None, 0.3),
+                (Bumpers::Red, [9.9, 4.3], Some(3.6), 0.3),
+            ],
+        },
+        Shot {
+            name: "parked",
+            mode: DriveMode::Parked,
+            pose: [6.4, 3.3, 0.5],
+            through: &[],
+            wide: false,
+            others: &[],
+        },
+        Shot {
+            name: "trench",
+            mode: DriveMode::Ai,
+            pose: [4.35, 0.66, 0.0],
+            through: &[[4.35, 0.66], [5.4, 0.66], [6.4, 0.8], [7.4, 1.3]],
+            wide: false,
+            others: &[],
+        },
+        Shot {
+            name: "wide",
+            mode: DriveMode::Human,
+            pose: [8.27, 5.6, 0.0],
+            through: &[],
+            wide: true,
+            others: &[],
+        },
+        Shot {
+            name: "others",
+            mode: DriveMode::Human,
+            pose: [6.4, 3.3, 0.5],
+            through: &[],
+            wide: false,
+            others: &[
+                (Bumpers::Red, [7.9, 3.1], Some(2.4), 1.0),
+                (Bumpers::Blue, [8.3, 4.6], Some(-2.0), 1.0),
+                (Bumpers::Red, [9.3, 3.4], None, 0.3),
+                (Bumpers::Blue, [9.5, 5.1], Some(-1.2), 0.3),
+            ],
+        },
+    ];
+
+    let mut args = std::env::args().skip(1);
+    let out = PathBuf::from(args.next().expect("usage: look_shots OUT_DIR [options]"));
+    let mut size = "1920x1080".to_string();
+    let mut only: Option<String> = None;
+    let mut flags: Vec<String> = ["--max-ahead", "1", "--step-hz", "60"]
+        .map(String::from)
+        .to_vec();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--size" => size = args.next().expect("a size"),
+            "--only" => only = args.next(),
+            _ => flags.push(arg),
+        }
+    }
+    let (width, height) = size.split_once('x').expect("size as WxH");
+    let size = (width.parse().unwrap(), height.parse().unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let renderer = std::env::current_exe()
+        .unwrap()
+        .with_file_name("../comp-renderer");
+
+    let pointer = |phase, x: f32, y: f32, wheel_y: f32| {
+        ToProducer::Pointer(Pointer {
+            view: 1,
+            kind: PointerKind::Touch,
+            id: 1,
+            phase,
+            x,
+            y,
+            button: buttons::NONE,
+            mods: 0,
+            wheel_x: 0.0,
+            wheel_y,
+            magnify: 1.0,
+            stamp: protocol::now_us(),
+        })
+    };
+    for shot in shots {
+        if only
+            .as_ref()
+            .is_some_and(|only| !only.split(',').any(|name| name == shot.name))
+        {
+            continue;
+        }
+        let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
+        if !shot.through.is_empty() {
+            host.send(&ToProducer::PlannedPath {
+                points: curve(shot.through),
+                rolling: false,
+            });
+        }
+        let [x, y, heading] = shot.pose;
+        host.send(&ToProducer::Drive(DriveState {
+            mode: shot.mode,
+            is_red: Some(false),
+            pose: Some(FieldPose { x, y, heading }),
+            pose_trusted: true,
+        }));
+        if !shot.others.is_empty() {
+            let robots = shot.others.iter().zip(1..).map(
+                |(&(bumpers, position, heading, confidence), id)| OtherRobot {
+                    id,
+                    bumpers,
+                    position,
+                    velocity: None,
+                    heading,
+                    sigma_m: 0.1,
+                    confidence: Some(confidence),
+                    coasting: false,
+                    contact: None,
+                },
+            );
+            host.send(&ToProducer::Robots(Robots {
+                version: ROBOTS_VERSION,
+                at_us: protocol::now_us(),
+                extrapolate_s: 0.3,
+                opacity: 1.0,
+                robots: robots.collect(),
+            }));
+        }
+        host.open(1, Scene::HeadsUp, size, 1000);
+        let ring = host.ring(1, Duration::from_secs(30));
+        let mut slot = 0;
+        for index in 0..150 {
+            slot = host.frame(1, ring.generation, Duration::from_secs(60)).slot;
+            if !shot.wide {
+                continue;
+            }
+            match index {
+                40 => host.send(&pointer(PointerPhase::Wheel, 480.0, 270.0, 4000.0)),
+                45 => host.send(&pointer(PointerPhase::Down, 480.0, 200.0, 0.0)),
+                46..=75 => {
+                    let step = (index - 45) as f32;
+                    host.send(&pointer(
+                        PointerPhase::Move,
+                        480.0 + 8.6 * step,
+                        200.0 + 3.0 * step,
+                        0.0,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        ring.read(slot)
+            .save(&out.join(format!("{}.png", shot.name)));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn curve(through: &[[f64; 2]]) -> Vec<[f32; 2]> {
+    const STEPS: usize = 60;
+    let beyond = |end: [f64; 2], inside: [f64; 2]| [0, 1].map(|i| 2.0 * end[i] - inside[i]);
+    let last = through.len() - 1;
+    let mut points = vec![beyond(through[0], through[1])];
+    points.extend_from_slice(through);
+    points.push(beyond(through[last], through[last - 1]));
+    let mut curve = Vec::new();
+    for p in points.windows(4) {
+        let mut t = [0.0; 4];
+        for i in 1..4 {
+            let step = (p[i][0] - p[i - 1][0]).hypot(p[i][1] - p[i - 1][1]);
+            t[i] = t[i - 1] + step.max(1e-6).sqrt();
+        }
+        for step in 0..STEPS {
+            let u = t[1] + (t[2] - t[1]) * step as f64 / STEPS as f64;
+            let between = |a: [f64; 2], b: [f64; 2], ta: f64, tb: f64| {
+                [0, 1].map(|i| ((tb - u) * a[i] + (u - ta) * b[i]) / (tb - ta))
+            };
+            let a = [0, 1, 2].map(|i| between(p[i], p[i + 1], t[i], t[i + 1]));
+            let b = [0, 1].map(|i| between(a[i], a[i + 1], t[i], t[i + 2]));
+            curve.push(between(b[0], b[1], t[1], t[2]).map(|c| c as f32));
+        }
+    }
+    curve.push(through[last].map(|c| c as f32));
+    curve
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}

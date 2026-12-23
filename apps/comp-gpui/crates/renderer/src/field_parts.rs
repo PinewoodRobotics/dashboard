@@ -9,6 +9,10 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
 
+use crate::field_holes;
+use crate::field_places::{
+    BUMP_ENDS_M, Kind, PLACES, STRUCTURES, WALL_FROM_M, kind_of, place_of, tower_at,
+};
 use crate::look;
 
 pub const ATTRIBUTE_NORMAL: MeshVertexAttribute =
@@ -16,18 +20,6 @@ pub const ATTRIBUTE_NORMAL: MeshVertexAttribute =
 pub const ATTRIBUTE_TINT: MeshVertexAttribute =
     MeshVertexAttribute::new("Tint", 0x5d1c_0b1a_77e1, VertexFormat::Unorm8x4);
 
-pub const STRUCTURES: usize = 10;
-const REST: usize = 12;
-const PLACES: usize = STRUCTURES + REST;
-
-/// Where the hub meets the bumps beside it, which its side panels and pins reach into.
-const BUMP_STARTS_M: f32 = 0.594;
-const HUB_SIDE_M: f32 = 0.5975;
-const BUMP_TOP_M: f32 = 0.17;
-/// Where the skin of the bump ends at the trench. The frame under it reaches on into the trench.
-const BUMP_ENDS_M: f32 = 2.4505;
-/// No triangle of that frame has its center nearer to the hub than this.
-const NEAR_TRENCH_M: f32 = 2.0;
 /// The end of a bump, from its ridge and above the carpet.
 const BUMP_RIDGE_X_M: f32 = 3.645;
 const BUMP_END_M: [[f32; 2]; 5] = [
@@ -42,8 +34,6 @@ const BUMP_CAPS_M: [f32; 2] = [0.5938, 2.4506];
 /// The outermost edge of the skin goes with the hub, so a cap reaches this far in under it.
 const BUMP_LIP_M: f32 = 0.01;
 
-/// The wall of the driver stations and all that is fixed to it begins here.
-const WALL_FROM_M: f32 = 8.25;
 /// The legs of the tower, which reach into the wall, are in here.
 const LEGS_FROM_M: Vec3 = Vec3::new(7.2, 0.04, 0.0);
 const LEGS_TO_M: Vec3 = Vec3::new(8.33, 1.11, 0.75);
@@ -55,50 +45,7 @@ const HOOK_TAPE_M: f32 = 0.0035;
 const TAPE_M: f32 = 0.0005;
 /// Tape that crosses other tape would otherwise flicker in and out of it.
 const TAPE_STEP_M: f32 = 0.0004;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Hub,
-    Tower,
-    Trench,
-    Wall,
-}
-
-/// Where a point of the field belongs: below `STRUCTURES`, one of them.
-fn place_of(corners: [Vec3; 3]) -> usize {
-    let p = (corners[0] + corners[1] + corners[2]) / 3.0;
-    let (x, z) = (p.x.abs(), p.z.abs());
-    let half = usize::from(p.x < 0.0);
-    let side = usize::from(p.z < 0.0);
-    let structure = |first: usize| first + half;
-    if x > 2.5 && x < 4.9 {
-        let corners = corners.map(|corner| corner.z.abs());
-        let reaches_in = corners.iter().any(|&z| z < BUMP_STARTS_M);
-        let is_side = corners.iter().all(|&z| z < HUB_SIDE_M);
-        if z < 0.8 && (reaches_in || is_side || p.y > BUMP_TOP_M) {
-            return structure(0);
-        }
-        let reaches_out = corners.iter().any(|&z| z > BUMP_ENDS_M);
-        if z > NEAR_TRENCH_M && reaches_out && (z < 4.0 || p.y > 0.55) {
-            return 4 + 2 * half + side;
-        }
-        if z < 4.0 {
-            return STRUCTURES + 2 * half + side;
-        }
-    }
-    if corners.iter().all(|corner| corner.x.abs() > WALL_FROM_M) {
-        return structure(8);
-    }
-    if x > 6.3 && p.y > 0.035 && z < 1.5 {
-        return tower_at(corners);
-    }
-    let along = if x < 4.2 { 0 } else { 1 };
-    STRUCTURES + 4 + 4 * along + 2 * half + side
-}
-
-fn tower_at(corners: [Vec3; 3]) -> usize {
-    2 + usize::from(corners[0].x < 0.0)
-}
+const RAIL_FROM_M: f32 = 4.0;
 
 /// The solid bodies of a mesh among the legs of the tower. Where the legs meet the wall, position
 /// alone does not tell the two apart.
@@ -147,15 +94,6 @@ impl Bodies {
     fn is_leg(&self, corners: [Vec3; 3]) -> bool {
         let body = self.corners.get(&corners[0].to_array().map(f32::to_bits));
         body.is_some_and(|&body| self.nearest[self.root(body)] < WALL_FROM_M)
-    }
-}
-
-fn kind_of(structure: usize) -> Kind {
-    match structure {
-        0..2 => Kind::Hub,
-        2..4 => Kind::Tower,
-        4..8 => Kind::Trench,
-        _ => Kind::Wall,
     }
 }
 
@@ -229,6 +167,8 @@ pub struct Part {
 }
 
 pub struct Structure {
+    /// Below `STRUCTURES`, as the light bake numbers the structures.
+    pub place: usize,
     pub kind: Kind,
     pub low: Vec3,
     pub high: Vec3,
@@ -257,6 +197,7 @@ impl Cutter {
             return;
         };
         let color = look::field_color(material.base_color);
+        let rail = look::rail_color(material.base_color);
         let tape = look::tape_color(material.base_color);
         let is_plate = !look::is_hook_tape(material.base_color);
         let is_glass = material.alpha_mode == AlphaMode::Blend;
@@ -280,11 +221,24 @@ impl Cutter {
             }
         }
 
+        let triangles: Vec<[usize; 3]> = indices
+            .iter()
+            .collect::<Vec<_>>()
+            .as_chunks::<3>()
+            .0
+            .to_vec();
+        let filled = if is_glass {
+            field_holes::Filled {
+                dropped: vec![false; triangles.len()],
+                caps: Vec::new(),
+            }
+        } else {
+            field_holes::fill(&positions, &triangles)
+        };
+
         // Nearly every vertex is used in one place only, so remembering the last one is enough.
         let mut copies = vec![(usize::MAX, 0u32); positions.len()];
-        let mut corners = indices.iter();
-        while let (Some(a), Some(b), Some(c)) = (corners.next(), corners.next(), corners.next()) {
-            let corners = [a, b, c];
+        for (&corners, _) in triangles.iter().zip(&filled.dropped).filter(|(_, d)| !**d) {
             let [a, b, c] = corners.map(|i| positions[i]);
             let highest = a.y.max(b.y).max(c.y);
             let corners_at = [a, b, c];
@@ -310,13 +264,31 @@ impl Cutter {
             } else {
                 place_of(corners_at)
             };
+            let on_rail = rail.is_some() && (a.z + b.z + c.z).abs() / 3.0 > RAIL_FROM_M;
+            let (key, color) = match rail {
+                Some(rail) if on_rail => (2 * place + 1, rail),
+                _ => (2 * place, color),
+            };
             let surface = &mut surfaces[place];
             for i in corners {
-                if copies[i].0 != place {
+                if copies[i].0 != key {
                     let normal = normal_to_field * Vec3::from(normals[i]);
-                    copies[i] = (place, surface.push(positions[i], normal, color, true));
+                    copies[i] = (key, surface.push(positions[i], normal, color, true));
                 }
                 surface.indices.push(copies[i].1);
+            }
+        }
+        for cap in filled.caps {
+            if cap.corners.iter().all(|corner| corner.y < CARPET_LAYER_M) {
+                continue;
+            }
+            let place = place_of(cap.corners);
+            let on_rail = rail.is_some() && cap.corners[0].z.abs() > RAIL_FROM_M;
+            let color = rail.filter(|_| on_rail).unwrap_or(color);
+            let surface = &mut surfaces[place];
+            for corner in cap.corners {
+                let index = surface.push(corner, cap.normal, color, true);
+                surface.indices.push(index);
             }
         }
     }
@@ -371,6 +343,7 @@ impl Cutter {
             };
             if place < STRUCTURES {
                 structures.push(Structure {
+                    place,
                     kind: kind_of(place),
                     low,
                     high,

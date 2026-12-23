@@ -44,6 +44,16 @@ pub fn ring_angle(led: usize) -> f32 {
     }
 }
 
+pub fn ring_radius_mm() -> f32 {
+    RING.iter()
+        .map(|&i| {
+            let [x, y, _] = position_mm(i);
+            x.hypot(y)
+        })
+        .sum::<f32>()
+        / RING.len() as f32
+}
+
 pub fn x_mm(led: usize) -> f32 {
     position_mm(led)[0]
 }
@@ -54,7 +64,7 @@ pub fn x_range_mm() -> (f32, f32) {
         .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
 }
 
-fn gap_mm(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn gap_mm(a: [f32; 3], b: [f32; 3]) -> f32 {
     let [dx, dy, dz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     (dx * dx + dy * dy + dz * dz).sqrt()
 }

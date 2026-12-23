@@ -24,6 +24,7 @@ const DRIVING_SHIFT: u32 = 24;
 const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
 const OPACITY_STEPS: f32 = 255.0;
+const LIGHT_STEPS: f32 = 63.0;
 
 /// Binds nothing, but has to be bindless for the robot's materials to stay so: otherwise each of
 /// them is drawn on its own, at twice the CPU time per frame.
@@ -74,7 +75,8 @@ struct Part {
     is_bumper: bool,
 }
 
-/// The alpha of an opaque material is free, so it carries how much of the robot shows.
+/// The alpha of an opaque material is free, so it carries how much of the robot shows. Its
+/// emissive color is unused, and carries the light where the robot stands.
 struct Paint {
     material: Handle<RobotMaterial>,
     alpha: f32,
@@ -88,6 +90,7 @@ pub struct RobotLooks {
     paints: Vec<Paint>,
     shown: Option<u32>,
     opacity: Option<u32>,
+    light: Option<[u32; 2]>,
     hidden: bool,
 }
 
@@ -155,15 +158,16 @@ impl RobotLooks {
         self.root = Some(parent);
         self.shown = None;
         self.opacity = None;
+        self.light = None;
     }
 
     pub fn is_loaded(&self) -> bool {
         self.root.is_some()
     }
 
-    /// How far the look is from parked to driving, or `None` to hide the robot, and how much of
-    /// it shows.
-    pub fn show(&mut self, driving: Option<f32>, opacity: f32, world: &mut World) {
+    /// How far the look is from parked to driving, or `None` to hide the robot, how much of it
+    /// shows, and how open to the sky it stands and how much key light reaches it.
+    pub fn show(&mut self, driving: Option<f32>, opacity: f32, light: [f32; 2], world: &mut World) {
         let Some(root) = self.root else {
             return;
         };
@@ -179,6 +183,7 @@ impl RobotLooks {
             return;
         };
         self.fade(opacity, world);
+        self.light(light, world);
         let steps = (driving * DRIVING_STEPS).round() as u32;
         if self.shown == Some(steps) {
             return;
@@ -189,6 +194,21 @@ impl RobotLooks {
             let bumper_bit = if part.is_bumper { IS_BUMPER } else { 0 };
             let tag = u32::from_le_bytes([r, g, b, 0]) | steps << DRIVING_SHIFT | bumper_bit;
             world.entity_mut(part.entity).insert(MeshTag::new(tag));
+        }
+    }
+
+    fn light(&mut self, light: [f32; 2], world: &mut World) {
+        let steps = light.map(|lit| (lit.clamp(0.0, 1.0) * LIGHT_STEPS).round() as u32);
+        if self.light == Some(steps) {
+            return;
+        }
+        self.light = Some(steps);
+        let [open, key] = steps.map(|step| step as f32 / LIGHT_STEPS);
+        let mut materials = world.resource_mut::<Assets<RobotMaterial>>();
+        for paint in &self.paints {
+            if let Some(mut material) = materials.get_mut(&paint.material) {
+                material.base.emissive = LinearRgba::rgb(open, key, 0.0);
+            }
         }
     }
 

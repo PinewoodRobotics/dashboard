@@ -4,7 +4,9 @@ use super::backend::{LedBackend, Pacing, Scene, backend_for};
 use super::input::{FLAG_LED_OVERRIDE, INPUT_LEN, InputLayout, StatusBoard, page};
 use super::report::{ALIASED_BYTE, OutReport, aliases_input_report, led_release, next_token};
 use crate::dash::{DriveState, Link};
-use crate::stick_led::{RobotMotion, StickControls, StickInput, StickLedEngine, StickRole};
+use crate::stick_led::{
+    RobotMotion, StickControls, StickInput, StickLedEngine, StickPhase, StickRole,
+};
 
 /// One opened stick. Reads never wait; a write may block briefly on some platforms.
 pub trait Transport {
@@ -417,18 +419,21 @@ impl<T: Transport> Session<T> {
             controls: self.controls,
         });
         let still = self.engine.still();
+        let settling = self.engine.settling();
+        let enabled = robot.enabled && self.engine.phase() != StickPhase::Waiting;
         let Some(backend) = &mut self.backend else {
             return;
         };
         let reports = backend.tick(&Scene {
             now_s: now,
-            enabled: robot.enabled,
+            enabled,
             drive: robot.drive,
             animated: &animated,
             still: &still,
+            settling,
         });
-        let pacing = Pacing::of(robot.enabled, robot.drive);
-        self.track_pace(now, pacing, robot, !reports.is_empty());
+        let pacing = Pacing::of(enabled, robot.drive, settling);
+        self.track_pace(now, pacing, robot, enabled, !reports.is_empty());
         if !reports.is_empty() {
             if self.confirm.is_none() && !self.confirmed {
                 self.confirm = Some(Confirm {
@@ -443,7 +448,14 @@ impl<T: Transport> Session<T> {
         self.check_confirm(now);
     }
 
-    fn track_pace(&mut self, now: f64, pacing: Pacing, robot: &RobotFeed, sent: bool) {
+    fn track_pace(
+        &mut self,
+        now: f64,
+        pacing: Pacing,
+        robot: &RobotFeed,
+        enabled: bool,
+        sent: bool,
+    ) {
         match &mut self.pace {
             Some(p) if p.pacing == pacing => p.frames += u32::from(sent),
             last => {
@@ -461,10 +473,10 @@ impl<T: Transport> Session<T> {
                     frames: u32::from(sent),
                 });
                 let state = robot.drive.map_or("no state", DriveState::name);
-                let enabled = if robot.enabled {
-                    "enabled"
-                } else {
-                    "not enabled"
+                let enabled = match (robot.enabled, enabled) {
+                    (true, true) => "enabled",
+                    (true, false) => "enabled but the link is down",
+                    (false, _) => "not enabled",
                 };
                 self.notes.push(format!(
                     "{state}, {enabled}: {}{}",
@@ -690,14 +702,35 @@ mod tests {
             }
         }
 
+        fn step(&mut self) {
+            self.s.transport.emit();
+            self.s.poll(self.t, &self.robot, self.leds_on);
+            self.log.extend(self.s.take_notes());
+            self.t += 0.005;
+        }
+
         fn run(&mut self, seconds: f64) {
             let end = self.t + seconds;
             while self.t < end {
-                self.s.transport.emit();
-                self.s.poll(self.t, &self.robot, self.leds_on);
-                self.log.extend(self.s.take_notes());
-                self.t += 0.005;
+                self.step();
             }
+        }
+
+        /// Each whole frame written in the next `seconds`, at the time its last report went out.
+        fn frames(&mut self, seconds: f64) -> Vec<(f64, Vec<OutReport>)> {
+            let end = self.t + seconds;
+            let mut out = Vec::new();
+            while self.t < end {
+                let (at, before) = (self.t, self.s.transport.reports.len());
+                self.step();
+                let reports = &self.s.transport.reports;
+                for n in before..reports.len() {
+                    if reports[n][2] == LED_SET && reports[n][3] & 0x20 != 0 {
+                        out.push((at, reports[n - 2..=n].to_vec()));
+                    }
+                }
+            }
+            out
         }
 
         fn written(&self) -> &[(u8, u8)] {
@@ -957,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn a_takeover_from_fsd_sends_the_still_green_frame_first() {
+    fn a_takeover_from_fsd_waves_green_in_from_the_same_tick() {
         let mut b = Bench::new(FakeStick::f2(4));
         b.robot.drive = Some(DriveState::Fsd);
         b.robot.enabled = true;
@@ -971,24 +1004,165 @@ mod tests {
         b.s.transport.emit();
         b.s.poll(b.t, &b.robot, true);
         let before = b.s.transport.reports.len();
+        let fsd = b.s.transport.reports[before - 3..before].to_vec();
         b.robot.drive = Some(DriveState::Human);
         b.s.transport.emit();
         b.s.poll(b.t, &b.robot, true);
-        b.run(0.3);
-        let after = &b.s.transport.reports[before..];
-        assert!(after.len() >= 3);
+        b.run(1.5);
         let green = crate::stick_led::device_rgb(
             crate::stick_led::tuning::green().at_level(crate::stick_led::tuning::HUMAN_LEVEL),
         );
-        let frame = crate::flightstick::report::led_frame(
+        let green = crate::flightstick::report::led_frame(
             &[green; crate::stick_led::LED_COUNT],
             crate::flightstick::backend::TTL,
         );
-        assert_eq!(
-            after[..3],
-            frame,
-            "the first frame after the takeover is the still green"
+        let after: Vec<_> = b.s.transport.reports[before..].chunks(3).collect();
+        assert_ne!(
+            after[0], fsd,
+            "the first frame after the takeover already moves"
         );
-        assert!(after.chunks(3).all(|f| f == frame), "and it stays still");
+        assert_ne!(after[0], green, "and is not a cut to green");
+        let done = after.iter().position(|f| *f == green).unwrap();
+        assert!((15..=20).contains(&done), "{done} frames of the wave");
+        assert!(after[..done].windows(2).all(|w| w[0] != w[1]));
+        assert!(
+            after[done..].iter().all(|f| *f == green),
+            "then the still green"
+        );
+        assert!(after.len() - done <= 3, "and only the refresh");
+        assert!(b.logged("HUMAN, enabled: the change of state at 30 Hz"));
+        assert!(b.logged("HUMAN, enabled: the still look on change and every 500 ms"));
+    }
+
+    fn green_frame() -> Vec<OutReport> {
+        use crate::stick_led::{LED_COUNT, device_rgb, tuning};
+        let green = device_rgb(tuning::green().at_level(tuning::HUMAN_LEVEL));
+        crate::flightstick::report::led_frame(&[green; LED_COUNT], crate::flightstick::backend::TTL)
+            .to_vec()
+    }
+
+    fn assert_within_the_firmware_rates(frames: &[(f64, Vec<OutReport>)]) {
+        for (n, &(t, _)) in frames.iter().enumerate() {
+            let in_a_second = frames[n..].iter().take_while(|f| f.0 < t + 1.0).count();
+            assert!(
+                in_a_second <= 31,
+                "{in_a_second} frames in the second from {t}"
+            );
+        }
+        for w in frames.windows(3) {
+            assert!(
+                w[2].0 - w[0].0 >= 1.0 / 50.0,
+                "{:?}",
+                [w[0].0, w[1].0, w[2].0]
+            );
+        }
+        for w in frames.windows(2) {
+            assert!(
+                w[0].1 != w[1].1
+                    || w[1].0 - w[0].0 >= crate::flightstick::backend::rates::REFRESH_S - 0.01,
+                "an unchanged frame resent at {}",
+                w[1].0
+            );
+        }
+    }
+
+    fn count_in(frames: &[(f64, Vec<OutReport>)], from: f64, to: f64) -> usize {
+        frames.iter().filter(|f| (from..to).contains(&f.0)).count()
+    }
+
+    #[test]
+    fn a_link_lost_while_enabled_spins_at_30_hz_then_connects_again() {
+        for drive in [DriveState::Human, DriveState::Fsd, DriveState::Auto] {
+            let name = drive.name();
+            let mut b = Bench::new(FakeStick::f2(4));
+            b.robot.drive = Some(drive);
+            b.robot.enabled = true;
+            b.run(4.0);
+
+            let lost_at = b.t;
+            b.robot.link = Link::NoLink;
+            let lost = b.frames(3.0);
+            assert!(lost[0].0 - lost_at < 0.02, "{name}: moves at once");
+            let spinning = count_in(&lost, lost_at + 1.0, lost_at + 3.0);
+            assert!(
+                (58..=61).contains(&spinning),
+                "{name}: {spinning} frames in 2 s"
+            );
+            assert!(
+                lost.windows(2).all(|w| w[0].1 != w[1].1),
+                "{name}: the spinner, not a still ring"
+            );
+            assert_within_the_firmware_rates(&lost);
+            assert!(
+                b.logged(&format!(
+                    "{name}, enabled but the link is down: animating at 30 Hz"
+                )),
+                "{name}: {:?}",
+                b.log
+            );
+
+            let back_at = b.t;
+            b.robot.link = Link::Live;
+            let back = b.frames(4.0);
+            assert!(back[0].0 - back_at < 0.02, "{name}: connects at once");
+            assert_ne!(back[0].1, lost.last().unwrap().1);
+            assert_within_the_firmware_rates(&back);
+            if drive == DriveState::Human {
+                let green = green_frame();
+                let done = back.iter().position(|f| f.1 == green).unwrap();
+                let took = back[done].0 - back_at;
+                assert!(took <= 2.0, "{name}: green after {took} s");
+                let white = |frame: &[OutReport]| {
+                    frame.iter().any(|r| {
+                        r[5..5 + 3 * usize::from(r[4] & 0x0F)]
+                            .chunks(3)
+                            .any(|c| c.iter().all(|&v| v >= 40))
+                    })
+                };
+                assert!(
+                    back[..done].iter().any(|f| white(&f.1)),
+                    "{name}: the white grows before the green"
+                );
+                assert!(
+                    done as f64 >= took * 30.0 * 0.85,
+                    "{name}: the connect sequence at 30 Hz, {done} frames in {took} s"
+                );
+                assert!(
+                    back[done..].iter().all(|f| f.1 == green),
+                    "{name}: stays green"
+                );
+                assert!(back.len() - done <= 2 + (4.0 - took) as usize * 2);
+            } else {
+                let self_driving = count_in(&back, back_at + 2.0, back_at + 4.0);
+                assert!(
+                    (38..=41).contains(&self_driving),
+                    "{name}: {self_driving} frames in 2 s"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stale_link_while_enabled_holds_green_through_the_grace_then_spins() {
+        let mut b = Bench::new(FakeStick::f2(4));
+        b.robot.drive = Some(DriveState::Human);
+        b.robot.enabled = true;
+        b.run(4.0);
+        let at = b.t;
+        b.robot.link = Link::Stale;
+        let frames = b.frames(3.0);
+        let grace = crate::stick_led::tuning::STALE_GRACE_S;
+        let held: Vec<_> = frames.iter().filter(|f| f.0 < at + grace - 0.01).collect();
+        assert!(
+            held.len() <= 2 && held.iter().all(|f| f.1 == green_frame()),
+            "{held:?}"
+        );
+        let first_spin = frames.iter().find(|f| f.1 != green_frame()).unwrap().0;
+        assert!(
+            (0.0..0.03).contains(&(first_spin - at - grace)),
+            "spins at {first_spin}"
+        );
+        assert!((28..=31).contains(&count_in(&frames, at + 2.0, at + 3.0)));
+        assert_within_the_firmware_rates(&frames);
     }
 }

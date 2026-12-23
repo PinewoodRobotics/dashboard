@@ -1,9 +1,10 @@
 use std::array;
+use std::f32::consts::PI;
 
 use super::color::Rgb;
 use super::geometry::{LED_COUNT, RING, TWIST_LEFT, TWIST_RIGHT, button_leds};
 use super::looks::{
-    self, Front, Wipe, comet, dark, lobe, ramp, ring_offset, ring_position, smooth, wrap_pi,
+    self, Front, Wave, Wipe, comet, dark, lobe, ramp, ring_offset, ring_position, smooth, wrap_pi,
 };
 use super::tuning as k;
 use crate::dash::wire::DashMotion;
@@ -145,12 +146,26 @@ impl StickLedEngine {
         self.compose(now, input)
     }
 
-    /// The settled look of the state the last tick reached, with nothing moving: no animation,
-    /// no stick, button or motion highlights and no transition. A change of state is a cut.
+    /// The state the last tick reached with nothing moving but a change of state settling in: no
+    /// stick, button or motion highlights, and once [`Self::settling`] ends, the settled look.
+    /// While waiting for the robot there is nothing to hold still: it is the spinner.
     pub fn still(&self) -> StickLeds {
-        match self.phase {
-            Phase::Start | Phase::Waiting(_) => looks::waiting_still(),
-            Phase::Boot(_) | Phase::Showing(_) => self.look.still(),
+        let now = self.last_now.unwrap_or(0.0);
+        let f = match &self.phase {
+            Phase::Start => dark(),
+            Phase::Waiting(w) => w.frame(now),
+            Phase::Boot(b) => b.frame(now),
+            Phase::Showing(s) => s.still(now),
+        };
+        f.map(Rgb::clamped)
+    }
+
+    /// A change of state, or the connect sequence, is still playing out.
+    pub fn settling(&self) -> bool {
+        match &self.phase {
+            Phase::Boot(_) => true,
+            Phase::Showing(s) => s.transition != Transition::Settled,
+            Phase::Start | Phase::Waiting(_) => false,
         }
     }
 
@@ -253,7 +268,9 @@ impl StickLedEngine {
                 })
             }
             Phase::Boot(_) => return,
-            Phase::Showing(s) if s.look != look => Phase::Showing(s.change(now, look)),
+            Phase::Showing(s) if s.look != look => {
+                Phase::Showing(s.change(now, look, wave_from(&input.controls)))
+            }
             Phase::Showing(s)
                 if s.transition != Transition::Settled
                     && now - s.entered >= s.transition.duration() =>
@@ -358,6 +375,18 @@ impl StickLedEngine {
             }
         }
         h
+    }
+}
+
+fn wave_from(controls: &StickControls) -> f32 {
+    let [x, y] = controls.push();
+    let twist = controls.twist();
+    if x.hypot(y) > k::PUSH_DEADBAND {
+        y.atan2(x)
+    } else if twist.abs() > k::TWIST_DEADBAND {
+        if twist > 0.0 { 0.0 } else { PI }
+    } else {
+        -PI / 2.0
     }
 }
 
@@ -497,10 +526,10 @@ impl Look {
         }
     }
 
-    fn entry(self, from: Look) -> Transition {
+    fn entry(self, from: Look, toward: f32) -> Transition {
         match (from, self) {
             (_, Look::Estop) => Transition::Settled,
-            (a, Look::Human) if a.is_ai() => Transition::ThroughBlack,
+            (_, Look::Human) => Transition::Wave(Wave::from_ring(toward)),
             (a, b) if a.is_ai() && b.is_ai() => Transition::Wipe(Wipe::spread()),
             (_, b) if b.is_ai() => Transition::Wipe(Wipe::grow()),
             (_, Look::Off) => Transition::Wipe(Wipe::timed(
@@ -524,25 +553,16 @@ enum Transition {
     Settled,
     Fade(f64),
     Wipe(Wipe),
-    /// Collapses into the base to black, holds dark, then spreads the new look out.
-    ThroughBlack,
+    Wave(Wave),
 }
 
 impl Transition {
-    fn leave_ai_out() -> Wipe {
-        Wipe::timed(Front::In, k::LEAVE_AI_OUT_S, k::SPREAD_EDGE_MM)
-    }
-
-    fn leave_ai_in() -> Wipe {
-        Wipe::timed(Front::Out, k::LEAVE_AI_IN_S, k::SPREAD_EDGE_MM)
-    }
-
     fn duration(self) -> f64 {
         match self {
             Transition::Settled => 0.0,
             Transition::Fade(dur) => dur,
             Transition::Wipe(w) => w.duration(),
-            Transition::ThroughBlack => k::LEAVE_AI_OUT_S + k::LEAVE_AI_DARK_S + k::LEAVE_AI_IN_S,
+            Transition::Wave(w) => w.duration(),
         }
     }
 
@@ -554,14 +574,7 @@ impl Transition {
                 array::from_fn(|i| from[i].mix(to[i], t))
             }
             Transition::Wipe(w) => w.apply(age, from, to),
-            Transition::ThroughBlack => {
-                let into = age - k::LEAVE_AI_OUT_S - k::LEAVE_AI_DARK_S;
-                if into < 0.0 {
-                    Self::leave_ai_out().apply(age, from, &dark())
-                } else {
-                    Self::leave_ai_in().apply(into, &dark(), to)
-                }
-            }
+            Transition::Wave(w) => w.apply(age, from, to),
         }
     }
 
@@ -570,14 +583,7 @@ impl Transition {
             Transition::Settled => to,
             Transition::Fade(dur) => from.lerp(to, smooth((age / dur) as f32)),
             Transition::Wipe(w) => from.lerp(to, w.progress(age)),
-            Transition::ThroughBlack => {
-                let into = age - k::LEAVE_AI_OUT_S - k::LEAVE_AI_DARK_S;
-                if into < 0.0 {
-                    from.lerp(Gains::NONE, smooth((age / k::LEAVE_AI_OUT_S) as f32))
-                } else {
-                    Gains::NONE.lerp(to, smooth((into / k::LEAVE_AI_IN_S) as f32))
-                }
-            }
+            Transition::Wave(w) => from.lerp(to, w.progress(age)),
         }
     }
 }
@@ -623,8 +629,15 @@ impl Showing {
     }
 
     fn base(&self, now: f64) -> StickLeds {
+        self.over(now, self.look.frame(now - self.entered))
+    }
+
+    fn still(&self, now: f64) -> StickLeds {
+        self.over(now, self.look.still())
+    }
+
+    fn over(&self, now: f64, target: StickLeds) -> StickLeds {
         let age = now - self.entered;
-        let target = self.look.frame(age);
         match self.transition {
             Transition::Settled => target,
             t if age >= t.duration() => target,
@@ -644,8 +657,8 @@ impl Showing {
         }
     }
 
-    fn change(&self, now: f64, to: Look) -> Showing {
-        let transition = to.entry(self.look);
+    fn change(&self, now: f64, to: Look, toward: f32) -> Showing {
+        let transition = to.entry(self.look, toward);
         let from = if transition == Transition::Settled {
             Source::Frozen(Box::new(dark()))
         } else if self.live_sources() < MAX_LIVE_SOURCES {

@@ -4,8 +4,8 @@ use std::f32::consts::{PI, TAU};
 use super::color::Rgb;
 use super::engine::StickLeds;
 use super::geometry::{
-    self, GRIP_LOOP, LED_COUNT, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm,
-    grip_loop_offset, ring_angle, x_mm,
+    self, GRIP_LOOP, LED_COUNT, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm, gap_mm,
+    grip_loop_offset, position_mm, ring_angle, x_mm,
 };
 use super::tuning as k;
 
@@ -57,14 +57,6 @@ pub fn auto(age: f64) -> StickLeds {
         blue.mix(crest_blue, crest)
             .at_level(k::AUTO_LEVEL + (1.0 - k::AUTO_LEVEL) * crest)
     })
-}
-
-pub fn waiting_still() -> StickLeds {
-    let mut f = dark();
-    for i in RING {
-        f[i] = Rgb::WHITE.at_level(k::STILL_WAITING_LEVEL);
-    }
-    f
 }
 
 pub fn estop_still() -> StickLeds {
@@ -341,6 +333,65 @@ impl Wipe {
 
     pub fn progress(self, age: f64) -> f32 {
         smooth(((age - self.color_start()) / self.sweep_s()) as f32)
+    }
+}
+
+/// One look replacing another as a wave across the base from a point on the ring, then up the
+/// grip, over [`k::WAVE_S`]. The nearest LEDs change on the first frame; ahead of the front the
+/// old look goes dark first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wave {
+    origin: [f32; 3],
+    mm_per_s: f32,
+}
+
+impl Wave {
+    /// `dir` as [`ring_angle`] measures it.
+    pub fn from_ring(dir: f32) -> Wave {
+        let r = geometry::ring_radius_mm();
+        let origin = [r * dir.cos(), r * dir.sin(), 0.0];
+        let wave = Wave {
+            origin,
+            mm_per_s: 0.0,
+        };
+        let reach = (0..LED_COUNT).map(|i| wave.mm(i)).fold(0.0, f32::max);
+        Wave {
+            origin,
+            mm_per_s: (reach + k::WAVE_EDGE_MM - k::WAVE_HEAD_START_MM) / k::WAVE_S as f32,
+        }
+    }
+
+    pub fn duration(self) -> f64 {
+        k::WAVE_S
+    }
+
+    /// The grip climbs by height alone, so its loop fills evenly however the base was crossed.
+    fn mm(self, led: usize) -> f32 {
+        let at = position_mm(led);
+        if GRIP_LOOP.contains(&led) {
+            self.origin[0].hypot(self.origin[1]).hypot(at[2])
+        } else {
+            gap_mm(self.origin, at)
+        }
+    }
+
+    fn past_mm(self, age: f64, led: usize) -> f32 {
+        k::WAVE_HEAD_START_MM + age.max(0.0) as f32 * self.mm_per_s - self.mm(led)
+    }
+
+    pub fn apply(self, age: f64, from: &StickLeds, to: &StickLeds) -> StickLeds {
+        let fade = k::WAVE_FADE_DEPTH * smooth((age / k::WAVE_FADE_S) as f32);
+        array::from_fn(|i| {
+            let past = self.past_mm(age, i);
+            let dark = smooth((past + k::WAVE_DARK_MM) / k::WAVE_DARK_MM).max(fade);
+            from[i]
+                .mix(Rgb::BLACK, dark)
+                .mix(to[i], smooth(past / k::WAVE_EDGE_MM))
+        })
+    }
+
+    pub fn progress(self, age: f64) -> f32 {
+        smooth((age / k::WAVE_S) as f32)
     }
 }
 

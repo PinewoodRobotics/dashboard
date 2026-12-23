@@ -33,11 +33,11 @@ started again; if it or the models are missing, a small note says so and the res
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by
   `crates/app/src/chime.rs` (NSSound on macOS, PlaySound on Windows); `--mute` turns it off and
   `cargo run -p dash-core --example chime_wav -- DIR` writes both as WAV files.
-- **Models** are not in git. The default is the lighter set, `models/light/robot-close.glb` (parked
-  or near), `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`. A packaged build looks
-  for the same three files in `models` beside the executable, or in the app's `Contents/Resources/models`,
-  before `models/light`. `PWRUP_MODELS=original`, or no light set, uses comp-godot's merged
-  originals; `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
+- **Models** are not in git. The set is `models/light/robot-close.glb` (parked or near),
+  `robot-drive.glb` (camera farther than 2.5 m) and `field.glb`; the robot is the team's 2026 robot
+  as it ran at CalGames. A packaged build looks for the same three files in `models` beside the
+  executable, or in the app's `Contents/Resources/models`, before `models/light`.
+  `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` name any other file.
 - **Displays**: each window covers the display of exactly its size, or the one Settings > Visual's
   HUD Display and Touchscreen Display name. `--hud-display=N` (counting from 1) or
   `--hud-display=NAME` (part of the display's name, e.g. `sidecar` for an iPad) puts the HUD on
@@ -50,9 +50,15 @@ started again; if it or the models are missing, a small note says so and the res
   (interface_version 3 or later) have been seen. It runs one `stick_led` engine per stick: the
   stick whose USB serial is `sticks.rotation_serial` in the settings is the rotation stick, any
   other drives. While the robot is not enabled the animation goes out at 30 Hz, and at 20 Hz
-  while it drives itself (AUTO, FSD). In HUMAN and the other enabled states only the still look
-  of the state goes out, on the tick the state changes and every 500 ms, so the LED traffic
-  costs the driver's input almost nothing; a takeover cuts straight to it. The rates are in
+  while it drives itself (AUTO, FSD). In HUMAN and the other enabled states a change of state
+  plays out at 30 Hz from the tick it happens, without the stick and button highlights, and then
+  only the still look goes out, every 500 ms, so the LED traffic costs the driver's input almost
+  nothing. Entering HUMAN (enabling, a takeover, AUTO to teleop) sends green in a 0.6 s wave
+  from where the stick is pushed, or else the side in front of the driver, across the base and
+  up the grip, with the old look going dark just ahead of it. A held drive state does not count
+  as enabled once the link is down (at once for no link, after the 1 s grace for a stale one):
+  the waiting spinner goes out at 30 Hz, and the connect sequence plays when the link is back.
+  The rates are in
   `flightstick::backend::rates`. Frames carry a 2 s TTL and LED_RELEASE goes out on
   quit, so the stock lights return either way. `--no-stick-leds` or the Visual app's Flightstick
   LEDs switch turns it off. `--stick-viewer[=SECONDS]` prints the axes and pressed buttons of
@@ -148,9 +154,9 @@ path-overview GIFs or `apps/comp-godot/data`:
   prerelease and move its tag to the pushed commit.
 
 CI gets the models from the
-[comp-gpui-models-v1](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v1)
-release (`gh release download comp-gpui-models-v1 -D models/light` fetches them for a checkout).
-New models go in a new release, `comp-gpui-models-v2` with the same three file names, and
+[comp-gpui-models-v2](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v2)
+release (`gh release download comp-gpui-models-v2 -D models/light` fetches them for a checkout).
+New models go in a new release, `comp-gpui-models-v3` with the same three file names, and
 `MODELS_TAG` in the workflow then names it. The Windows zips are built and packaged in CI but not
 run there.
 
@@ -167,7 +173,6 @@ run there.
 | `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages, for the spike shell and the renderer examples; neither the dashboard nor the renderer library depends on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
-| `tools/models` | Decodes the Draco-compressed `Robot-Full.glb` for Godot |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased`, and builds the shaders once, on a background thread from launch, for all windows |
 | `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)) |
 | `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s, and the platform starts that shader build |
@@ -176,8 +181,6 @@ run there.
 
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
-# Robot-Full.glb requires KHR_draco_mesh_compression, which Godot's GLTFDocument cannot read.
-(cd tools/models && npm ci && node decode.mjs)        # -> models/Robot-Full.glb (156 MiB, not in git)
 cargo build --release -p host -p godot-bridge -p godot-launch-hook
 target/release/host                                    # spike layout: robot view, minimap inset, drawer
 target/release/host --kiosk                            # robot view at exactly 1920x515 device px
@@ -189,11 +192,9 @@ directory (`target/debug` for a debug host, `target/release` for a release one) 
 `godot/bin/` before launching Godot, so build them with the same profile as the host. It runs
 Godot's import pass when the project's scripts are newer than its class cache.
 
-Models default to `models/Robot-Full.glb` and `../comp/cad-assets/field-2026.glb`, loaded at
-runtime with GLTFDocument (the field's staged Fuel nodes are dropped, as in the web minimap).
-`PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` point elsewhere, for example at comp-godot's merged
-build (`apps/comp-godot/tools/assets/build_models.mjs`, which writes
-`apps/comp-godot/assets/models/{robot,field}.glb`). `GODOT_BIN` overrides
+Models default to `models/light/robot-close.glb` and `../comp/cad-assets/field-2026.glb`, loaded
+at runtime with GLTFDocument (the field's staged Fuel nodes are dropped, as in the web minimap).
+`PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` point elsewhere. `GODOT_BIN` overrides
 `/opt/homebrew/bin/godot`, `PWRUP_GODOT_ARGS` passes extra producer flags such as
 `--max-ahead N`, and `GODOT_ARGS` passes engine flags such as `--gpu-validation`.
 
@@ -245,7 +246,7 @@ the overlay over the last two thirds of 34 s runs.
 With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GPU ms read
 20 to 23 because a tick that draws both views fences both.
 
-- *raw*: `Robot-Full.glb` decoded by `tools/models` (2929 mesh instances, 3221 surfaces,
+- *raw*: the earlier robot's `Robot-Full.glb`, decoded from Draco (2929 mesh instances, 3221 surfaces,
   13.0 M triangles) and `field-2026.glb` (2473 instances, 2511 surfaces, 4.0 M triangles after
   dropping Fuel). *merged*: the same triangles joined per rig node and material by comp-godot's
   `build_models.mjs` (robot 7 instances / 127 surfaces, field 1 / 27).
@@ -273,8 +274,8 @@ With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GP
 
 ```sh
 cargo build --release -p host -p renderer
-export PWRUP_ROBOT_GLB=$PWD/../comp-godot/assets/models/robot.glb   # merged models, see Running
-export PWRUP_FIELD_GLB=$PWD/../comp-godot/assets/models/field.glb
+export PWRUP_ROBOT_GLB=$PWD/models/light/robot-close.glb
+export PWRUP_FIELD_GLB=$PWD/models/light/field.glb
 target/release/host --renderer bevy                    # Godot stays the default
 cargo test --release -p renderer                       # shared slots, colors, resize; needs a GPU
 cargo run --release -p renderer --example fake_host -- robot 1920x515 120 8 robot.png \
@@ -356,13 +357,29 @@ color. It is drawn from two messages, `Drive` (mode, alliance, pose) and `Planne
 host sends with `Bridge3d::set_drive` and `set_planned_path`. `drive-sim` feeds them in the spike
 shell, `crates/app/src/robot3d.rs` in the dashboard.
 
-- The dark driving look is computed in `look.wesl` and drawn without tone mapping, so a color in the
-  code is that color on the screen. `look.rs` holds the palette, `camera-rig`'s settings the cameras
-  and the path colors.
+- The look is matte clay: `look.wesl` lights every surface with one strong, high key light from the
+  side of the field, a dimmer sky and a faint light from the far side, adds it up linear and rolls
+  bright highlights off to white, so a color in the code is close to that color on the screen.
+  Across the carpet beyond 8 m from the camera everything fades into a dark gradient behind the
+  field, so far walls recede and the floor has no hard edge. `look.rs` holds the palette: light warm
+  grays for structures, quieter gray guardrails, team colors, and the robot's driving colors: its
+  own CAD colors at 60% chroma between a dark and a light end, and the bumper in the display brand
+  green #70CD35, which shows exactly on its lit top. Parked, the robot wears its CAD colors under the
+  same light. Other robots are near-black pucks with bumpers in the field's red and blue. `camera-rig`'s settings hold the
+  cameras and the path colors, which `path_line.wesl` calms a little.
 - A hub, tower, trench or wall fades out as a whole when it blocks the robot, goes down to 12% when
-  it stands over the path, and is gone before the camera swings through it. `field_parts.rs` finds
-  them by position, so it fits the 2026 field only.
-- `field-contact-shadow.png`, the darker carpet beside structures, is baked from the 2026 field too.
+  it stands over the path, and is gone before the camera swings through it. A faded structure takes
+  the color behind it instead of its own, and clear panels draw only their front surface, so neither
+  shows as a pale sheet. `field_parts.rs` finds them by position (`field_places.rs`), so it fits the
+  2026 field only. `field_holes.rs` fills bolt holes and drops bolt heads on flat panels as the field
+  loads, which would otherwise show as rows of dark specks.
+- `field-light.png` and `field-light-floor.png` hold how much sky and key light reaches each place
+  on the field, which gives the soft shade beside and under structures. For the carpet they also
+  hold the light without the structure that shades it most, named in `field-light-floor-caster.png`,
+  so the shade of a structure fades out with it. The robot takes its light from the carpet under it.
+  They are baked from the 2026 field by
+  `cargo run --release -p renderer --example bake_field_light -- models/light/field.glb` in about a
+  minute and a half, and have to be baked again when the field model or the key light changes.
 - The path is 0.70 m wide and narrows as it fades out at its far end.
   It starts where the robot covers both corners of its square end, and narrower if the robot is
   beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next in about 0.15 s;
@@ -774,7 +791,7 @@ All commands run in PowerShell from `apps\comp-gpui`.
 4. **Godot views.**
 
    ```powershell
-   cd tools\models; npm ci; node decode.mjs; cd ..\..
+   gh release download comp-gpui-models-v2 -D models\light
    cargo run --release -p host
    ```
 
