@@ -24,6 +24,12 @@ const BACK_WITHIN_S: f64 = 1.0;
 const FIELD_MARGIN_M: f64 = 3.0;
 const MIDDLE_EVERY_M: f64 = 0.1;
 const MOST_STEP_M: f64 = 3.0;
+/// A point this near the robot that moves this far sideways from one frame to the next is a jump
+/// anyone watching sees, and jumps closer together than `SEEN_TOGETHER_S` are seen as one.
+const SEEN_WITHIN_M: f64 = 3.0;
+const SEEN_M: f64 = 0.15;
+const SEEN_BIG_M: f64 = 0.3;
+const SEEN_TOGETHER_S: f64 = 0.25;
 
 struct Frame {
     t: f64,
@@ -36,6 +42,8 @@ struct Frame {
     /// The area of the triangles that are drawn inside out, in square meters.
     flipped_m2: f64,
     detached: Option<f64>,
+    /// The share of the first `SEEN_WITHIN_M` of the path that is not drawn.
+    hidden: Option<f64>,
     middle: Vec<Point>,
     raw: Vec<Point>,
     valid: bool,
@@ -158,6 +166,7 @@ fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
             flipped: false,
             flipped_m2: 0.0,
             detached: None,
+            hidden: None,
             middle: Vec::new(),
             valid: robot_at.is_some_and(|at| ahead(&plausible(&raw), at) >= SHOWN_M),
             raw,
@@ -193,7 +202,9 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
         panic!("indices");
     };
     let positions = displayed(ribbon, mesh);
-    let (start, end) = (ribbon.start.unwrap_or(0.0), ribbon.end());
+    let (start, end) = (ribbon.start.unwrap_or(0.0), shown_end(ribbon));
+    let whole = (ribbon.end() - start).min(SEEN_WITHIN_M);
+    frame.hidden = (whole > 0.0).then(|| (whole - (end - start).min(SEEN_WITHIN_M)) / whole);
     let shown = |v: u32| (start - 1e-6..=end + 1e-6).contains(&f64::from(uvs[v as usize][0]));
     let (mut one_way, mut other_way) = ((0, 0.0), (0, 0.0));
     for triangle in indices.chunks(3).filter(|t| t.iter().all(|&v| shown(v))) {
@@ -235,6 +246,10 @@ fn look_at(frame: &mut Frame, ribbon: &Ribbon, mesh: &Mesh, pose: Option<Pose>) 
     if let (Some(pose), Some(&first)) = (pose, frame.middle.first()) {
         frame.detached = Some(pose.distance_to(first));
     }
+}
+
+fn shown_end(ribbon: &Ribbon) -> f64 {
+    ribbon.end()
 }
 
 fn displayed(_ribbon: &Ribbon, mesh: &Mesh) -> Vec<Point> {
@@ -330,6 +345,32 @@ fn percentile(values: &[f64], share: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * share).round() as usize]
 }
 
+struct Seen {
+    least: f64,
+    last: f64,
+    events: Vec<f64>,
+}
+
+impl Seen {
+    fn new(least: f64) -> Self {
+        Self {
+            least,
+            last: f64::NEG_INFINITY,
+            events: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, t: f64, jump: f64) {
+        if jump <= self.least {
+            return;
+        }
+        if t - self.last > SEEN_TOGETHER_S {
+            self.events.push(t);
+        }
+        self.last = t;
+    }
+}
+
 fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let fps = 1.0 / (frames[1].t - frames[0].t);
     let back = |s: f64| (s * fps).round() as usize;
@@ -339,12 +380,23 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let detached: Vec<f64> = shown.iter().filter_map(|f| f.detached).collect();
 
     let (mut near, mut far) = (Vec::new(), Vec::new());
+    let mut seen = [Seen::new(SEEN_M), Seen::new(SEEN_BIG_M)];
+    let mut compared_s = 0.0;
+    let within = (SEEN_WITHIN_M / MIDDLE_EVERY_M).round() as usize + 1;
     for pair in frames.windows(2) {
         let [a, b] = [&pair[0], &pair[1]];
         if a.share < 0.5 || b.share < 0.5 || a.middle.len() < 2 || b.middle.len() < 2 {
             continue;
         }
+        compared_s += b.t - a.t;
         let jumps: Vec<f64> = b.middle.iter().map(|&p| to_line(p, &a.middle)).collect();
+        let close = jumps
+            .iter()
+            .take(within.min(a.middle.len()))
+            .fold(0.0, |m: f64, &j| m.max(j));
+        for seen in &mut seen {
+            seen.add(b.t, close);
+        }
         near.push(jumps.iter().take(11).fold(0.0, |m: f64, &j| m.max(j)));
         if events && near[near.len() - 1] > 0.15 {
             println!("near jump at {:.2} s: {:.2} m", b.t, near[near.len() - 1]);
@@ -454,12 +506,34 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
         }
     }
 
+    if events {
+        for t in &seen[0].events {
+            println!("seen jump at {t:.2} s");
+        }
+    }
+    let hidden: Vec<f64> = frames.iter().filter_map(|f| f.hidden).collect();
+    let per_minute = |seen: &Seen| {
+        format!(
+            "{:.1}",
+            seen.events.len() as f64 / (compared_s / 60.0).max(1e-9)
+        )
+    };
+
     let cpu: Vec<f64> = frames.iter().map(|f| f.cpu_us).collect();
     let mean = cpu.iter().sum::<f64>() / cpu.len() as f64;
     let cm = |v: f64| format!("{:.1}", 100.0 * v);
     let share = |n: usize, of: usize| format!("{:.2}", 100.0 * n as f64 / of.max(1) as f64);
     vec![
         ("frames shown", format!("{}/{}", shown.len(), frames.len())),
+        ("seen jumps > 15 cm / min", per_minute(&seen[0])),
+        ("seen jumps > 30 cm / min", per_minute(&seen[1])),
+        (
+            "first 3 m hidden %",
+            format!(
+                "{:.2}",
+                100.0 * hidden.iter().sum::<f64>() / hidden.len().max(1) as f64
+            ),
+        ),
         ("flipped-triangle frames %", share(flipped, shown.len())),
         (
             "  over 1 cm2 %",
