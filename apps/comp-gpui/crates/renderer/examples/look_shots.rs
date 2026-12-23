@@ -1,20 +1,21 @@
 //! Renders the heads-up view at a fixed list of shots, for comparing looks: a person driving
 //! mid-field, FSD following its path, the parked close-up, the robot under a trench, a high view
-//! of the whole field and other robots close by. Red and blue other robots, sure and unsure of,
-//! stand in the driving shots. The sight shots put structures beyond, over and before the robot:
-//! the red robot in front of its hub with a path past it and with a path that has just ended, the
-//! robot under a trench and just out of it, the robot just past the hub, a little farther, where
-//! the hub half clears for it, and farther past it, and just past the hub with the camera zoomed
-//! all the way out, where the hub hides it. Prints the median GPU
-//! and main thread time of each shot's last frames. `--orbit` turns the camera around the robot in
-//! 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png` and on, after a turn of the
-//! wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving` drives the robot back and
-//! forth along its heading, for the times.
+//! of the whole field and other robots close by. The parked close-up is there three times,
+//! mid-field, where a match starts and on a bump, and has to look the same but for the side its
+//! light comes from. Red and blue other robots, sure and unsure of, stand in the driving shots.
+//! The sight shots put structures beyond, over and before the robot: the red robot in front of its
+//! hub with a path past it and with a path that has just ended, the robot under a trench and just
+//! out of it, the robot just past the hub, a little farther, where the hub half clears for it, and
+//! farther past it, and just past the hub with the camera zoomed all the way out, where the hub
+//! hides it. Prints the median GPU and main thread time of each shot's last frames. `--orbit` turns
+//! the camera around the robot in 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png`
+//! and on, after a turn of the wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving`
+//! drives the robot back and forth along its heading, for the times.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
-//!     [--only human,fsd,parked,trench,wide,others,hub-path,hub-ended,trench-under,trench-out,
-//!     near-hub,mid-hub,past-hub,hub-hides] [--orbit [--wheel DELTA] [--tilt PX]] [--moving]
-//!     [renderer flags such as --robot PATH]
+//!     [--only human,fsd,parked,parked-start,parked-bump,trench,wide,others,hub-path,hub-ended,
+//!     trench-under,trench-out,near-hub,mid-hub,past-hub,hub-hides]
+//!     [--orbit [--wheel DELTA] [--tilt PX]] [--moving] [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -97,6 +98,28 @@ fn main() {
             name: "parked",
             mode: DriveMode::Parked,
             pose: [6.4, 3.3, 0.5],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[],
+        },
+        Shot {
+            name: "parked-start",
+            mode: DriveMode::Parked,
+            pose: [14.141, 1.3, PI],
+            through: &[],
+            wide: false,
+            red: true,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[],
+        },
+        Shot {
+            name: "parked-bump",
+            mode: DriveMode::Parked,
+            pose: [4.2, 2.6, 0.5],
             through: &[],
             wide: false,
             red: false,

@@ -35,6 +35,7 @@ const FLOOR_M: f32 = 120.0;
 const SKY_M: f32 = 150.0;
 const ROBOT_SHADOW_M: f32 = 2.6;
 const PARKED_GROUND_M: f32 = 4.0;
+const PARKED_GROUND_LIFT_M: f32 = 0.006;
 /// Enough that it bends over the ridge of a bump.
 const ROBOT_SHADOW_CUTS: u32 = 79;
 const FOOTPRINT_X_M: (f32, f32) = (3.05, 4.24);
@@ -232,10 +233,8 @@ impl Material for FieldMaterial {
         });
         match shape {
             Shape::Footprint => vertex.shader_defs.push("FOOTPRINT".into()),
-            Shape::RobotShadow | Shape::ParkedGround => {
-                vertex.shader_defs.push("ROBOT_SHADOW".into());
-            }
-            Shape::Sky | Shape::Floor | Shape::Structure => {}
+            Shape::RobotShadow => vertex.shader_defs.push("ROBOT_SHADOW".into()),
+            Shape::Sky | Shape::Floor | Shape::Structure | Shape::ParkedGround => {}
         }
         descriptor.primitive.cull_mode = None;
 
@@ -497,10 +496,11 @@ fn set_opacity(entity: Entity, opacity: f32, world: &mut World) {
     set_tag(entity, opacity, 0.0, world);
 }
 
-/// As `field.wesl` reads it: the opacity in the low 16 bits, how much it clears in the high.
-fn set_tag(entity: Entity, opacity: f32, clear: f32, world: &mut World) {
-    let [opacity, clear] = [opacity, clear].map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u32);
-    let tag = MeshTag::new(opacity | clear << 16);
+/// As `field.wesl` reads it: the opacity in the low 16 bits, and in the high how much a structure
+/// clears or how far the robot's shadow follows the bumps up.
+fn set_tag(entity: Entity, opacity: f32, other: f32, world: &mut World) {
+    let [opacity, other] = [opacity, other].map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u32);
+    let tag = MeshTag::new(opacity | other << 16);
     if world.get(entity) != Some(&tag) {
         world.entity_mut(entity).insert(tag);
     }
@@ -622,7 +622,7 @@ impl Field {
             &ground,
             Shape::ParkedGround,
             Pass::Surface,
-            Transform::default(),
+            Transform::from_xyz(0.0, CARPET_Y + PARKED_GROUND_LIFT_M, 0.0),
             world,
         );
         world.entity_mut(field.parked_ground).insert(ChildOf(robot));
@@ -815,7 +815,8 @@ impl Field {
         }
         let shadow = opacity.max(PARKED_SHADOW) * robot_opacity;
         set_visible(self.robot_shadow, shadow > 0.0 || warm_up, world);
-        set_opacity(self.robot_shadow, shadow, world);
+        // As much as the robot's own stance: parked it stands level, wherever it is.
+        set_tag(self.robot_shadow, shadow, opacity, world);
         let ground = (1.0 - opacity) * robot_opacity;
         set_visible(self.parked_ground, ground > 0.0 || warm_up, world);
         set_opacity(self.parked_ground, ground, world);
@@ -961,6 +962,19 @@ mod tests {
             show(robot_x, from_beyond, world);
             let solid = (vec![Pass::Solid], 1.0, 0.0);
             assert_eq!(show(robot_x, from_beyond, world), solid);
+        }
+    }
+
+    #[test]
+    fn the_shadow_follows_the_bumps_only_as_far_as_the_robot_does() {
+        let mut app = app();
+        let world = app.world_mut();
+        let robot = world.spawn_empty().id();
+        let mut field = Field::new(robot, &RenderLayers::default(), world);
+        for (driving, raised) in [(0.0, 0), (0.5, 32768), (1.0, 65535)] {
+            field.show(driving, None, 1.0, None, None, false, world);
+            let tag = world.get::<MeshTag>(field.robot_shadow).expect("a tag");
+            assert_eq!(tag.value >> 16, raised, "{driving}");
         }
     }
 

@@ -26,7 +26,7 @@ fn clay_color(albedo: vec3<f32>, is_bumper: bool, driving: f32, light: vec2<f32>
         let top = clay(vec3(1.0), vec3(0.0, 1.0, 0.0), 1.0, 1.0);
         return tone_mapped(clay(albedo / top, normal, light.x, light.y));
     }
-    let height = position.y - CARPET_Y - height_under_robot(position.xz);
+    let height = position.y - CARPET_Y - driving * height_under_robot(position.xz);
     let open = light.x * mix(mix(LOWEST_PARKED, LOWEST, driving), 1.0, smoothstep(0.0, FULLY_OPEN_M, height));
     let shading = normalize(mix(normal, vec3(0.0, 1.0, 0.0), INNER_PARTS_FLATTENED));
     let halfway = normalize(normalize(view.world_position - position) + KEY_DIRECTION);
