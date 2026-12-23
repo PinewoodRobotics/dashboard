@@ -7,14 +7,15 @@
 //! hub with a path past it and with a path that has just ended, the robot under a trench and just
 //! out of it, the robot just past the hub, a little farther, where the hub half clears for it, and
 //! farther past it, and just past the hub with the camera zoomed all the way out, where the hub
-//! hides it. Prints the median GPU and main thread time of each shot's last frames. `--orbit` turns
-//! the camera around the robot in 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png`
-//! and on, after a turn of the wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving`
-//! drives the robot back and forth along its heading, for the times.
+//! hides it, and the robot close to its driver station wall, which hides the front of it. Prints the
+//! median GPU and main thread time of each shot's last frames. `--orbit` turns the camera around the
+//! robot in 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png` and on, after a turn of
+//! the wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving` drives the robot back and
+//! forth along its heading, for the times.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
 //!     [--only human,fsd,parked,parked-start,parked-bump,trench,wide,others,hub-path,hub-ended,
-//!     trench-under,trench-out,near-hub,mid-hub,past-hub,hub-hides]
+//!     trench-under,trench-out,near-hub,mid-hub,past-hub,hub-hides,wall]
 //!     [--orbit [--wheel DELTA] [--tilt PX]] [--moving] [renderer flags such as --robot PATH]
 
 #[cfg(target_os = "macos")]
@@ -251,6 +252,17 @@ fn main() {
             red: false,
             path_ends_at: None,
             zoom_out: true,
+            others: &[],
+        },
+        Shot {
+            name: "wall",
+            mode: DriveMode::Human,
+            pose: [14.426, 4.235, 0.601],
+            through: &[],
+            wide: false,
+            red: true,
+            path_ends_at: None,
+            zoom_out: false,
             others: &[],
         },
     ];
