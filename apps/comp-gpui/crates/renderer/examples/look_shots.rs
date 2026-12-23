@@ -7,16 +7,18 @@
 //! hub with a path past it and with a path that has just ended, the robot under a trench and just
 //! out of it, the robot just past the hub, a little farther, where the hub half clears for it, and
 //! farther past it, and just past the hub with the camera zoomed all the way out, where the hub
-//! hides it. The robots shots put other robots near, far and one behind another, and the rail
-//! and gate shots have a guardrail close by. Prints the median GPU and main thread time of each shot's last frames. `--orbit` turns
-//! the camera around the robot in 36 steps with a finger instead, into `OUT_DIR/NAME-orbit/00.png`
-//! and on, after a turn of the wheel by `--wheel` and a drag down by `--tilt` pixels. `--moving`
-//! drives the robot back and forth along its heading, for the times.
+//! hides it. The robots shots put other robots near, far and one behind another, the touch shots
+//! have pairs of them that stand in one another, both sure, one unsure and both unsure, and the
+//! rail and gate shots have a guardrail close by. Prints the median GPU and main thread time of
+//! each shot's last frames. `--orbit` turns the camera around the robot in 36 steps with a finger
+//! instead, into `OUT_DIR/NAME-orbit/00.png` and on, after a turn of the wheel by `--wheel` and a
+//! drag down by `--tilt` pixels. `--moving` drives the robot back and forth along its heading, for
+//! the times.
 //!
 //! cargo run --release -p renderer --example look_shots -- OUT_DIR [--size 1920x1080]
 //!     [--only human,fsd,parked,parked-start,parked-bump,trench,wide,others,hub-path,hub-ended,
 //!     trench-under,trench-out,near-hub,mid-hub,past-hub,hub-hides,robots-near,robots-far,
-//!     robots-overlap,rail,gate]
+//!     robots-overlap,touch-solid,touch-mixed,touch-unsure,rail,gate]
 //!     [--orbit [--wheel DELTA] [--tilt PX]] [--moving] [--renderer PATH]
 //!     [renderer flags such as --robot PATH]
 
@@ -302,6 +304,60 @@ fn main() {
                 (Bumpers::Blue, [9.1, 4.9], Some(0.0), 1.0),
                 (Bumpers::Blue, [8.1, 3.15], None, 0.1),
                 (Bumpers::Red, [9.1, 3.1], Some(3.1), 0.3),
+            ],
+        },
+        Shot {
+            name: "touch-solid",
+            mode: DriveMode::Human,
+            pose: [6.4, 4.0, 0.0],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[
+                (Bumpers::Red, [8.0, 4.9], None, 1.0),
+                (Bumpers::Red, [8.25, 4.8], None, 0.7),
+                (Bumpers::Red, [8.0, 3.2], Some(0.4), 1.0),
+                (Bumpers::Blue, [8.3, 3.0], Some(-0.3), 1.0),
+                (Bumpers::Blue, [9.4, 4.1], Some(2.6), 0.6),
+                (Bumpers::Red, [9.45, 4.25], Some(2.9), 0.8),
+            ],
+        },
+        Shot {
+            name: "touch-mixed",
+            mode: DriveMode::Human,
+            pose: [6.4, 4.0, 0.0],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[
+                (Bumpers::Red, [8.0, 4.9], Some(0.2), 1.0),
+                (Bumpers::Red, [8.2, 4.75], Some(0.5), 0.3),
+                (Bumpers::Blue, [8.0, 3.2], None, 0.3),
+                (Bumpers::Red, [8.3, 3.0], Some(-0.3), 0.9),
+                (Bumpers::Blue, [9.4, 4.1], Some(2.6), 1.0),
+                (Bumpers::Red, [9.45, 4.25], None, 0.1),
+            ],
+        },
+        Shot {
+            name: "touch-unsure",
+            mode: DriveMode::Human,
+            pose: [6.4, 4.0, 0.0],
+            through: &[],
+            wide: false,
+            red: false,
+            path_ends_at: None,
+            zoom_out: false,
+            others: &[
+                (Bumpers::Red, [8.0, 4.9], Some(0.2), 0.3),
+                (Bumpers::Red, [8.2, 4.75], Some(0.5), 0.4),
+                (Bumpers::Blue, [8.0, 3.2], None, 0.3),
+                (Bumpers::Red, [8.3, 3.0], Some(-0.3), 0.4),
+                (Bumpers::Blue, [9.4, 4.1], Some(2.6), 0.1),
+                (Bumpers::Red, [9.45, 4.25], None, 0.4),
             ],
         },
         Shot {
