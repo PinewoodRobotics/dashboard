@@ -28,9 +28,9 @@ const RIM_M = 0.06;
 const BODY = vec3<f32>(0.0092, 0.0105, 0.0129);
 // An outline has a wider bumper in a brighter color, on a pane tinted with it.
 const PANE = 0.5;
-const PANE_SHADE = 0.45;
+const PANE_SHADE = 0.2;
 const RIM_WHEN_OUTLINED_M = 0.085;
-const RIM_BRIGHTER_WHEN_OUTLINED = 1.25;
+const RIM_BRIGHTER_WHEN_OUTLINED = 1.5;
 // A long arrow and a lighter front bumper: a short wedge seen this flat reads as pointing
 // sideways.
 const WEDGE_TIP = 0.33;
@@ -76,6 +76,13 @@ fn aa(distance: f32) -> f32 {
 
 fn lit(albedo: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return tone_mapped(clay(albedo, normal, 1.0, 1.0));
+}
+
+// The alliance color fades to dark instead of to what is behind it: over the blue path, a
+// see-through red would be pink.
+fn covering(alpha: f32) -> f32 {
+    let through = 1.0 - alpha;
+    return 1.0 - through * through * through;
 }
 
 fn pulse() -> f32 {
@@ -159,7 +166,10 @@ fn body_fragment(in: Body) -> @location(0) vec4<f32> {
     if alpha < 0.01 {
         discard;
     }
-    return vec4(dithered(fogged(color, in.world), in.clip.xy), alpha);
+    let colored = select(max(rim, wedge), 1.0, is_side);
+    let covered = mix(alpha, covering(alpha), colored);
+    let shown = fogged(color, in.world) * alpha / covered;
+    return vec4(dithered(shown, in.clip.xy), covered);
 }
 
 struct Halo {
