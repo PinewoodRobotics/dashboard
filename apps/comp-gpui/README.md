@@ -154,9 +154,9 @@ path-overview GIFs or `apps/comp-godot/data`:
   prerelease and move its tag to the pushed commit.
 
 CI gets the models from the
-[comp-gpui-models-v2](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v2)
-release (`gh release download comp-gpui-models-v2 -D models/light` fetches them for a checkout).
-New models go in a new release, `comp-gpui-models-v3` with the same three file names, and
+[comp-gpui-models-v3](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v3)
+release (`gh release download comp-gpui-models-v3 -D models/light` fetches them for a checkout).
+New models go in a new release, `comp-gpui-models-v4` with the same three file names, and
 `MODELS_TAG` in the workflow then names it. The Windows zips are built and packaged in CI but not
 run there.
 
@@ -810,7 +810,7 @@ All commands run in PowerShell from `apps\comp-gpui`.
 4. **Godot views.**
 
    ```powershell
-   gh release download comp-gpui-models-v2 -D models\light
+   gh release download comp-gpui-models-v3 -D models\light
    cargo run --release -p host
    ```
 
