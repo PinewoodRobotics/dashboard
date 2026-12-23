@@ -382,8 +382,11 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   minute and a half, and have to be baked again when the field model or the key light changes.
 - The path is 0.70 m wide and narrows as it fades out at its far end.
   It starts where the robot covers both corners of its square end, and narrower if the robot is
-  beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next in about 0.15 s;
-  a whole route fades out before the next fades in, so only one path is ever drawn.
+  beside it. A rolling path (`PlannedPath { rolling: true }`) bends into the next within 0.1 s
+  near the robot; from 1 m to 3 m out it shifts to following the average of the last few, which
+  steadies predictions that swing out for one update. It is always drawn to its end: fading it out
+  where predictions disagree made that end pump in and out. A whole route fades out before the
+  next fades in, so only one path is ever drawn.
 - What it shows (`robot3d.rs`): in the autonomous period the next 3 s of the selected auto, cut
   from it where the robot is (`dash-core/src/path_ahead.rs`); while the touchscreen previews an
   auto before the match, its whole route; nothing while parked, holding, faulted or stopped. A
