@@ -60,6 +60,8 @@ pub struct View {
     last_step: Instant,
     input_stamp: u64,
     drawing: Option<u32>,
+    /// No frame of this generation has been sent yet.
+    fresh: bool,
     encoded_us: Arc<AtomicU64>,
 }
 
@@ -105,6 +107,7 @@ impl View {
             last_step: now,
             input_stamp: 0,
             drawing: None,
+            fresh: true,
             encoded_us: Arc::default(),
         }
     }
@@ -122,6 +125,7 @@ impl View {
         self.ring = RingState::new(self.slots.len(), self.max_ahead);
         self.size = size;
         self.generation = generation;
+        self.fresh = true;
 
         // Only the size and format of a camera's target matter when its output is skipped.
         let placeholder = device.create_texture(&TextureDescriptor {
@@ -198,6 +202,31 @@ impl View {
         };
         self.seq += 1;
         self.drawing = Some(slot);
+        self.advance(now);
+        self.encoded_us.store(0, Ordering::Relaxed);
+        let mut camera = world.entity_mut(self.camera);
+        camera.insert(CopyTo {
+            slot: self.slots[slot as usize].texture.clone(),
+            encoded_us: self.encoded_us.clone(),
+        });
+        if let Some(mut camera) = camera.get_mut::<Camera>() {
+            camera.is_active = true;
+        }
+        true
+    }
+
+    /// Whether the host already shows a frame of this view, so that one of an unchanged scene can
+    /// be left out.
+    pub fn has_sent(&self) -> bool {
+        !self.fresh
+    }
+
+    /// Lets a frame that is due go by undrawn.
+    pub fn skip(&mut self, now: Instant) {
+        self.advance(now);
+    }
+
+    fn advance(&mut self, now: Instant) {
         let period = self.period();
         self.next_due = if now > self.next_due + period {
             now + period
@@ -210,16 +239,6 @@ impl View {
                 self.next_due + period - shift
             }
         };
-        self.encoded_us.store(0, Ordering::Relaxed);
-        let mut camera = world.entity_mut(self.camera);
-        camera.insert(CopyTo {
-            slot: self.slots[slot as usize].texture.clone(),
-            encoded_us: self.encoded_us.clone(),
-        });
-        if let Some(mut camera) = camera.get_mut::<Camera>() {
-            camera.is_active = true;
-        }
-        true
     }
 
     /// Points the camera of a frame that has begun. `heads_up` is that scene's shot, if any of
@@ -253,6 +272,7 @@ impl View {
             self.ring.cancel(slot);
             return None;
         }
+        self.fresh = false;
         Some((
             Pending {
                 view: self.id,

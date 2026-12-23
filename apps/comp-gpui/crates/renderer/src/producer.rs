@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,6 +7,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use bevy::light::AmbientLight;
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderQueue;
 use protocol::{Scene, ToHost, ToProducer};
@@ -17,6 +20,22 @@ use crate::options::Options;
 use crate::stage::{RobotPose, StageKind, Stages};
 use crate::view::{Pending, View};
 use crate::{engine, slot};
+
+/// Once nothing in the scene has changed for this long, views stop drawing until something does.
+/// It outlasts every fade and spring that runs on without a change the scene can see, such as the
+/// path's retraction.
+const SETTLE: Duration = Duration::from_secs(2);
+
+type Placed = (
+    &'static Transform,
+    Option<&'static Visibility>,
+    Option<&'static MeshTag>,
+);
+type Lens = (
+    &'static Projection,
+    &'static Camera,
+    Option<&'static AmbientLight>,
+);
 
 pub enum Event {
     Host(ToProducer),
@@ -39,6 +58,10 @@ pub struct Producer {
     last_ready_us: Arc<AtomicU64>,
     started: Instant,
     stats: Stats,
+    stirred: Instant,
+    print: u64,
+    placed: QueryState<Placed>,
+    lenses: QueryState<Lens>,
 }
 
 impl Producer {
@@ -54,6 +77,8 @@ impl Producer {
             None => settled.push(ModelKey::RobotFar),
         }
         let mut app = engine::start();
+        let placed = app.world_mut().query::<Placed>();
+        let lenses = app.world_mut().query::<Lens>();
         let stages = Stages::new(app.world_mut());
         let heads_up = HeadsUp::new(options.log_camera, app.world_mut());
         if options.log_stats {
@@ -77,6 +102,10 @@ impl Producer {
             last_ready_us: Arc::default(),
             started,
             stats: Stats::default(),
+            stirred: started,
+            print: 0,
+            placed,
+            lenses,
         })
     }
 
@@ -119,6 +148,9 @@ impl Producer {
     }
 
     fn handle_host(&mut self, message: ToProducer) -> Result<()> {
+        if !matches!(message, ToProducer::Ack { .. }) {
+            self.stirred = Instant::now();
+        }
         match message {
             ToProducer::OpenView {
                 view: id,
@@ -210,6 +242,7 @@ impl Producer {
                 // With no camera on, this update only uploads the new assets.
                 self.app.update();
                 self.link.status(model.report(key));
+                self.stirred = Instant::now();
             }
             Err(error) => self
                 .link
@@ -239,15 +272,15 @@ impl Producer {
         let now = Instant::now();
         let robot = RobotPose::demo((now - self.started).as_secs_f64());
         let world = self.app.world_mut();
-        let mut drawing: Vec<&mut View> = Vec::new();
-        for view in self.views.values_mut() {
-            if view.can_draw(&self.settled) && view.due_at() <= now && view.begin_frame(now, world)
-            {
-                drawing.push(view);
-            }
+        let mut due: Vec<&mut View> = self
+            .views
+            .values_mut()
+            .filter(|view| view.can_draw(&self.settled) && view.due_at() <= now)
+            .collect();
+        if due.iter().any(|view| view.kind != StageKind::HeadsUp) {
+            self.stages.place_robot(robot, world);
         }
-        self.stages.place_robot(robot, world);
-        let heads_up = drawing
+        let heads_up = due
             .iter()
             .any(|view| view.kind == StageKind::HeadsUp)
             .then(|| {
@@ -258,8 +291,25 @@ impl Producer {
                 self.heads_up_stepped = now;
                 self.heads_up.step(dt, world)
             });
-        for view in drawing {
+        for view in &mut due {
             view.aim(now, robot, heads_up, world);
+        }
+        let print = scene_print(&mut self.placed, &mut self.lenses, world);
+        if print != self.print || (heads_up.is_some() && self.heads_up.is_moving(world)) {
+            self.print = print;
+            self.stirred = now;
+        }
+        let still = self.options.step_hz.is_none() && now - self.stirred >= SETTLE;
+        let mut began = false;
+        for view in due {
+            if still && view.has_sent() {
+                view.skip(now);
+            } else {
+                began |= view.begin_frame(now, world);
+            }
+        }
+        if !began {
+            return Ok(());
         }
 
         let cpu_start = thread_cpu_ms();
@@ -316,6 +366,38 @@ impl Producer {
         })?;
         Ok(())
     }
+}
+
+/// What the cameras would see, as far as the entities show it: where everything is, what is
+/// hidden, the values the shaders read from mesh tags, and each camera's lens and light.
+fn scene_print(
+    placed: &mut QueryState<Placed>,
+    lenses: &mut QueryState<Lens>,
+    world: &World,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for (transform, visibility, tag) in placed.iter(world) {
+        let Transform {
+            translation,
+            rotation,
+            scale,
+        } = transform;
+        for value in translation.to_array().iter().chain(&rotation.to_array()).chain(&scale.to_array()) {
+            value.to_bits().hash(&mut hasher);
+        }
+        visibility.map(|visibility| *visibility as u8).hash(&mut hasher);
+        tag.map(|tag| tag.value).hash(&mut hasher);
+    }
+    for (projection, camera, ambient) in lenses.iter(world) {
+        if let Projection::Perspective(perspective) = projection {
+            perspective.fov.to_bits().hash(&mut hasher);
+        }
+        if let ClearColorConfig::Custom(color) = camera.clear_color {
+            color.to_srgba().to_u8_array().hash(&mut hasher);
+        }
+        ambient.map(|light| light.brightness.to_bits()).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 enum Wake {

@@ -202,6 +202,13 @@ impl OtherRobots {
 
     /// `opacity` is that of the field they stand on. `warm_up` draws them even with none, so
     /// that the first robot does not wait for its pipelines.
+    /// Shown, they change every frame: they move between values and their cues pulse.
+    pub fn is_shown(&self, world: &World) -> bool {
+        self.layers
+            .iter()
+            .any(|(_, entity, _)| world.get(*entity) != Some(&Visibility::Hidden))
+    }
+
     pub fn update(&mut self, dt: f64, opacity: f32, warm_up: bool, world: &mut World) {
         self.tracks.step(dt);
         self.time = (self.time + dt) % 1e3;
