@@ -8,7 +8,7 @@ use protocol::Painted;
 
 /// How long before the paint a frame should be ready: enough for one that runs late, and no more,
 /// since it is this much older once it is painted.
-pub const READY_AHEAD_US: f64 = 4_200.0;
+pub const READY_AHEAD_US: f64 = 5_200.0;
 const GAIN: f64 = 0.05;
 /// Critically damped with `GAIN`.
 const RATE_GAIN: f64 = GAIN * GAIN / 4.0;

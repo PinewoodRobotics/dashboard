@@ -2,7 +2,8 @@
 //! rate, and reports how evenly new frames reach those paints, with the renderer's CPU and memory.
 //!
 //! cargo run --release -p renderer --example pace_bench -- [--replay FILE.wpilog] [--seconds 20]
-//!     [--from S] [--fps 120] [--refresh 60] [--size 1920x1080] [--renderer PATH] [--wake]
+//!     [--from S] [--fps 120] [--refresh 60] [--size 1920x1080] [--renderer PATH]
+//!     [--wake [--moves-ms 500]]
 //!     [renderer flags such as --robot PATH --robot-far PATH --field PATH]
 //!
 //! Without `--replay` the robot stays parked. A replay loops once it ends. With `--wake` the robot
@@ -46,7 +47,7 @@ mod bench {
         let (mut size, mut fps, mut refresh) = ("1920x1080".to_string(), 120u32, 60.0f64);
         let (mut seconds, mut from) = (20.0f64, 0.0f64);
         let mut replay = None;
-        let mut wakes = false;
+        let (mut wakes, mut moves_for) = (false, Duration::from_millis(500));
         let mut flags = Vec::new();
         let mut renderer = std::env::current_exe()
             .unwrap()
@@ -61,6 +62,7 @@ mod bench {
                 "--from" => from = value().parse().unwrap(),
                 "--replay" => replay = Some(PathBuf::from(value())),
                 "--wake" => wakes = true,
+                "--moves-ms" => moves_for = Duration::from_millis(value().parse().unwrap()),
                 "--renderer" => renderer = value().into(),
                 _ => flags.push(arg),
             }
@@ -97,7 +99,7 @@ mod bench {
         let mut stats = Stats::default();
         let mut paint = 0u64;
         let mut replay_t = from;
-        let mut waking = wakes.then(|| Wakes::new(started + warm_up + Duration::from_secs(3)));
+        let mut waking = wakes.then(|| Wakes::new(started + warm_up + Duration::from_secs(3), moves_for));
         loop {
             // As on a display, a refresh that has passed is not painted for later.
             let passed = started.elapsed().as_secs_f64() * refresh;
@@ -158,7 +160,7 @@ mod bench {
                 Some((slot, seq, ready_us)) if seq > shown_seq => {
                     shown_seq = seq;
                     if counts {
-                        stats.paints += 1;
+                        stats.painted(now);
                         stats
                             .waited_ms
                             .push(protocol::now_us().saturating_sub(ready_us) as f64 / 1000.0);
@@ -181,7 +183,7 @@ mod bench {
                     stats.paints += 1;
                     stats.repeated += 1;
                 }
-                _ => {}
+                _ => stats.last_painted = None,
             }
             if let Some(waking) = &mut waking {
                 waking.move_on(&mut host);
@@ -208,10 +210,10 @@ mod bench {
     }
 
     const STILL_FOR: Duration = Duration::from_millis(7_000);
-    const MOVES_FOR: Duration = Duration::from_millis(500);
 
     struct Wakes {
         next: Instant,
+        moves_for: Duration,
         count: u32,
         x: f64,
         moving_since: Option<Instant>,
@@ -225,9 +227,10 @@ mod bench {
     }
 
     impl Wakes {
-        fn new(next: Instant) -> Self {
+        fn new(next: Instant, moves_for: Duration) -> Self {
             Self {
                 next,
+                moves_for,
                 count: 0,
                 x: 0.0,
                 moving_since: None,
@@ -265,7 +268,7 @@ mod bench {
             }
             self.count += 1;
             let jitter_us = u64::from(self.count) * 7_919 % 100_000;
-            self.next = now + STILL_FOR + MOVES_FOR + Duration::from_micros(jitter_us);
+            self.next = now + STILL_FOR + self.moves_for + Duration::from_micros(jitter_us);
             self.moving_since = Some(now);
             self.started = now;
             self.stamp_us = protocol::now_us();
@@ -289,7 +292,7 @@ mod bench {
 
         fn move_on(&mut self, host: &mut FakeHost) {
             if let Some(since) = self.moving_since {
-                if since.elapsed() >= MOVES_FOR {
+                if since.elapsed() >= self.moves_for {
                     self.moving_since = None;
                 } else {
                     self.x += 0.05;
@@ -333,7 +336,9 @@ mod bench {
         paints: u64,
         repeated: u64,
         last_ready_us: Option<u64>,
+        last_painted: Option<Instant>,
         intervals_ms: Vec<f64>,
+        painted_intervals_ms: Vec<f64>,
         tick_ms: Vec<f64>,
         cpu_ms: Vec<f64>,
         gpu_ms: Vec<f64>,
@@ -342,6 +347,14 @@ mod bench {
     }
 
     impl Stats {
+        fn painted(&mut self, now: Instant) {
+            self.paints += 1;
+            if let Some(last) = self.last_painted.replace(now) {
+                self.painted_intervals_ms
+                    .push((now - last).as_secs_f64() * 1000.0);
+            }
+        }
+
         fn frame(&mut self, ready_us: u64, tick_ms: f32, cpu_ms: f32, gpu_ms: f32) {
             if let Some(last) = self.last_ready_us {
                 self.intervals_ms
@@ -371,6 +384,7 @@ mod bench {
             println!("intervals over 16.7 ms {over}, over 1.5 refreshes {late}");
             for (name, values) in [
                 ("interval", &mut self.intervals_ms),
+                ("painted", &mut self.painted_intervals_ms),
                 ("tick wall", &mut self.tick_ms),
                 ("main cpu", &mut self.cpu_ms),
                 ("gpu", &mut self.gpu_ms),

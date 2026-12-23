@@ -35,6 +35,8 @@ const HELD_FOR: Duration = Duration::from_millis(500);
 /// one before.
 const HURRY: Duration = Duration::from_secs(1);
 const WORK_GAIN: f64 = 0.05;
+/// Both ends are read off the wall clock, which runs on while the computer sleeps.
+const MAX_WORK: Duration = Duration::from_millis(100);
 
 /// Bevy only puts a new camera's meshes in its draw lists after the first update that renders it,
 /// so that frame is empty. It and one more are drawn but not sent.
@@ -68,7 +70,9 @@ pub struct View {
     next_due: Instant,
     /// A frame between two that are due, for a scene that moves again.
     woken: Option<Instant>,
-    hurried_until: Instant,
+    hurried_until: Option<Instant>,
+    /// The newest frame painted.
+    painted: u64,
     /// The first frame whose place says where the next ones will land. One drawn at a wake is out
     /// of turn, and one of a scene that holds still takes longer, as the GPU slows down.
     in_step_from: u64,
@@ -127,7 +131,8 @@ impl View {
             warm_up: WARM_UP_FRAMES,
             next_due: now,
             woken: None,
-            hurried_until: now,
+            hurried_until: None,
+            painted: 0,
             in_step_from: 0,
             held: 0,
             work: Duration::ZERO,
@@ -204,13 +209,19 @@ impl View {
         if generation == self.generation {
             self.ring.ack(slot, seq);
             if let Some(painted) = painted {
-                self.refresh = painted
+                self.painted = seq;
+                let refresh = painted
                     .refresh_us
                     .filter(|&us| us > 0)
                     .map(Duration::from_micros);
+                if refresh != self.refresh {
+                    self.refresh = refresh;
+                    self.lock = PaintLock::default();
+                }
                 if seq >= self.in_step_from {
                     self.lock.painted(painted, self.period(now));
                     let work = Duration::from_micros(self.work_us.load(Ordering::Relaxed));
+                    let work = work.min(MAX_WORK);
                     self.work = self.work.mul_f64(1.0 - WORK_GAIN) + work.mul_f64(WORK_GAIN);
                 } else if seq == self.held && seq == self.seq {
                     self.align(now);
@@ -232,15 +243,34 @@ impl View {
     /// A frame more often than the display refreshes would never be shown, but it stands in for
     /// one that is late.
     fn period(&self, now: Instant) -> Duration {
-        let asked = Duration::from_secs(1) / self.fps.max(1);
+        let asked = self.asked();
         let Some(refresh) = self.refresh.filter(|&refresh| refresh > asked) else {
             return asked;
         };
-        if now >= self.hurried_until {
-            return refresh;
+        if self.hurried_until.is_some_and(|until| now < until) {
+            refresh / self.hurried_frames()
+        } else {
+            refresh
         }
-        let frames = (refresh.as_secs_f64() / asked.as_secs_f64() + 0.1) as u32;
-        refresh / frames.max(1)
+    }
+
+    fn asked(&self) -> Duration {
+        Duration::from_secs(1) / self.fps.max(1)
+    }
+
+    /// How many frames a view in a hurry draws for each time the display refreshes.
+    fn hurried_frames(&self) -> u32 {
+        let refresh = self.refresh.unwrap_or_default().as_secs_f64();
+        ((refresh / self.asked().as_secs_f64() + 0.1) as u32).max(1)
+    }
+
+    /// The first interval after a hurry. Of the frames drawn then only one per refresh was
+    /// painted, and those that follow have to take its place, not that of one in between.
+    fn slow_down(&mut self, now: Instant) -> Option<Duration> {
+        self.hurried_until.take_if(|until| now >= *until)?;
+        let frames = self.hurried_frames();
+        let past = (self.seq.saturating_sub(self.painted) % u64::from(frames)) as u32;
+        (past > 0).then(|| self.period(now) * (frames - past) / frames)
     }
 
     pub fn pointer_stamp(&mut self, stamp: u64) {
@@ -301,11 +331,12 @@ impl View {
     /// they stay in step with the paints.
     pub fn wake(&mut self, now: Instant) {
         self.woken = Some(now);
-        self.hurried_until = now + HURRY;
+        self.hurried_until = Some(now + HURRY);
     }
 
     fn advance(&mut self, now: Instant) {
-        let period = self.period(now);
+        let slowed = self.slow_down(now);
+        let period = slowed.unwrap_or_else(|| self.period(now));
         if self.woken.take().is_some() && self.next_due > now + period / 2 {
             return;
         }
@@ -423,7 +454,7 @@ mod tests {
         view.fps = 120;
         let mut period_on = |refresh_us, wake: bool| {
             view.refresh = Some(Duration::from_micros(refresh_us));
-            view.hurried_until = start;
+            view.hurried_until = None;
             if wake {
                 view.wake(start);
             }
@@ -439,6 +470,51 @@ mod tests {
         assert_eq!(period_on(16_949, true), 8_474, "in step with 59 Hz");
         assert_eq!(period_on(10_000, true), 10_000);
         assert_eq!(period_on(6_944, true), 8_333);
+    }
+
+    #[test]
+    fn a_view_slows_down_onto_the_frames_that_are_painted() {
+        let refresh = Duration::from_micros(16_667);
+        for (drawn_since_the_paint, periods) in [(0, 1.0), (1, 0.5), (2, 1.0), (3, 0.5)] {
+            let (mut view, start) = view();
+            view.fps = 120;
+            view.refresh = Some(refresh);
+            view.wake(start);
+            view.advance(start);
+            view.painted = 10;
+            view.seq = 10 + drawn_since_the_paint;
+            let end = start + HURRY;
+            view.next_due = end;
+            view.advance(end);
+            assert_eq!(view.next_due - end, refresh.mul_f64(periods));
+            view.advance(view.next_due);
+            assert_eq!(view.next_due - end, refresh.mul_f64(periods + 1.0));
+        }
+    }
+
+    #[test]
+    fn what_was_learned_about_one_display_is_not_applied_to_the_next() {
+        let (mut view, start) = view();
+        view.fps = 120;
+        let paint = |view: &mut View, refresh_us| {
+            let painted = Painted {
+                waited_us: 7_000,
+                refresh_us: Some(refresh_us),
+            };
+            view.ack(start, 0, 0, 1, Some(painted));
+        };
+        for _ in 0..20 {
+            paint(&mut view, 16_949);
+        }
+        let mut fresh = PaintLock::default();
+        paint(&mut view, 8_333);
+        let painted = Painted {
+            waited_us: 7_000,
+            refresh_us: Some(8_333),
+        };
+        let period = view.period(start);
+        fresh.painted(painted, period);
+        assert_eq!(view.lock.next_step_us(period), fresh.next_step_us(period));
     }
 
     #[test]
@@ -476,6 +552,6 @@ mod tests {
         };
         view.ack(paint, 0, 0, 5, Some(painted));
         let ready = view.due_at() + view.work;
-        assert_eq!(paint + refresh - ready, Duration::from_micros(4_200));
+        assert_eq!(paint + refresh - ready, Duration::from_micros(5_200));
     }
 }
