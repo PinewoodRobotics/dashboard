@@ -122,6 +122,7 @@ impl Scene {
             0.0
         };
         let cover = if has_frame { 0.0 } else { 1.0 };
+        let covered = self.cover.0 > 0.0;
         let moving = [
             self.cover.step(cover, dt, COVER_S),
             self.picture.step(picture, dt, COVER_S),
@@ -129,6 +130,14 @@ impl Scene {
         ];
         if moving.contains(&true) {
             window.request_animation_frame();
+        }
+
+        if covered
+            && self.cover.0 == 0.0
+            && self.has_still
+            && let Some(still) = STILL.clone()
+        {
+            let _ = window.drop_image(still);
         }
 
         let layer = || div().absolute().inset_0();
