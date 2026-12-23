@@ -1,9 +1,12 @@
 //! The other robots on the field: low dark pucks at bumper size with bumpers in their alliance
 //! colour, each on a soft halo as wide as its position is uncertain. All of them are three draws,
-//! the halos on the carpet under the path, then the solid pucks and the outlines over it, from one
-//! mesh each that holds every slot; where each robot is and how it looks lives in one uniform.
+//! the halos on the carpet under the path, then the pucks over it, then the depth of the solid
+//! ones; where each robot is and how it looks lives in one uniform.
+//!
+//! Two tracks can stand in one another, with their tops in the same plane, so the pucks are not
+//! depth tested against each other: they are painted part by part in the order of `painted`.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -11,26 +14,30 @@ use bevy::mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, Primit
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
-    VertexFormat,
+    AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, ShaderType,
+    SpecializedMeshPipelineError, VertexFormat,
 };
 use bevy::shader::{Shader, ShaderRef};
 use dash_core::field::{frame, lerp_angle};
 use protocol::{Bumpers, OtherRobot, ROBOTS_VERSION, Robots};
 
-use crate::look::{OTHERS_HALO_SORT_BIAS, OTHERS_OUTLINE_SORT_BIAS, OTHERS_SORT_BIAS};
+use crate::look::{OTHERS_DEPTH_SORT_BIAS, OTHERS_HALO_SORT_BIAS, OTHERS_SORT_BIAS};
 
 const SHADER: Handle<Shader> = uuid_handle!("9a4e2c71-58b3-4f0d-b6e1-3c7d0a2f8e95");
 const ATTRIBUTE_SQUARE: MeshVertexAttribute =
     MeshVertexAttribute::new("OtherSquare", 0x3e71_c2a9_0b54, VertexFormat::Float32x4);
-const ATTRIBUTE_SLOT: MeshVertexAttribute =
-    MeshVertexAttribute::new("OtherSlot", 0x3e71_c2a9_0b55, VertexFormat::Float32x2);
+/// The slot of a halo, and the place of a body's part in the order they are painted.
+const ATTRIBUTE_INDEX: MeshVertexAttribute =
+    MeshVertexAttribute::new("OtherIndex", 0x3e71_c2a9_0b55, VertexFormat::Float32);
 
 /// Up to 8 robots at a time, and as many again that are fading out.
 const SLOTS: usize = 16;
+const PARTS: usize = 3 * SLOTS;
 /// Half the bumper of a typical robot, and the rounding of its corners. As in `others.wesl`.
 pub const HALF_M: f64 = 0.45;
 const CORNER_M: f64 = 0.1;
+/// From the middle of a robot to its corners.
+const REACH_M: f64 = (HALF_M - CORNER_M) * SQRT_2 + CORNER_M;
 const AROUND: usize = 72;
 const HALO_CUTS: u32 = 8;
 const HALO_MIN_M: f64 = 0.12;
@@ -49,6 +56,8 @@ const COASTING_DIM: f64 = 0.6;
 const OPACITY_AT_NONE: f64 = 0.4;
 const OPACITY_UNKNOWN: f64 = 0.7;
 const OUTLINE_BELOW: f32 = 0.5;
+/// As in `others.wesl`.
+const UNSEEN: f32 = 0.01;
 
 /// The bumpers, a little stronger than the field's own red and blue parts.
 const RED: [u8; 3] = [0xc0, 0x30, 0x2b];
@@ -63,13 +72,37 @@ struct SlotUniform {
     look: Vec4,
     /// Linear alliance colour, coasting.
     tint: Vec4,
-    /// Halo reach in meters, contact.
+    /// Halo reach in meters, contact, a bit for each slot it may stand in.
     extra: Vec4,
+}
+
+impl SlotUniform {
+    fn is_drawn(&self) -> bool {
+        self.look.x > 0.0
+    }
+
+    fn is_solid(&self) -> bool {
+        self.look.y >= 1.0
+    }
+
+    fn touches(&self, other: usize) -> bool {
+        self.extra.z as u32 & (1 << other) != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// The side where it is inside another robot.
+    Inner,
+    Side,
+    Top,
 }
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct OthersUniform {
     slots: [SlotUniform; SLOTS],
+    /// One more than slot * 3 + part, in the order they are painted. 0 is none.
+    parts: [UVec4; PARTS / 4],
     /// Seconds, for the contact pulse.
     time: Vec4,
 }
@@ -86,22 +119,9 @@ pub struct OthersMaterial {
 pub enum Pass {
     #[default]
     Halo,
-    /// The robots that are sure enough to be solid.
     Body,
-    /// Those that are only an outline, which one sees through.
-    Outline,
-}
-
-impl Pass {
-    fn draws(self, slot: &SlotUniform) -> bool {
-        let is_solid = slot.look.y >= 1.0;
-        slot.look.x > 0.0
-            && match self {
-                Self::Halo => true,
-                Self::Body => is_solid,
-                Self::Outline => !is_solid,
-            }
-    }
+    /// Of the solid robots only, for what is drawn after them.
+    Depth,
 }
 
 impl From<&OthersMaterial> for Pass {
@@ -127,7 +147,7 @@ impl Material for OthersMaterial {
         match self.pass {
             Pass::Halo => OTHERS_HALO_SORT_BIAS,
             Pass::Body => OTHERS_SORT_BIAS,
-            Pass::Outline => OTHERS_OUTLINE_SORT_BIAS,
+            Pass::Depth => OTHERS_DEPTH_SORT_BIAS,
         }
     }
 
@@ -151,20 +171,24 @@ impl Material for OthersMaterial {
         if is_body {
             attributes.push(ATTRIBUTE_SQUARE.at_shader_location(1));
         }
-        attributes.push(ATTRIBUTE_SLOT.at_shader_location(2));
+        attributes.push(ATTRIBUTE_INDEX.at_shader_location(2));
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
-        let (vertex, fragment) = if is_body {
-            ("body_vertex", "body_fragment")
-        } else {
-            ("halo_vertex", "halo_fragment")
+        let (vertex, fragment) = match pass {
+            Pass::Halo => ("halo_vertex", "halo_fragment"),
+            Pass::Body => ("body_vertex", "body_fragment"),
+            Pass::Depth => ("body_vertex", "depth_fragment"),
         };
         descriptor.vertex.entry_point = Some(vertex.into());
         if let Some(stage) = &mut descriptor.fragment {
             stage.entry_point = Some(fragment.into());
+            if pass == Pass::Depth {
+                for target in stage.targets.iter_mut().flatten() {
+                    target.write_mask = ColorWrites::empty();
+                }
+            }
         }
         descriptor.primitive.cull_mode = is_body.then_some(Face::Back);
-        // A puck that is drawn first hides the parts of those behind it, even though it blends.
-        if pass == Pass::Body
+        if pass == Pass::Depth
             && let Some(depth) = &mut descriptor.depth_stencil
         {
             depth.depth_write_enabled = Some(true);
@@ -197,7 +221,7 @@ impl OtherRobots {
         let layers = [
             (Pass::Halo, halo),
             (Pass::Body, body.clone()),
-            (Pass::Outline, body),
+            (Pass::Depth, body),
         ]
         .map(|(pass, mesh)| {
             let material = world
@@ -232,8 +256,9 @@ impl OtherRobots {
         self.tracks.step(dt);
         self.time = (self.time + dt) % 1e3;
         let mut slots = self.tracks.slots(opacity);
-        far_to_near(&mut slots, eye);
-        let shown = slots.iter().any(|slot| slot.look.x > 0.0);
+        find_touching(&mut slots);
+        let painted = painted(&slots, eye);
+        let shown = slots.iter().any(SlotUniform::is_drawn);
         // The same for every pass: a mesh may miss the first frame it is made visible in, and a
         // robot would blink as it goes from one to another.
         let visibility = if shown || warm_up {
@@ -249,7 +274,14 @@ impl OtherRobots {
                 continue;
             }
             let others = OthersUniform {
-                slots: slots.map(|slot| if pass.draws(&slot) { slot } else { default() }),
+                slots,
+                parts: match pass {
+                    Pass::Halo => default(),
+                    Pass::Body => packed(painted.iter().copied()),
+                    Pass::Depth => packed(painted.iter().copied().filter(|&(slot, _)| {
+                        slots[slot].is_solid() && slots[slot].look.x >= UNSEEN
+                    })),
+                },
                 time: Vec4::new(self.time as f32, 0.0, 0.0, 0.0),
             };
             let mut materials = world.resource_mut::<Assets<OthersMaterial>>();
@@ -265,6 +297,7 @@ impl OtherRobots {
 
 #[derive(Default)]
 struct Tracks {
+    /// From the bottom up where they stand in one another.
     tracks: Vec<Track>,
     opacity: f64,
 }
@@ -312,6 +345,11 @@ impl Track {
     fn drawn(&self) -> [f64; 2] {
         let [x, y] = self.target();
         [x + self.offset[0], y + self.offset[1]]
+    }
+
+    fn touches(&self, other: &Self) -> bool {
+        let ([ax, ay], [bx, by]) = (self.drawn(), other.drawn());
+        self.presence.min(other.presence) > 0.0 && (ax - bx).hypot(ay - by) < 2.0 * REACH_M
     }
 
     fn update(&mut self, robot: OtherRobot, age_s: f64, extrapolate_s: f64) {
@@ -424,10 +462,24 @@ impl Tracks {
     }
 
     fn step(&mut self, dt: f64) {
+        self.restack();
         for track in &mut self.tracks {
             track.step(dt);
         }
         self.tracks.retain(|t| !(t.leaving && t.presence <= 0.0));
+    }
+
+    /// Unsure robots go over the solid ones, which would hide them. Two that touch keep their
+    /// order, since one would be seen to jump over the other.
+    fn restack(&mut self) {
+        for end in (1..self.tracks.len()).rev() {
+            for i in 0..end {
+                let (below, above) = (&self.tracks[i], &self.tracks[i + 1]);
+                if fill_target(&below.robot) < fill_target(&above.robot) && !below.touches(above) {
+                    self.tracks.swap(i, i + 1);
+                }
+            }
+        }
     }
 
     fn slots(&self, opacity: f32) -> [SlotUniform; SLOTS] {
@@ -440,10 +492,60 @@ impl Tracks {
     }
 }
 
-/// One draw blends its robots in the order of their slots.
-fn far_to_near(slots: &mut [SlotUniform], eye: Vec3) {
-    let distance = |slot: &SlotUniform| slot.place.xy().distance_squared(eye.xz());
-    slots.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
+fn find_touching(slots: &mut [SlotUniform; SLOTS]) {
+    let seen = *slots;
+    for (i, slot) in slots.iter_mut().enumerate() {
+        let touching = seen.iter().enumerate().filter(|&(j, other)| {
+            let reach = REACH_M as f32 * (slot.place.w + other.place.w);
+            j != i
+                && slot.is_drawn()
+                && other.is_drawn()
+                && slot.place.xy().distance(other.place.xy()) < reach
+        });
+        slot.extra.z = touching.map(|(j, _)| 1 << j).sum::<u32>() as f32;
+    }
+}
+
+/// Robots apart from each other are painted from far to near. Of robots that touch, what is
+/// inside another comes first, then the sides, then the tops in the order of their slots: which
+/// top is over the other does not depend on `eye`.
+fn painted(slots: &[SlotUniform; SLOTS], eye: Vec3) -> Vec<(usize, Part)> {
+    let distance = |slot: usize| slots[slot].place.xy().distance_squared(eye.xz());
+    let mut far_first: Vec<_> = (0..SLOTS).filter(|&slot| slots[slot].is_drawn()).collect();
+    far_first.sort_by(|&a, &b| distance(b).total_cmp(&distance(a)));
+    let mut parts = Vec::with_capacity(PARTS);
+    for &slot in &far_first {
+        for &other in &far_first {
+            let inner = (other, Part::Inner);
+            let touches = slots[slot].touches(other) || other == slot && slots[slot].extra.z > 0.0;
+            if touches && !parts.contains(&inner) {
+                parts.push(inner);
+            }
+        }
+        parts.push((slot, Part::Side));
+        for top in 0..SLOTS {
+            let is_ready = parts.contains(&(top, Part::Side))
+                && !parts.contains(&(top, Part::Top))
+                && (0..SLOTS)
+                    .filter(|&other| slots[top].touches(other))
+                    .all(|other| {
+                        parts.contains(&(other, Part::Side))
+                            && (other > top || parts.contains(&(other, Part::Top)))
+                    });
+            if is_ready {
+                parts.push((top, Part::Top));
+            }
+        }
+    }
+    parts
+}
+
+fn packed(parts: impl Iterator<Item = (usize, Part)>) -> [UVec4; PARTS / 4] {
+    let mut packed = [UVec4::ZERO; PARTS / 4];
+    for (i, (slot, part)) in parts.enumerate() {
+        packed[i / 4][i % 4] = 1 + slot as u32 * 3 + part as u32;
+    }
+    packed
 }
 
 fn round_target(robot: &OtherRobot) -> f64 {
@@ -501,45 +603,30 @@ fn rounded_square(count: usize) -> Vec<([f64; 2], [f64; 2])> {
         .collect()
 }
 
-/// For each slot: the top as a fan, then the side. Positions are on the round puck, with the top
-/// at y 1; the square attribute holds the same point on the square one and its normal.
+/// For each part a band around the round puck, with its upper edge at y 1; the square attribute
+/// holds the same point on the square one and its normal. The shader makes a top of it by pulling
+/// the upper edge in to the middle and the lower one up.
 fn body_mesh() -> Mesh {
     let edge = rounded_square(AROUND);
     let mut positions = Vec::new();
     let mut squares = Vec::new();
-    let mut slots = Vec::new();
+    let mut parts = Vec::new();
     let mut indices = Vec::new();
-    for slot in 0..SLOTS {
+    for part in 0..PARTS {
         let first = positions.len() as u32;
-        let mut push = |round: [f64; 2], y: f32, square: [f64; 2], normal: [f64; 2], side: f32| {
-            positions.push([round[0] as f32, y, round[1] as f32]);
-            squares.push([square[0], square[1], normal[0], normal[1]].map(|v| v as f32));
-            slots.push([slot as f32, side]);
-        };
-        push([0.0; 2], 1.0, [0.0; 2], [0.0; 2], 0.0);
-        let rounded = |p: [f64; 2]| {
-            let length = p[0].hypot(p[1]);
-            [p[0] / length * HALF_M, p[1] / length * HALF_M]
-        };
-        for side in [0.0, 1.0] {
-            for y in if side == 0.0 {
-                &[1.0][..]
-            } else {
-                &[1.0, 0.0][..]
-            } {
-                for &(point, normal) in &edge {
-                    push(rounded(point), *y, point, normal, side);
-                }
+        for y in [1.0, 0.0] {
+            for &([x, z], normal) in &edge {
+                let to_round = HALF_M / x.hypot(z);
+                positions.push([(x * to_round) as f32, y, (z * to_round) as f32]);
+                squares.push([x, z, normal[0], normal[1]].map(|v| v as f32));
+                parts.push(part as f32);
             }
         }
         let n = AROUND as u32;
-        let ring = |k: u32| first + 1 + k % n;
-        let side_top = |k: u32| first + 1 + n + k % n;
-        let side_bottom = |k: u32| first + 1 + 2 * n + k % n;
         for k in 0..n {
-            indices.extend([first, ring(k), ring(k + 1)]);
-            let (a, b) = (side_top(k), side_top(k + 1));
-            let (c, d) = (side_bottom(k), side_bottom(k + 1));
+            let next = (k + 1) % n;
+            let (a, b) = (first + k, first + next);
+            let (c, d) = (a + n, b + n);
             indices.extend([a, c, b, b, c, d]);
         }
     }
@@ -549,7 +636,7 @@ fn body_mesh() -> Mesh {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(ATTRIBUTE_SQUARE, squares)
-    .with_inserted_attribute(ATTRIBUTE_SLOT, slots)
+    .with_inserted_attribute(ATTRIBUTE_INDEX, parts)
     .with_inserted_indices(Indices::U32(indices))
 }
 
@@ -565,7 +652,7 @@ fn halo_mesh() -> Mesh {
             for j in 0..row {
                 let at = |k: u32| k as f32 / HALO_CUTS as f32 * 2.0 - 1.0;
                 positions.push([at(j), 0.0, at(i)]);
-                slots.push([slot as f32, 0.0]);
+                slots.push(slot as f32);
             }
         }
         for i in 0..HALO_CUTS {
@@ -580,7 +667,7 @@ fn halo_mesh() -> Mesh {
         RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(ATTRIBUTE_SLOT, slots)
+    .with_inserted_attribute(ATTRIBUTE_INDEX, slots)
     .with_inserted_indices(Indices::U32(indices))
 }
 
@@ -727,7 +814,10 @@ mod tests {
                 ..robot(4)
             },
         ]);
-        let [round, unsure, unknown, coasting] = [0, 1, 2, 3].map(|i| tracks.slots(0.5)[i]);
+        let [round, unsure, unknown, coasting] = [1, 2, 3, 4].map(|id| {
+            let at = tracks.tracks.iter().position(|t| t.robot.id == id);
+            tracks.slots(0.5)[at.unwrap()]
+        });
         assert_eq!(
             (round.look.z, round.look.w),
             (1.0, 0.0),
@@ -744,25 +834,107 @@ mod tests {
         assert_eq!(coasting.tint.x, grey.red);
     }
 
-    #[test]
-    fn an_unsure_robot_is_drawn_after_the_solid_ones_and_each_from_far_to_near() {
-        let at = |id: u8, x: f64, confidence: f32| OtherRobot {
-            position: [x, 4.0],
+    fn at(id: u8, position: [f64; 2], confidence: f32) -> OtherRobot {
+        OtherRobot {
+            position,
             confidence: Some(confidence),
             ..robot(id)
-        };
-        let tracks = settled(vec![at(1, 3.0, 1.0), at(2, 5.0, 0.3), at(3, 7.0, 0.8)]);
+        }
+    }
+
+    fn painted_from(tracks: &Tracks, eye: [f64; 2]) -> Vec<(u8, Part)> {
         let mut slots = tracks.slots(1.0);
-        let eye = frame::to_world(1.0, 4.0);
-        far_to_near(&mut slots, Vec3::new(eye.x as f32, 2.0, eye.z as f32));
-        let drawn = |pass: Pass| {
-            let seen = slots.iter().filter(|slot| pass.draws(slot));
-            seen.map(|slot| (8.2705 - f64::from(slot.place.x)).round() as i32)
-                .collect::<Vec<_>>()
+        find_touching(&mut slots);
+        let eye = frame::to_world(eye[0], eye[1]);
+        painted(&slots, Vec3::new(eye.x as f32, 2.0, eye.z as f32))
+            .into_iter()
+            .map(|(slot, part)| (tracks.tracks[slot].robot.id, part))
+            .collect()
+    }
+
+    fn tops(tracks: &Tracks, eye: [f64; 2]) -> Vec<u8> {
+        let parts = painted_from(tracks, eye).into_iter();
+        parts
+            .filter(|(_, part)| *part == Part::Top)
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    #[test]
+    fn robots_apart_are_painted_whole_from_far_to_near() {
+        let tracks = settled(vec![
+            at(1, [3.0, 4.0], 1.0),
+            at(2, [5.0, 4.0], 0.3),
+            at(3, [7.0, 4.0], 0.8),
+        ]);
+        let whole = |ids: [u8; 3]| ids.map(|id| [(id, Part::Side), (id, Part::Top)]).concat();
+        assert_eq!(painted_from(&tracks, [1.0, 4.0]), whole([3, 2, 1]));
+        assert_eq!(painted_from(&tracks, [9.0, 4.0]), whole([1, 2, 3]));
+    }
+
+    #[test]
+    fn which_of_two_touching_robots_is_on_top_does_not_depend_on_the_camera() {
+        for confidences in [[1.0, 1.0], [1.0, 0.3], [0.3, 1.0], [0.3, 0.3]] {
+            let tracks = settled(vec![
+                at(1, [5.0, 4.0], confidences[0]),
+                at(2, [5.2, 4.1], confidences[1]),
+            ]);
+            let first = tops(&tracks, [1.0, 4.0]);
+            for step in 0..64 {
+                let angle = f64::from(step) / 64.0 * 4.0 * FRAC_PI_2;
+                let eye = [5.1 + 3.0 * angle.cos(), 4.05 + 3.0 * angle.sin()];
+                assert_eq!(tops(&tracks, eye), first);
+                let parts = painted_from(&tracks, eye).into_iter().map(|(_, part)| part);
+                assert_eq!(
+                    parts.collect::<Vec<_>>(),
+                    [Part::Inner, Part::Side, Part::Top]
+                        .map(|p| [p; 2])
+                        .concat()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowd_of_robots_is_painted_once_each_with_every_side_before_the_tops_it_touches() {
+        let crowd = (0..SLOTS as u8).map(|i| {
+            let (x, y) = (f64::from(i % 4), f64::from(i / 4));
+            at(i, [4.0 + 0.7 * x, 2.0 + 0.9 * y], f32::from(i % 3) / 2.0)
+        });
+        let tracks = settled(crowd.collect());
+        let mut slots = tracks.slots(1.0);
+        find_touching(&mut slots);
+        let parts = painted(&slots, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(parts.len(), PARTS);
+        let place = |part| parts.iter().position(|p| *p == part).unwrap();
+        for a in 0..SLOTS {
+            for b in (0..SLOTS).filter(|&b| slots[a].touches(b)) {
+                assert!(slots[b].touches(a));
+                assert!(place((a, Part::Inner)) < place((b, Part::Side)));
+                assert!(place((a, Part::Side)) < place((b, Part::Top)));
+                assert_eq!(a < b, place((a, Part::Top)) < place((b, Part::Top)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_unsure_robot_is_over_a_solid_one_and_none_changes_places_while_they_touch() {
+        let eye = [1.0, 4.0];
+        let pair = |near: f32, far: f32, x: f64| {
+            robots(vec![at(1, [5.0, 4.0], near), at(2, [x, 4.0], far)])
         };
-        assert_eq!(drawn(Pass::Halo), [7, 5, 3]);
-        assert_eq!(drawn(Pass::Body), [7, 3]);
-        assert_eq!(drawn(Pass::Outline), [5]);
+        let mut tracks = settled(pair(0.3, 1.0, 5.2).robots);
+        assert_eq!(tops(&tracks, eye), [2, 1]);
+        tracks.set(&pair(1.0, 0.3, 5.2));
+        for _ in 0..30 {
+            tracks.step(0.02);
+            assert_eq!(tops(&tracks, eye), [2, 1]);
+        }
+        tracks.set(&pair(1.0, 0.3, 8.0));
+        tracks.step(1.0);
+        tracks.set(&pair(1.0, 0.3, 5.2));
+        tracks.step(1.0);
+        assert_eq!(tops(&tracks, eye), [1, 2]);
     }
 
     #[test]
@@ -791,7 +963,7 @@ mod tests {
             assert!(along > 0.0 && point[0].abs().max(point[1].abs()) <= HALF_M + 1e-9);
         }
         let body = body_mesh();
-        assert_eq!(body.count_vertices(), SLOTS * (1 + 3 * AROUND));
+        assert_eq!(body.count_vertices(), PARTS * 2 * AROUND);
         assert_eq!(halo_mesh().count_vertices(), SLOTS * 81);
     }
 }

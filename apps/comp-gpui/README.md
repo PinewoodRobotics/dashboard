@@ -373,6 +373,9 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   same light, and its clear sheets cover 20% of what is behind them. Other robots are near-black
   pucks with bumpers in a red and blue a little stronger than the field's. One that is less than 50%
   sure is a see-through pane with a wider bumper: it writes no depth, so it hides nothing behind it.
+  Tracks can stand in one another. Which top is over the other then never depends on the camera
+  or on depth, whose values are the same: unsure ones go over solid ones, newer ones over older
+  ones, and two that touch keep their order until they part (`painted` in `others.rs`).
   `camera-rig`'s settings hold the cameras and the path colors, which `path_line.wesl` calms a
   little.
 - A hub, tower or wall does not change at all while the robot is in view, and a trench never does
