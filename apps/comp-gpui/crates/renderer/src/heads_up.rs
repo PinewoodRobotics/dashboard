@@ -390,15 +390,15 @@ mod tests {
         sights.collect()
     }
 
-    /// Orbits of robots all around the blue hub, zoomed all the way in, not at all and all the
+    /// Orbits of robots all around the hub in the middle of `x`, zoomed all the way in, not at all and all the
     /// way out, from the usual height and from low down.
-    fn orbits_around_the_hub(mut see: impl FnMut(&str, bool, &Sight)) {
+    fn orbits_around_the_hub(x: f64, mut see: impl FnMut(&str, bool, &Sight)) {
         for mode in [DriveMode::Human, DriveMode::Ai] {
             for away in [1.15, 1.5, 2.0, 2.6, 3.4, 4.4] {
                 for sixth in 0..6 {
                     let angle = std::f64::consts::TAU * f64::from(sixth) / 6.0;
                     let (sin, cos) = angle.sin_cos();
-                    let pose = [4.625 + away * cos, 4.035 + away * sin, 0.7 * angle];
+                    let pose = [x + away * cos, 4.035 + away * sin, 0.7 * angle];
                     for (wheel, drag) in [
                         (0.0, 0.0),
                         (-4000.0, 0.0),
@@ -431,9 +431,12 @@ mod tests {
         }
     }
 
-    fn blue_hub() -> Obstacle {
-        let low = Vec3::new(2.774, 0.003, -0.742);
-        obstacle(Kind::Hub, low, Vec3::new(4.258, 3.057, 0.742))
+    const BLUE_HUB_X: f64 = 4.625;
+    const RED_HUB_X: f64 = 11.915;
+
+    fn hub(from: f32, to: f32) -> Obstacle {
+        let low = Vec3::new(from, 0.003, -0.742);
+        obstacle(Kind::Hub, low, Vec3::new(to, 3.057, 0.742))
     }
 
     /// Whether anything of the robot's box is behind the hub, whose edges are cut off by a little
@@ -456,25 +459,30 @@ mod tests {
 
     #[test]
     fn a_hub_never_changes_while_the_robot_is_in_view() {
-        let hub = blue_hub();
-        let (mut in_view, mut cleared, mut faded) = (0, 0, 0);
-        orbits_around_the_hub(|name, is_usual, sight| {
-            let presence = Presence::new(&hub, sight);
-            if !is_obstructed(&hub, sight) {
-                in_view += 1;
-                let state = (presence.opacity, presence.footprint, presence.clear);
-                assert_eq!(state, (1.0, 0.0, 0.0), "{name}: {:?}", sight.eye);
-            }
-            if is_usual {
-                assert_eq!(presence.opacity, 1.0, "{name}: {:?}", sight.eye);
-            }
-            cleared += usize::from(presence.clear > 0.5);
-            faded += usize::from(presence.opacity < 0.5);
-        });
-        assert!(
-            in_view > 10_000 && cleared > 100 && faded > 10,
-            "{in_view} {cleared} {faded}"
-        );
+        let hubs = [
+            (BLUE_HUB_X, hub(2.774, 4.258)),
+            (RED_HUB_X, hub(-4.258, -2.774)),
+        ];
+        for (x, hub) in hubs {
+            let (mut in_view, mut cleared, mut faded) = (0, 0, 0);
+            orbits_around_the_hub(x, |name, is_usual, sight| {
+                let presence = Presence::new(&hub, sight);
+                if !is_obstructed(&hub, sight) {
+                    in_view += 1;
+                    let state = (presence.opacity, presence.footprint, presence.clear);
+                    assert_eq!(state, (1.0, 0.0, 0.0), "{name}: {:?}", sight.eye);
+                }
+                if is_usual {
+                    assert_eq!(presence.opacity, 1.0, "{name}: {:?}", sight.eye);
+                }
+                cleared += usize::from(presence.clear > 0.5);
+                faded += usize::from(presence.opacity < 0.5);
+            });
+            assert!(
+                in_view > 10_000 && cleared > 100 && faded > 10,
+                "{in_view} {cleared} {faded}"
+            );
+        }
     }
 
     #[test]
@@ -493,7 +501,7 @@ mod tests {
             assert!(!presence.is_in_parts());
             hiding += usize::from(outlined > 0.5);
         };
-        orbits_around_the_hub(|name, _, sight| check(name, sight));
+        orbits_around_the_hub(BLUE_HUB_X, |name, _, sight| check(name, sight));
         for x in [3.0, 4.0, 4.6, 5.2, 5.75, 6.6, 8.0] {
             for wheel in [-4000.0, 0.0, 4000.0] {
                 for drag in [-300.0, -100.0, 0.0, 200.0] {

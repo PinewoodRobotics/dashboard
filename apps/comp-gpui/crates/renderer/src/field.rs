@@ -894,7 +894,7 @@ mod tests {
                 .add(field.light.material(Shape::Structure, pass)),
             state: FieldState::default(),
         });
-        let passes = passes.map(|pass| Layer {
+        let passes = [Pass::Solid, Pass::Marked, Pass::GhostSurface].map(|pass| Layer {
             pass,
             entity: world.spawn_empty().id(),
             visible: false,
@@ -939,6 +939,29 @@ mod tests {
         };
         let eye = robot.middle + away;
         (Sight { eye, robot }, outline)
+    }
+
+    #[test]
+    fn a_structure_is_solid_again_once_it_no_longer_hides_the_robot() {
+        let mut app = app();
+        let world = app.world_mut();
+        let mut field = field_with_a_hub(world);
+        let mut show = |robot_x: f32, away: Vec3, world: &mut World| {
+            let (sight, outline) = sight_from(robot_x, away);
+            field.show(1.0, None, 1.0, Some(&sight), Some(&outline), false, world);
+            let layers = &field.structures[0].layers;
+            let visible = layers.passes.iter().filter(|layer| layer.visible);
+            let visible: Vec<_> = visible.map(|layer| layer.pass).collect();
+            (visible, layers.opacity, layers.clear)
+        };
+        let (from_behind, from_beyond) = (Vec3::new(-4.0, 2.4, 0.0), Vec3::new(4.0, 2.8, 0.0));
+        for (robot_x, hiding) in [(2.0, Pass::GhostSurface), (1.1, Pass::Marked)] {
+            show(robot_x, from_behind, world);
+            assert_eq!(show(robot_x, from_behind, world).0, [hiding]);
+            show(robot_x, from_beyond, world);
+            let solid = (vec![Pass::Solid], 1.0, 0.0);
+            assert_eq!(show(robot_x, from_beyond, world), solid);
+        }
     }
 
     #[test]

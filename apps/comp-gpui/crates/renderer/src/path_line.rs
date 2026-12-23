@@ -51,6 +51,7 @@ const MOST_BEND_S: f64 = 0.3;
 const BENT: f64 = 1e-3;
 /// Faster than any robot, yet slow enough to see when the robot cuts a corner.
 const RETRACT_M_PER_S: f64 = 10.0;
+const SIGHT_POINT_EVERY_M: f64 = 0.25;
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct PathUniform {
@@ -218,6 +219,10 @@ impl PathLine {
     ) {
         self.state.step(dt, robot);
         self.show(look, warm_up, world);
+    }
+
+    pub fn sight_points(&self) -> Vec<Point> {
+        self.state.ribbon.sight_points()
     }
 
     fn show(&mut self, look: &camera_rig::PathLine, warm_up: bool, world: &mut World) {
@@ -438,6 +443,19 @@ impl Ribbon {
             self.mesh = Some(mesh(&drawn));
             self.built = self.is_bent();
         }
+    }
+
+    fn sight_points(&self) -> Vec<Point> {
+        let Some(line) = &self.line else {
+            return Vec::new();
+        };
+        let start = self.start.unwrap_or(0.0);
+        let count = ((self.end() - start) / SIGHT_POINT_EVERY_M).max(0.0) as usize;
+        (0..=count)
+            .map(|i| start + i as f64 * SIGHT_POINT_EVERY_M)
+            .filter(|&along| along < self.end() - fade(start, self.end()) * 0.35)
+            .map(|along| line.at(along))
+            .collect()
     }
 }
 
