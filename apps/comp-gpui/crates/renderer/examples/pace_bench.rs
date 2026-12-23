@@ -108,6 +108,9 @@ mod bench {
                     } if generation == ring.generation => {
                         if measuring.is_some() {
                             stats.frame(ready_us, tick_ms, cpu_ms, gpu_ms);
+                            stats
+                                .transport_ms
+                                .push(protocol::now_us().saturating_sub(ready_us) as f64 / 1000.0);
                         }
                         latest = Some((slot, seq, ready_us));
                     }
@@ -175,6 +178,7 @@ mod bench {
         tick_ms: Vec<f64>,
         cpu_ms: Vec<f64>,
         gpu_ms: Vec<f64>,
+        transport_ms: Vec<f64>,
     }
 
     impl Stats {
@@ -210,6 +214,7 @@ mod bench {
                 ("tick wall", &mut self.tick_ms),
                 ("main cpu", &mut self.cpu_ms),
                 ("gpu", &mut self.gpu_ms),
+                ("to host", &mut self.transport_ms),
             ] {
                 println!("{name:>9} ms {}", summary(values));
             }
