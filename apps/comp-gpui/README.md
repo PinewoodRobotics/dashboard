@@ -378,9 +378,11 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   pixel against the robot's box with soft edges (`clearing` in `field.wesl`), and the more the
   farther it is from the robot. All of it follows where the camera and robot are, without timers,
   so nothing pops while the camera turns around the robot. One the
-  robot is under or close to, such as the trench it drives through, never clears: where the field
-  hides the robot, a box around it shows through as a faint bumper-green fill with a thin outline
-  (`see_through.rs`). The path is hidden behind structures like the carpet is. A faded structure
+  robot is under or close to, such as the trench it drives through, never clears: where field
+  geometry that is drawn solid hides the robot, it draws the robot's bumper outline over itself, a
+  thin bumper-green rounded rectangle with a faint fill that fades out upward (`outline` in
+  `field.wesl`). A faded or cleared surface, another robot and the robot itself never show it. The
+  path is hidden behind structures like the carpet is. A faded structure
   takes the color behind it instead of its own, and clear panels draw only their front surface, so
   neither shows as a pale sheet. `field_parts.rs` finds them by position (`field_places.rs`), so it fits the
   2026 field only. `field_holes.rs` fills bolt holes and drops bolt heads on flat panels as the field

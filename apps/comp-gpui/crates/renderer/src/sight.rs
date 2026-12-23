@@ -2,9 +2,9 @@
 //! when the camera gets close to it. Otherwise it stays solid, and a structure that stands clear
 //! of the robot but in front of it clears where it covers the robot, fragment by fragment, in
 //! `field.wesl`, whose `clearing` is the same as the one here. One that the robot is under or
-//! close to never clears: the robot shows through it as an outline (`see_through.rs`).
+//! close to never clears: where it hides the robot it draws the robot's outline over itself.
 
-use bevy::math::Vec3;
+use bevy::math::{Quat, Vec2, Vec3};
 
 /// The camera swings through structures faster than they could fade once they block the view, so
 /// they go with its distance, between these two.
@@ -131,6 +131,117 @@ impl Presence {
     }
 }
 
+/// The robot's bumper outline, which the field draws over itself where it hides it (`outline` in
+/// `field.wesl`): a rounded rectangle at the top of the bumper, with a faint fill inside and on
+/// low walls up from it that fade out upward.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub middle: Vec3,
+    /// From the outline's own frame, in which it lies flat at y = 0, to the world.
+    pub rotation: Quat,
+    pub half: Vec2,
+    pub opacity: f32,
+}
+
+#[cfg(test)]
+pub const OUTLINE_CORNER_M: f32 = 0.06;
+/// How far in front of the outline a surface has to stand to show it at all, and over how much
+/// more it comes in fully, which keeps it off the surfaces the robot touches or reaches into.
+#[cfg(test)]
+pub const OUTLINE_BEFORE_M: f32 = 0.1;
+#[cfg(test)]
+pub const OUTLINE_OVER_M: f32 = 0.3;
+#[cfg(test)]
+pub const OUTLINE_WALL_M: f32 = 0.3;
+#[cfg(test)]
+pub const OUTLINE_LINE: f32 = 0.9;
+#[cfg(test)]
+pub const OUTLINE_FILL: f32 = 0.06;
+#[cfg(test)]
+pub const OUTLINE_LINE_PX: f32 = 0.8;
+/// A surface shows the outline only as far as it hides what is behind it: from not at all at
+/// the first opacity to fully at the second.
+#[cfg(test)]
+pub const OUTLINE_HIDDEN: (f32, f32) = (0.7, 0.98);
+
+#[cfg(test)]
+fn rounded_rect(p: Vec2, half: Vec2) -> f32 {
+    let q = p.abs() - half + OUTLINE_CORNER_M;
+    q.max(Vec2::ZERO).length() + q.max_element().min(0.0) - OUTLINE_CORNER_M
+}
+
+#[cfg(test)]
+fn joined(span: Vec2, other: Vec2) -> Vec2 {
+    if other.x > other.y {
+        span
+    } else {
+        Vec2::new(span.x.min(other.x), span.y.max(other.y))
+    }
+}
+
+#[cfg(test)]
+fn rounded_span(from: Vec2, way: Vec2, half: Vec2) -> Vec2 {
+    let box_span = |half: Vec2| {
+        let way = way.map(|c| if c.abs() < 1e-6 { 1e-6 } else { c });
+        let (a, b) = ((-half - from) / way, (half - from) / way);
+        Vec2::new(a.min(b).max_element(), a.max(b).min_element())
+    };
+    let circle_span = |middle: Vec2| {
+        let f = from - middle;
+        let a = way.dot(way).max(1e-12);
+        let b = f.dot(way);
+        let d = b * b - a * (f.dot(f) - OUTLINE_CORNER_M * OUTLINE_CORNER_M);
+        if d < 0.0 {
+            return Vec2::new(1e9, -1e9);
+        }
+        Vec2::new(-b - d.sqrt(), -b + d.sqrt()) / a
+    };
+    let inner = half - OUTLINE_CORNER_M;
+    let mut span = Vec2::new(1e9, -1e9);
+    span = joined(span, box_span(Vec2::new(half.x, inner.y)));
+    span = joined(span, box_span(Vec2::new(inner.x, half.y)));
+    for corner in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        span = joined(span, circle_span(inner * Vec2::from(corner)));
+    }
+    span
+}
+
+/// How much of the outline a surface at `point` shows, before its own opacity, where a pixel
+/// covers `pixel_m` of the outline's plane.
+#[cfg(test)]
+pub fn outline(eye: Vec3, point: Vec3, outline: &Outline, pixel_m: f32) -> f32 {
+    let inverse = outline.rotation.inverse();
+    let from = inverse * (eye - outline.middle);
+    let way = inverse * (point - eye);
+    let in_front = |at: f32| {
+        let before = (at - 1.0) * way.length();
+        smoothstep(OUTLINE_BEFORE_M, OUTLINE_BEFORE_M + OUTLINE_OVER_M, before)
+    };
+    let on_plane_at = -from.y / if way.y.abs() < 1e-6 { 1e-6 } else { way.y };
+    let on_plane = Vec2::new(from.x, from.z) + Vec2::new(way.x, way.z) * on_plane_at;
+    let edge = rounded_rect(on_plane, outline.half);
+    let px = OUTLINE_LINE_PX;
+    let line = in_front(on_plane_at) * (1.0 - smoothstep(px - 0.5, px + 0.5, edge.abs() / pixel_m));
+    let mut fill = in_front(on_plane_at) * (1.0 - smoothstep(-pixel_m, pixel_m, edge));
+    let span = rounded_span(
+        Vec2::new(from.x, from.z),
+        Vec2::new(way.x, way.z),
+        outline.half,
+    );
+    for at in [span.x, span.y] {
+        let up = (from.y + way.y * at) / OUTLINE_WALL_M;
+        if span.x <= span.y && (0.0..=1.0).contains(&up) {
+            fill = fill.max(in_front(at) * (1.0 - up) * (1.0 - up));
+        }
+    }
+    (OUTLINE_LINE * line).max(OUTLINE_FILL * fill) * outline.opacity
+}
+
+#[cfg(test)]
+pub fn hides(opacity: f32) -> f32 {
+    smoothstep(OUTLINE_HIDDEN.0, OUTLINE_HIDDEN.1, opacity)
+}
+
 #[cfg(test)]
 fn distance_to_box(p: Vec3, half: Vec3) -> f32 {
     let q = p.abs() - half;
@@ -239,6 +350,17 @@ mod tests {
             format!("const CLEAR_FROM_M = {CLEAR_FROM_M:?};"),
             format!("const CLEAR_OVER_M = {CLEAR_OVER_M:?};"),
             format!("const CLOSEST_STEPS = {CLOSEST_STEPS};"),
+            format!("const OUTLINE_CORNER_M = {OUTLINE_CORNER_M:?};"),
+            format!("const OUTLINE_BEFORE_M = {OUTLINE_BEFORE_M:?};"),
+            format!("const OUTLINE_OVER_M = {OUTLINE_OVER_M:?};"),
+            format!("const OUTLINE_WALL_M = {OUTLINE_WALL_M:?};"),
+            format!("const OUTLINE_LINE = {OUTLINE_LINE:?};"),
+            format!("const OUTLINE_FILL = {OUTLINE_FILL:?};"),
+            format!("const OUTLINE_LINE_PX = {OUTLINE_LINE_PX:?};"),
+            format!(
+                "const OUTLINE_HIDDEN = vec2<f32>({:?}, {:?});",
+                OUTLINE_HIDDEN.0, OUTLINE_HIDDEN.1
+            ),
         ] {
             assert!(shader.contains(&line), "{line}");
         }
@@ -385,6 +507,117 @@ mod tests {
         assert!(from_behind_the_hub.iter().any(|&shown| shown < 0.5));
         let from_beyond_the_robot = &shown[0];
         assert!(from_beyond_the_robot.iter().all(|&shown| shown == 1.0));
+    }
+
+    const CLEARED_OPACITY: f32 = 0.15;
+    const PIXEL_M: f32 = 0.01;
+
+    fn outline_of(robot: &RobotBox) -> Outline {
+        Outline {
+            middle: robot.middle.with_y(0.14),
+            rotation: Quat::from_rotation_y(robot.yaw),
+            half: Vec2::new(0.425, 0.47),
+            opacity: 1.0,
+        }
+    }
+
+    /// How much of the outline the hub shows at each of its surface points, as `field.wesl`
+    /// blends it: by how much the hub hides what is behind it there.
+    fn outline_shown(eye: Vec3, robot: &RobotBox) -> Vec<(Vec3, f32)> {
+        let presence = settled(&HUB, &Sight { eye, robot: *robot });
+        let outline_at = outline_of(robot);
+        surface(&HUB, 40)
+            .into_iter()
+            .map(|point| {
+                let cleared = if presence.may_clear() {
+                    presence.clear * clearing(eye, point, robot)
+                } else {
+                    0.0
+                };
+                let opacity = presence.opacity * (1.0 + (CLEARED_OPACITY - 1.0) * cleared);
+                let shown = outline(eye, point, &outline_at, PIXEL_M) * hides(opacity);
+                (point, shown)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_outline_is_in_the_bumper_green() {
+        let [r, g, b] = crate::look::BUMPER;
+        let line = format!("const GREEN = vec3<f32>({r}.0, {g}.0, {b}.0) / 255.0;");
+        assert!(include_str!("field.wesl").contains(&line), "{line}");
+    }
+
+    #[test]
+    fn a_hub_the_robot_is_close_to_shows_the_outline_where_it_hides_the_robot() {
+        let robot = robot_at(1.15, 0.0, 0.2);
+        let eye = robot.middle + Vec3::new(-6.8, 4.4, 0.6);
+        assert!(!settled(&HUB, &Sight { eye, robot }).may_clear());
+        let shown = outline_shown(eye, &robot);
+        let lines = shown.iter().filter(|(_, shown)| *shown > 0.5).count();
+        assert!(lines > 0, "{lines}");
+        for (point, shown) in shown {
+            if shown > 0.0 {
+                let way = (point - eye).normalize();
+                let miss = (eye + way * (robot.middle - eye).dot(way)).distance(robot.middle);
+                assert!(miss < robot.reach(), "{point}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hub_that_clears_or_fades_shows_no_outline_there() {
+        let robot = robot_at(2.0, 0.0, 0.3);
+        let eye = chase(&robot, 1.0);
+        let presence = settled(&HUB, &Sight { eye, robot });
+        assert!(presence.may_clear() && presence.clear == 1.0);
+        let mut cleared = 0;
+        for (point, shown) in outline_shown(eye, &robot) {
+            if clearing(eye, point, &robot) > 0.6 {
+                cleared += 1;
+                assert_eq!(shown, 0.0, "{point}");
+            }
+        }
+        assert!(cleared > 0);
+
+        let near = robot_at(1.05, 0.0, 0.0);
+        let close = Vec3::new(-1.0, 2.2, 0.0);
+        let sight = Sight {
+            eye: close,
+            robot: near,
+        };
+        assert!(settled(&HUB, &sight).opacity < 0.5);
+        let shown = outline_shown(close, &near);
+        assert!(shown.iter().all(|(_, shown)| *shown == 0.0));
+    }
+
+    #[test]
+    fn a_hub_the_robot_touches_from_the_camera_side_shows_no_outline() {
+        for yaw in [0.0f32, 0.3, -0.25] {
+            let reach = 0.44 * (yaw.cos() + yaw.sin().abs());
+            let robot = robot_at(HUB_HIGH.x + reach + 0.01, 0.0, yaw);
+            for (turn, up) in [(0.0, 2.6), (0.5, 2.6), (-0.6, 1.4), (0.0, 0.8), (1.2, 2.0)] {
+                let (sin, cos) = f32::sin_cos(turn);
+                let eye = robot.middle + Vec3::new(4.0 * cos, up, 4.0 * sin);
+                for (point, shown) in outline_shown(eye, &robot) {
+                    assert_eq!(shown, 0.0, "{yaw} {turn} {up}: {point}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_surface_shows_the_outline_only_from_a_little_in_front_of_it() {
+        let robot = robot_at(0.0, 0.0, 0.0);
+        let outline_at = outline_of(&robot);
+        let eye = Vec3::new(-3.0, 3.0, 0.0);
+        let edge = Vec3::new(0.425, 0.14, 0.0);
+        let way = (edge - eye).normalize();
+        let at = |before: f32| outline(eye, edge - way * before, &outline_at, PIXEL_M);
+        assert_eq!(at(0.09), 0.0);
+        assert!(at(0.15) > 0.0 && at(0.15) < 0.1, "{}", at(0.15));
+        assert!(at(0.45) > 0.8, "{}", at(0.45));
+        assert!(at(2.0) > 0.8, "{}", at(2.0));
     }
 
     #[test]

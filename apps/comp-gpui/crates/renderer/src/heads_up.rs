@@ -16,8 +16,7 @@ use crate::model::{Model, ModelKey};
 use crate::others::OtherRobots;
 use crate::path_line::PathLine;
 use crate::robot_look::RobotLooks;
-use crate::see_through::SeeThrough;
-use crate::sight::{RobotBox, Sight};
+use crate::sight::{Outline, RobotBox, Sight};
 use crate::stage::{self, Shot, StageKind};
 use crate::view::WARM_UP_FRAMES;
 
@@ -29,6 +28,10 @@ const ROBOT_BOUNDS: (Vec3, Vec3) = (Vec3::new(-0.44, -0.44, -0.053), Vec3::new(0
 /// back. The parked close-up is at 1.96 m.
 const FAR_FROM_M: f32 = 2.5;
 const NEAR_FROM_M: f32 = 2.2;
+/// The robot's outline is drawn this high above the bottom of its wheels, at the top of the
+/// bumper, and this far inside its box, so that it stays off whatever the robot touches.
+const OUTLINE_UP_M: f32 = 0.14;
+const OUTLINE_INSET_M: f32 = 0.02;
 
 pub struct HeadsUp {
     rig: CameraRig,
@@ -41,7 +44,6 @@ pub struct HeadsUp {
     is_far: bool,
     /// Of every robot model loaded, in the models' frame.
     bounds: Option<(Vec3, Vec3)>,
-    see_through: SeeThrough,
     field: Field,
     path: PathLine,
     others: OtherRobots,
@@ -63,9 +65,6 @@ impl HeadsUp {
         for light in stage::spawn_lights(StageKind::Robot, &layers, world) {
             world.entity_mut(light).insert(ChildOf(robot));
         }
-        let see_through = SeeThrough::new(stage::upright(body, world), &layers, world);
-        let (low, high) = ROBOT_BOUNDS;
-        see_through.fit(low, high, world);
         Self {
             rig: CameraRig::default(),
             drive: DriveState::UNKNOWN,
@@ -75,7 +74,6 @@ impl HeadsUp {
             far: RobotLooks::default(),
             is_far: false,
             bounds: None,
-            see_through,
             field: Field::new(robot, &layers, world),
             path: PathLine::new(&layers, world),
             others: OtherRobots::new(&layers, world),
@@ -99,7 +97,6 @@ impl HeadsUp {
                         .bounds
                         .map_or((low, high), |(l, h)| (l.min(low), h.max(high)));
                     self.bounds = Some((low, high));
-                    self.see_through.fit(low, high, world);
                 }
             }
             ModelKey::Field => {
@@ -160,16 +157,25 @@ impl HeadsUp {
             .filter(|_| driving > 0.0 && view.robot.is_some())
             .map(|robot| {
                 let yaw = frame::yaw(robot.heading);
-                let body = stage::robot_transform(robot.x, robot.y, robot.heading) * lean(stance, yaw);
+                let body =
+                    stage::robot_transform(robot.x, robot.y, robot.heading) * lean(stance, yaw);
                 (body, yaw as f32)
             });
         let sight = drawn.map(|(body, yaw)| Sight {
             eye,
             robot: robot_box(bounds, body, yaw),
         });
+        let outline = drawn.map(|(body, _)| outline(bounds, body, driving * opacity));
         let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
-        self.field
-            .show(driving, standing, opacity, sight.as_ref(), warm_up, world);
+        self.field.show(
+            driving,
+            standing,
+            opacity,
+            sight.as_ref(),
+            outline.as_ref(),
+            warm_up,
+            world,
+        );
         self.others.update(dt, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,
@@ -187,8 +193,6 @@ impl HeadsUp {
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
             looks.show((seen || warm_up).then_some(driving), opacity, light, world);
         }
-        let see_through = if warm_up { 1.0 } else { driving * opacity };
-        self.see_through.show(see_through, world);
 
         // Until there is a pose the parked view still shows the robot, but the field must not
         // show it somewhere it is not.
@@ -248,6 +252,17 @@ fn robot_box((low, high): (Vec3, Vec3), body: Transform, yaw: f32) -> RobotBox {
         middle: body.transform_point(cad_z_up(low.midpoint(high))),
         half: cad_z_up((high - low) / 2.0).abs(),
         yaw,
+    }
+}
+
+fn outline((low, high): (Vec3, Vec3), body: Transform, opacity: f32) -> Outline {
+    let middle = low.midpoint(high).with_z(low.z + OUTLINE_UP_M);
+    let half = (high - low).truncate() / 2.0 - OUTLINE_INSET_M;
+    Outline {
+        middle: body.transform_point(cad_z_up(middle)),
+        rotation: body.rotation,
+        half,
+        opacity,
     }
 }
 

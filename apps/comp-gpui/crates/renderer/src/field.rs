@@ -1,7 +1,8 @@
 //! The field of the heads-up scene: the floor and the structures on it, in the light baked for
 //! them.
 //! It fades out as one solid image when the robot parks, and a structure fades on its own as the
-//! camera gets close to it, or clears where it stands in front of the robot (`sight.rs`). Plain
+//! camera gets close to it, or clears where it stands in front of the robot (`sight.rs`). Where it
+//! hides the robot it draws the robot's outline over itself. Plain
 //! alpha blending would show every hidden face of the CAD through the ones in
 //! front of it, so whatever is translucent has its depth drawn first and then only its front
 //! surface blended over what is behind.
@@ -25,7 +26,7 @@ use crate::look::{
     CARPET_Y, DEPTH_SORT_BIAS, FOOTPRINT_SORT_BIAS, GHOST_DEPTH_SORT_BIAS, GHOST_SURFACE_SORT_BIAS,
     GLASS_DEPTH_SORT_BIAS, PARKED_GROUND_SORT_BIAS, ROBOT_SHADOW_SORT_BIAS, SURFACE_SORT_BIAS,
 };
-use crate::sight::{Obstacle, Presence, RobotBox, Sight};
+use crate::sight::{Obstacle, Outline, Presence, RobotBox, Sight};
 
 const SHADER: Handle<Shader> = uuid_handle!("0b9d4c52-7c1e-4a0c-8d0e-52b7f3a9e6d4");
 const LOOK: Handle<Shader> = uuid_handle!("5f0f8f2b-6a0d-4b0e-a3a5-3d1f2c8b7e10");
@@ -105,6 +106,9 @@ struct FieldState {
     shown: [Vec4; 3],
     /// The middle of the robot's box and its yaw, then half its size.
     robot_box: [Vec4; 2],
+    /// The middle of the robot's outline and how much it shows, the rotation from its frame to the
+    /// world, and half its size.
+    outline: [Vec4; 3],
 }
 
 impl Default for FieldState {
@@ -113,6 +117,7 @@ impl Default for FieldState {
             robot: Vec4::ZERO,
             shown: [Vec4::ONE; 3],
             robot_box: [Vec4::ZERO; 2],
+            outline: [Vec4::ZERO; 3],
         }
     }
 }
@@ -122,6 +127,20 @@ fn robot_box_uniform(robot: &RobotBox) -> [Vec4; 2] {
     [
         robot.middle.map(step).extend(step(robot.yaw)),
         robot.half.extend(0.0),
+    ]
+}
+
+fn outline_uniform(outline: Option<&Outline>) -> [Vec4; 3] {
+    let Some(outline) = outline.filter(|outline| outline.opacity > 0.0) else {
+        return [Vec4::ZERO; 3];
+    };
+    let step = |v: f32| (v * 400.0).round() / 400.0;
+    let rotation = Vec4::from(outline.rotation).map(|c| (c * 4096.0).round() / 4096.0);
+    let opacity = (outline.opacity.clamp(0.0, 1.0) * 64.0).round() / 64.0;
+    [
+        outline.middle.map(step).extend(opacity),
+        rotation,
+        outline.half.extend(0.0).extend(0.0),
     ]
 }
 
@@ -640,9 +659,9 @@ impl Field {
     }
 
     /// `robot` is where the robot stands on the field, if it does. `sight` is what the driver has
-    /// to see, if anything. `warm_up` draws everything, so that no pipeline is compiled in the
-    /// middle of a fade. The robot's shadow also fades with the robot, but not all the way with
-    /// the field.
+    /// to see, if anything, and `outline` the robot's outline to draw where the field hides it.
+    /// `warm_up` draws everything, so that no pipeline is compiled in the middle of a fade. The
+    /// robot's shadow also fades with the robot, but not all the way with the field.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -650,6 +669,7 @@ impl Field {
         robot: Option<Vec3>,
         robot_opacity: f32,
         sight: Option<&Sight>,
+        outline: Option<&Outline>,
         warm_up: bool,
         world: &mut World,
     ) {
@@ -657,6 +677,7 @@ impl Field {
             robot_box: sight.map_or(self.state.robot_box, |sight| {
                 robot_box_uniform(&sight.robot)
             }),
+            outline: outline_uniform(outline),
             ..FieldState::default()
         };
         self.floor.show(opacity, 1.0, None, warm_up, world);
@@ -779,7 +800,7 @@ mod tests {
         };
         let mut show = |robot: RobotBox, eye: Vec3, world: &mut World| {
             let sight = Sight { eye, robot };
-            field.show(1.0, None, 1.0, Some(&sight), false, world);
+            field.show(1.0, None, 1.0, Some(&sight), None, false, world);
             let presence = &field.structures[0].presence;
             (presence.opacity, presence.may_clear())
         };

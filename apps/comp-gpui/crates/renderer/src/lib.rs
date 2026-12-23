@@ -23,7 +23,6 @@ mod pace;
 mod path_line;
 mod producer;
 mod robot_look;
-mod see_through;
 mod sight;
 mod slot;
 mod stage;
