@@ -20,6 +20,8 @@ struct PathLine {
     taper: f32,
     // Meters above the carpet, or above the bump it crosses.
     lift: f32,
+    // Meters along by which all of it counts as below the path that replaces it.
+    behind: f32,
 }
 
 // Earlier parts of a path count as above later ones where it crosses itself, in this many meters
@@ -46,7 +48,8 @@ fn vertex(
     let world = mesh_position_local_to_world(get_world_from_local(instance), local);
     var out: Fragment;
     out.clip = position_world_to_clip(world.xyz);
-    out.clip.z *= 1.0 + clamp(ORDERED_M + line.start - uv.x, 0.0, ORDERED_M) * NEARER_PER_M;
+    let above = clamp(ORDERED_M + line.start - uv.x, 0.0, ORDERED_M) - line.behind;
+    out.clip.z *= 1.0 + above * NEARER_PER_M;
     out.uv = uv;
     return out;
 }
