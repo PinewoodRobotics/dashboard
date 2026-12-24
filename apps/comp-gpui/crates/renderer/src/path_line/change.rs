@@ -290,30 +290,33 @@ mod tests {
     /// Pulls back from `old` and grows into `new` without lying anywhere else.
     #[track_caller]
     fn assert_pulls_back(old: &[[f32; 2]], new: &[[f32; 2]], robot: Point, what: &str) {
-        let mut state = PathState::default();
-        state.set_points(old, true);
-        run(&mut state, 1.0, robot);
-        state.set_points(new, true);
         let lines = [old, new].map(curved);
-        let mut shortest = f64::INFINITY;
-        for frame in 0..2 * CHANGE_FRAMES {
-            step(&mut state, DT, robot);
-            if frame == 0 {
-                assert!(
-                    matches!(state.ribbon.change, Some(Change::PullBack(_))),
-                    "{what}"
-                );
+        for fps in [45.0, 60.0, 120.0] {
+            let what = format!("{what} at {fps}");
+            let mut state = PathState::default();
+            state.set_points(old, true);
+            run(&mut state, 1.0, robot);
+            state.set_points(new, true);
+            let mut shortest = f64::INFINITY;
+            for frame in 0..(0.5 * fps) as usize {
+                step(&mut state, 1.0 / fps, robot);
+                if frame == 0 {
+                    assert!(
+                        matches!(state.ribbon.change, Some(Change::PullBack(_))),
+                        "{what}"
+                    );
+                }
+                assert_eq!(state.ribbon.share(), 1.0, "{what}");
+                shortest = shortest.min(length(&state));
+                for point in visible(&state) {
+                    let off = off(&lines[0], point).min(off(&lines[1], point));
+                    assert!(off < 0.36, "{what}: {off}");
+                }
             }
-            assert_eq!(state.ribbon.share(), 1.0, "{what}");
-            shortest = shortest.min(length(&state));
-            for point in visible(&state) {
-                let off = off(&lines[0], point).min(off(&lines[1], point));
-                assert!(off < 0.36, "{what}: {off}");
-            }
+            assert!(shortest < 0.3, "{what}: {shortest}");
+            run(&mut state, SETTLED_S, robot);
+            assert_shows(&state, new, &what);
         }
-        assert!(shortest < 0.3, "{what}: {shortest}");
-        run(&mut state, SETTLED_S, robot);
-        assert_shows(&state, new, what);
     }
 
     #[test]
@@ -365,11 +368,13 @@ mod tests {
 
     #[test]
     fn a_stub_that_turns_back_under_the_robot_does_not_pull_back() {
-        let mut state = showing(&[[4.6, 2.6], [5.3, 2.6]]);
-        state.set_points(&[[4.6, 2.6], [3.9, 2.6]], true);
-        for _ in 0..CHANGE_FRAMES {
-            step(&mut state, DT, ROBOT);
-            assert!(state.ribbon.change.is_none());
+        for fps in [45.0, 60.0, 120.0] {
+            let mut state = showing(&[[4.6, 2.6], [5.3, 2.6]]);
+            state.set_points(&[[4.6, 2.6], [3.9, 2.6]], true);
+            for _ in 0..(0.25 * fps) as usize {
+                step(&mut state, 1.0 / fps, ROBOT);
+                assert!(state.ribbon.change.is_none(), "{fps}");
+            }
         }
     }
 
