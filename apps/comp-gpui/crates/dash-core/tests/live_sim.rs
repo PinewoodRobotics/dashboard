@@ -36,7 +36,7 @@ impl Live {
         let now = self.clock.now_us();
         let pumped = self.nt.pump(now);
         self.model.step(now);
-        if let Some(ready) = pumped.connection {
+        for ready in pumped.connection {
             self.model.set_connected(ready);
         }
         if let Some(t) = pumped.subscribed_server_us {

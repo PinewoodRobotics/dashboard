@@ -140,7 +140,7 @@ impl NtSource {
         let model_now = data.now_us();
         data.dash.step(model_now);
         let mut changed = !pumped.is_empty();
-        if let Some(ready) = pumped.connection {
+        for ready in pumped.connection {
             data.dash.set_connected(ready);
         }
         if let Some(t) = pumped.subscribed_server_us {
@@ -297,6 +297,43 @@ mod tests {
             Some(DriveState::Fsd),
             "held through link loss"
         );
+    }
+
+    #[test]
+    fn a_reconnect_between_two_ticks_drops_the_old_connections_autos() {
+        let mut l = Live::new();
+        let hello = |boot_id| {
+            (
+                wire::HELLO,
+                "int[]",
+                NtValue::IntArray(vec![1, 0, 2027, 0, boot_id, 1]),
+            )
+        };
+        l.set_state(State::Ready);
+        l.values(&[
+            hello(9),
+            (
+                wire::AUTO_OPTIONS,
+                "string[]",
+                NtValue::StringArray(vec!["Old".into()]),
+            ),
+            (wire::AUTO_SELECTED, "string", NtValue::String("Old".into())),
+        ]);
+        assert!(l.data.dash.auto_live() && l.data.dash.auto_selected_live());
+
+        for (state, previous) in [
+            (State::Connecting, State::Ready),
+            (State::Syncing, State::Connecting),
+            (State::Ready, State::Syncing),
+        ] {
+            l.events
+                .send(vec![Event::Client(ClientEvent::State { state, previous })])
+                .unwrap();
+        }
+        l.values(&[hello(10)]);
+        assert!(l.data.dash.hello().is_some());
+        assert!(!l.data.dash.auto_live());
+        assert!(!l.data.dash.auto_selected_live());
     }
 
     #[test]

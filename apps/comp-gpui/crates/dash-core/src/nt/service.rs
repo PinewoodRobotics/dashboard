@@ -24,14 +24,15 @@ pub struct Entry {
     pub updates: u64,
 }
 
-/// What one `pump` brought in, in arrival order.
+/// What one `pump` brought in. Apply `connection` first: the rest, in arrival order, is only
+/// what came after READY was last left.
 #[derive(Debug, Default)]
 pub struct Pumped {
     pub values: Vec<TopicValue>,
     /// Topics the server unannounced: their publisher went away.
     pub unpublished: Vec<String>,
-    /// Some(ready) when READY was entered or left.
-    pub connection: Option<bool>,
+    /// Every time READY was entered (true) or left (false).
+    pub connection: Vec<bool>,
     /// The synced server time at which the current connection last subscribed.
     pub subscribed_server_us: Option<i64>,
     /// The client thread has exited.
@@ -42,7 +43,7 @@ impl Pumped {
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
             && self.unpublished.is_empty()
-            && self.connection.is_none()
+            && self.connection.is_empty()
             && self.subscribed_server_us.is_none()
     }
 }
@@ -124,7 +125,12 @@ impl NtService {
                         let ready = state == State::Ready;
                         if ready != self.ready {
                             self.ready = ready;
-                            out.connection = Some(ready);
+                            out.connection.push(ready);
+                            if !ready {
+                                out.values.clear();
+                                out.unpublished.clear();
+                                out.subscribed_server_us = None;
+                            }
                         }
                     }
                     Event::Client(ClientEvent::Announced { name, type_str }) => {
@@ -388,6 +394,55 @@ mod tests {
         h.t().server_close();
         h.poll();
         assert_eq!(h.connection, vec![true, false]);
+    }
+
+    #[test]
+    fn a_reconnect_between_two_pumps_keeps_only_the_new_connections_values() {
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let mut nt = NtService::new(cmd_tx, ev_rx);
+        let state = |state, previous| Event::Client(ClientEvent::State { state, previous });
+        let value = |name: &str| {
+            Event::Client(ClientEvent::Values(vec![TopicValue {
+                name: name.into(),
+                type_str: "int".into(),
+                value: NtValue::Int(1),
+                server_ts: 1,
+            }]))
+        };
+        ev_tx
+            .send(vec![state(State::Ready, State::Syncing)])
+            .unwrap();
+        assert_eq!(nt.pump(0).connection, [true]);
+
+        ev_tx
+            .send(vec![
+                value("/m/old"),
+                Event::Client(ClientEvent::Unannounced {
+                    name: "/m/x".into(),
+                    id: 1,
+                }),
+                state(State::Connecting, State::Ready),
+            ])
+            .unwrap();
+        ev_tx
+            .send(vec![
+                state(State::Syncing, State::Connecting),
+                state(State::Ready, State::Syncing),
+                Event::Client(ClientEvent::Subscribed { server_us: 7 }),
+                value("/m/x"),
+            ])
+            .unwrap();
+        let p = nt.pump(0);
+        assert_eq!(p.connection, [false, true]);
+        assert_eq!(
+            p.values.iter().map(|v| &*v.name).collect::<Vec<_>>(),
+            ["/m/x"]
+        );
+        assert!(p.unpublished.is_empty());
+        assert_eq!(p.subscribed_server_us, Some(7));
+        assert!(!nt.is_live("/m/old"));
+        assert!(nt.is_live("/m/x"));
     }
 
     #[test]
