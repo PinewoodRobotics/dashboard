@@ -102,9 +102,9 @@ pub(crate) fn install(
     let result = prepare_and_swap(layout, paths, &mut j, &from);
     match result {
         Ok(()) => {
-            j.phase = Phase::Swapped;
-            let _ = write_journal(paths, &j);
-            finalize(&j, paths);
+            if let Err(e) = finalize(&mut j, paths) {
+                paths.log(&format!("the next start finishes the update: {e}"));
+            }
             Ok(())
         }
         Err(e) => {
@@ -216,8 +216,11 @@ fn fully_swapped(j: &Journal) -> bool {
             }))
 }
 
-fn finalize(j: &Journal, paths: &Paths) {
-    if j.displaced != j.previous_slot {
+fn finalize(j: &mut Journal, paths: &Paths) -> Result<(), String> {
+    // Once `displaced` is gone, a journal still at `Swapping` would undo the new version away.
+    j.phase = Phase::Swapped;
+    write_journal(paths, j)?;
+    if j.displaced != j.previous_slot && j.displaced.exists() {
         if j.previous_slot.exists() && fs::remove_dir_all(&j.previous_slot).is_err() {
             let _ = rename(&j.previous_slot, &trash_path(&paths.updates));
         }
@@ -248,21 +251,21 @@ fn finalize(j: &Journal, paths: &Paths) {
         }
     }
     let _ = fs::remove_file(paths.journal());
+    Ok(())
 }
 
 /// Finishes or undoes a swap that a crash cut short.
 pub(crate) fn recover(paths: &Paths) -> Result<(), String> {
     let text = fs::read_to_string(paths.journal())
         .map_err(|e| io_err("cannot read", &paths.journal(), e))?;
-    let Ok(j) = serde_json::from_str::<Journal>(&text) else {
+    let Ok(mut j) = serde_json::from_str::<Journal>(&text) else {
         paths.log("dropping an unreadable swap journal");
         let _ = fs::remove_file(paths.journal());
         return Ok(());
     };
     if fully_swapped(&j) {
         paths.log("finishing an update that was cut short");
-        finalize(&j, paths);
-        Ok(())
+        finalize(&mut j, paths)
     } else if undo(&j) {
         paths.log("undid an update that was cut short");
         let _ = fs::remove_file(paths.journal());
@@ -433,12 +436,18 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
     match rename(from, to) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            copy_tree(from, to)?;
-            fs::remove_dir_all(from)
-        }
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_dir_over(from, to),
         result => result,
     }
+}
+
+/// `from` goes away in one rename, so while it exists it is whole.
+fn copy_dir_over(from: &Path, to: &Path) -> io::Result<()> {
+    copy_tree(from, to)?;
+    let trash = trash_path(from.parent().unwrap_or(from));
+    rename(from, &trash)?;
+    let _ = fs::remove_dir_all(trash);
+    Ok(())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
@@ -819,10 +828,10 @@ mod tests {
         assert_undone_at_the_next_start(&w, &j);
     }
 
-    #[test]
-    fn a_crash_after_the_last_rename_is_finished() {
-        let m = mac("swap-mac-crash-late");
+    fn mac_mid_swap(name: &str) -> (Mac, Journal) {
+        let m = mac(name);
         stage_mac(&m.paths, "v2");
+        fake_app(&m.paths.mac_previous().join("PWRUP Dashboard.app"), "v0");
         let root = m.layout.root();
         let mut j = Journal {
             phase: Phase::Preparing,
@@ -837,16 +846,66 @@ mod tests {
             installed_sha: Some("2222222".into()),
             cleanup: vec![m.paths.staged()],
         };
-        fs::create_dir_all(&m.paths.updates).unwrap();
         prepare_and_swap(&m.layout, &m.paths, &mut j, &m.paths.staged_tree()).unwrap();
-        recover(&m.paths).unwrap();
+        (m, j)
+    }
+
+    fn assert_finished(m: &Mac, j: &Journal) {
         assert_eq!(exe_of(&m.app), "v2");
-        assert_eq!(
-            exe_of(&m.paths.mac_previous().join("PWRUP Dashboard.app")),
-            "v1"
-        );
-        assert!(!m.paths.journal().exists() && !root.join(DISPLACED).exists());
+        assert_eq!(exe_of(&j.previous_slot.join("PWRUP Dashboard.app")), "v1");
+        assert!(!m.paths.journal().exists() && !j.displaced.exists());
         assert!(m.paths.pending().exists());
+    }
+
+    #[test]
+    fn a_crash_after_the_last_rename_is_finished() {
+        let (m, j) = mac_mid_swap("swap-mac-crash-late");
+        recover(&m.paths).unwrap();
+        assert_finished(&m, &j);
+    }
+
+    #[test]
+    fn a_crash_after_the_old_version_is_kept_does_not_delete_it() {
+        let (m, mut j) = mac_mid_swap("swap-mac-crash-kept");
+        j.phase = Phase::Swapped;
+        write_journal(&m.paths, &j).unwrap();
+        fs::remove_dir_all(&j.previous_slot).unwrap();
+        rename(&j.displaced, &j.previous_slot).unwrap();
+        recover(&m.paths).unwrap();
+        assert_finished(&m, &j);
+    }
+
+    #[test]
+    fn the_old_version_stays_put_until_the_journal_says_swapped() {
+        let (m, j) = mac_mid_swap("swap-mac-journal-stuck");
+        let blocker = m.paths.journal().with_extension("tmp");
+        fs::create_dir(&blocker).unwrap();
+        recover(&m.paths).unwrap_err();
+        assert_eq!(exe_of(&m.app), "v2");
+        assert_eq!(exe_of(&j.displaced.join("PWRUP Dashboard.app")), "v1");
+        fs::remove_dir(&blocker).unwrap();
+        recover(&m.paths).unwrap();
+        assert_finished(&m, &j);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_to_another_disk_never_leaves_half_of_the_source() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("swap-copy-over");
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        fill(&from, &["a", "locked/b"], "v1");
+        fs::set_permissions(from.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+        copy_dir_over(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(read(&to.join("a")), "v1");
+        assert_eq!(read(&to.join("locked/b")), "v1");
+        for e in fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()) {
+            let locked = e.path().join("locked");
+            if locked.exists() {
+                fs::set_permissions(locked, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
     }
 
     #[test]
