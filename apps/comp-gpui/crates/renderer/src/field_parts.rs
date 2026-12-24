@@ -47,6 +47,58 @@ const TAPE_M: f32 = 0.0005;
 const TAPE_STEP_M: f32 = 0.0004;
 const RAIL_FROM_M: f32 = 4.0;
 
+/// Where in |x| the sections of the guardrails end, and where each is drawn on to. The CAD leaves
+/// 8 mm between them, and 7 cm of the top rail at one side of each gate.
+const RAIL_ENDS_M: [(f32, f32); 13] = [
+    (0.9144, 0.91835),
+    (0.9223, 0.91835),
+    (2.7511, 2.7551),
+    (2.7591, 2.7551),
+    (4.5879, 4.59185),
+    (4.5958, 4.59185),
+    (4.9926, 4.9895),
+    (5.0626, 4.9895),
+    (5.9578, 6.0309),
+    (6.0278, 6.0309),
+    (6.4246, 6.42855),
+    (6.4325, 6.42855),
+    (8.2613, 8.2753),
+];
+/// The same for the clear panels in them.
+const PANEL_ENDS_M: [(f32, f32); 12] = [
+    (0.0040, 0.0),
+    (1.8328, 1.83675),
+    (1.8407, 1.83675),
+    (3.6695, 3.67345),
+    (3.6774, 3.67345),
+    (4.9220, 4.93035),
+    (4.9387, 4.93035),
+    (6.0817, 6.09005),
+    (6.0984, 6.09005),
+    (7.3430, 7.34695),
+    (7.3509, 7.34695),
+    (8.2653, 8.2753),
+];
+const END_WITHIN_M: f32 = 3e-4;
+/// The top rail: its y and |z|, and how far the feet reach around it, a few millimeters beyond its
+/// own radius. That collar would show as a dark ring at every joint.
+const TOP_RAIL_M: Vec2 = Vec2::new(0.4894, 4.0747);
+const COLLAR_RADIUS_M: f32 = 0.0275;
+
+fn is_in_collar(p: Vec3) -> bool {
+    TOP_RAIL_M.distance(Vec2::new(p.y, p.z.abs())) < COLLAR_RADIUS_M
+}
+
+fn joined(p: Vec3, ends: &[(f32, f32)]) -> Vec3 {
+    if p.z.abs() < RAIL_FROM_M {
+        return p;
+    }
+    let end = ends
+        .iter()
+        .find(|(end, _)| (p.x.abs() - end).abs() < END_WITHIN_M);
+    end.map_or(p, |&(_, to)| p.with_x(to.copysign(p.x)))
+}
+
 /// Of the hub without its poles, and of a trench its foot and its beam, without the sign on it: the
 /// least and the greatest |x|, y and |z|.
 const HUB_BODY_M: [[f32; 2]; 3] = [[3.04, 4.25], [0.0, 1.83], [0.0, 0.6]];
@@ -245,9 +297,17 @@ impl Cutter {
             &mut self.solid
         };
         let normal_to_field = Mat3::from_mat4(to_field).inverse().transpose();
+        let is_foot = look::is_rail_foot(material.base_color);
+        let ends: &[(f32, f32)] = if is_glass {
+            &PANEL_ENDS_M
+        } else if rail.is_some() && !is_foot {
+            &RAIL_ENDS_M
+        } else {
+            &[]
+        };
         let positions: Vec<Vec3> = positions
             .iter()
-            .map(|&p| to_field.transform_point3(p.into()))
+            .map(|&p| joined(to_field.transform_point3(p.into()), ends))
             .collect();
 
         let mut bodies = Bodies::default();
@@ -280,6 +340,9 @@ impl Cutter {
             let [a, b, c] = corners.map(|i| positions[i]);
             let highest = a.y.max(b.y).max(c.y);
             let corners_at = [a, b, c];
+            if is_foot && corners_at.into_iter().all(is_in_collar) {
+                continue;
+            }
             if highest < CARPET_LAYER_M && !(is_plate && highest > HOOK_TAPE_M) {
                 let faces_up = (b - a).cross(c - a).normalize_or_zero().y.abs() > 0.5;
                 if let Some((color, order)) = tape
@@ -417,6 +480,29 @@ mod tests {
                 let found = (place < STRUCTURES).then(|| kind_of(place));
                 assert_eq!(found, kind, "{point}");
             }
+        }
+    }
+
+    #[test]
+    fn the_sections_of_a_guardrail_meet() {
+        for ends in [&RAIL_ENDS_M[..], &PANEL_ENDS_M[..]] {
+            for &(end, to) in ends {
+                for side in [1.0, -1.0] {
+                    let at = |x: f32, z: f32| Vec3::new(side * x, 0.4, z);
+                    assert_eq!(joined(at(end + 1e-4, 4.06), ends), at(to, 4.06));
+                    assert_eq!(joined(at(end, 3.9), ends), at(end, 3.9));
+                    assert_eq!(joined(at(end + 0.001, 4.06), ends), at(end + 0.001, 4.06));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_foot_ends_below_the_top_rail() {
+        for side in [1.0, -1.0] {
+            let at = |y: f32, z: f32| Vec3::new(0.916, y, side * z);
+            assert!(is_in_collar(at(0.5145, 4.0747)) && is_in_collar(at(0.4894, 4.0485)));
+            assert!(!is_in_collar(at(0.46, 4.0747)) && !is_in_collar(at(0.4894, 4.104)));
         }
     }
 

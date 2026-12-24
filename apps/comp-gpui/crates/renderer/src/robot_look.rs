@@ -10,7 +10,7 @@ use bevy::pbr::{
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
 };
 use bevy::shader::{Shader, ShaderRef};
 
@@ -20,6 +20,9 @@ use crate::model::Model;
 const SHADER: Handle<Shader> = uuid_handle!("c2b1a7f0-53f1-4a3e-9d57-1e0f6f7a9b46");
 /// What the bumper is made of in every export of the robot.
 pub const BUMPER_MATERIAL: &str = "Material.005";
+/// The clear sheets of the robot, and how much of what is behind each one it covers.
+const POLYCARBONATE_MATERIAL: &str = "PolycarbSheet";
+const POLYCARBONATE_ALPHA: f32 = 0.2;
 const DRIVING_SHIFT: u32 = 24;
 const DRIVING_STEPS: f32 = 127.0;
 const IS_BUMPER: u32 = 1 << 31;
@@ -114,6 +117,12 @@ impl RobotLooks {
                     .unwrap_or_default();
                 if base.alpha_mode == AlphaMode::Opaque {
                     base.base_color.set_alpha(1.0);
+                }
+                if name.as_deref() == Some(POLYCARBONATE_MATERIAL) {
+                    base.base_color.set_alpha(POLYCARBONATE_ALPHA);
+                    // Only its near side, so that each sheet counts once in whichever order its
+                    // triangles come.
+                    base.cull_mode = Some(Face::Back);
                 }
                 let is_bumper = name.as_deref() == Some(BUMPER_MATERIAL);
                 let color = if is_bumper {

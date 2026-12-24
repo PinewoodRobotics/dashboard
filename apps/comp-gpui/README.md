@@ -373,8 +373,14 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   grays for structures, quieter gray guardrails, team colors, and the robot's driving colors: its
   own CAD colors at 60% chroma between a dark and a light end, and the bumper in the display brand
   green #70CD35, which shows exactly on its lit top. Parked, the robot wears its CAD colors under the
-  same light. Other robots are near-black pucks with bumpers in the field's red and blue. `camera-rig`'s settings hold the
-  cameras and the path colors, which `path_line.wesl` calms a little.
+  same light, and its clear sheets cover 20% of what is behind them. Other robots are near-black
+  pucks with bumpers in a red and blue a little stronger than the field's. One that is less than 50%
+  sure is a see-through pane with a wider bumper: it writes no depth, so it hides nothing behind it.
+  Tracks can stand in one another. Which top is over the other then never depends on the camera
+  or on depth, whose values are the same: unsure ones go over solid ones, newer ones over older
+  ones, and two that touch keep their order until they part (`painted` in `others.rs`).
+  `camera-rig`'s settings hold the cameras and the path colors, which `path_line.wesl` calms a
+  little.
 - A hub, tower or wall does not change at all while the robot is in view, and a trench never does
   (`sight.rs`). Once one hides more than a quarter of the robot and stands clear of it, it clears
   where it covers the robot, down to 15%, judged per pixel against the robot's box with soft edges
@@ -392,7 +398,8 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   takes the color behind it instead of its own, and clear panels draw only their front surface, so
   neither shows as a pale sheet. `field_parts.rs` finds them by position (`field_places.rs`), so it fits the
   2026 field only. `field_holes.rs` fills bolt holes and drops bolt heads on flat panels as the field
-  loads, which would otherwise show as rows of dark specks.
+  loads, which would otherwise show as rows of dark specks, and the sections of the guardrails are
+  drawn on until they meet (`RAIL_ENDS_M`).
 - `field-light.png` and `field-light-floor.png` hold how much sky and key light reaches each place
   on the field, which gives the soft shade beside and under structures. For the carpet they also
   hold the light without the structure that shades it most, named in `field-light-floor-caster.png`,

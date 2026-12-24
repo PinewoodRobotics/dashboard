@@ -17,6 +17,7 @@ pub const ROBOT_SHADOW_SORT_BIAS: f32 = -3.0e4;
 pub const OTHERS_HALO_SORT_BIAS: f32 = -2.5e4;
 pub const PATH_SORT_BIAS: f32 = -2.0e4;
 pub const OTHERS_SORT_BIAS: f32 = -1.5e4;
+pub const OTHERS_DEPTH_SORT_BIAS: f32 = -1.4e4;
 pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
 pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
 pub const GLASS_DEPTH_SORT_BIAS: f32 = -1.0e3;
@@ -91,6 +92,11 @@ pub fn tape_color(cad: Color) -> Option<([u8; 3], u8)> {
         Paint::Neutral(light) if light < 0.25 => Some((TAPE_BLACK, 0)),
         Paint::Neutral(_) => None,
     }
+}
+
+/// The feet of the guardrails, which stand where one section of them meets the next.
+pub fn is_rail_foot(cad: Color) -> bool {
+    matches!(paint(cad), Paint::Neutral(light) if light > 0.65 && light < 0.75)
 }
 
 /// The tape that holds the structures down on the carpet.
