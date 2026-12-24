@@ -76,27 +76,19 @@ impl Drive {
     }
 
     fn look(&mut self) -> Option<Look> {
-        let looks = self.looks();
-        assert!(looks.len() < 2, "{looks:?}");
-        looks.first().copied()
-    }
-
-    fn looks(&mut self) -> Vec<Look> {
         let world = self.app.world_mut();
         let mut layers = world.query::<(&MeshMaterial3d<PathMaterial>, &Visibility)>();
         let materials = world.resource::<Assets<PathMaterial>>();
-        layers
+        let (material, visibility) = layers
             .iter(world)
-            .filter(|(_, visibility)| **visibility != Visibility::Hidden)
-            .map(|(material, _)| materials.get(material).unwrap())
-            .filter(|material| material.pass == Pass::Surface)
-            .map(|material| Srgba::from(material.line.color))
-            .filter(|color| f64::from(color.alpha) > INVISIBLE)
-            .map(|color| Look {
-                color: [color.red, color.green, color.blue],
-                opacity: color.alpha,
-            })
-            .collect()
+            .map(|(material, visibility)| (materials.get(material).unwrap(), *visibility))
+            .find(|(material, _)| material.pass == Pass::Surface)
+            .unwrap();
+        let color = Srgba::from(material.line.color);
+        (visibility != Visibility::Hidden && f64::from(color.alpha) > INVISIBLE).then_some(Look {
+            color: [color.red, color.green, color.blue],
+            opacity: color.alpha,
+        })
     }
 }
 
@@ -150,25 +142,6 @@ fn a_blue_ribbon_fades_to_gray_as_a_person_takes_over() {
     let looks = drive.run(2.0);
     assert!(looks.iter().all(|look| look.opacity == 1.0));
     assert_fades(&looks, 1.0, 0.0);
-}
-
-#[test]
-fn a_ribbon_and_the_one_it_replaces_fade_to_blue_together() {
-    let mut drive = Drive::new(DriveMode::Human, PATH);
-    drive.switch(DriveMode::Ai, &[[8.0, 4.0], [8.0, 5.0], [8.0, 6.0]]);
-    let mut blue = 0.0;
-    let mut frames_of_both = 0;
-    for _ in 0..12 {
-        drive.heads_up.step(1.0 / FPS, drive.app.world_mut());
-        let looks = drive.looks();
-        frames_of_both += usize::from(looks.len() == 2);
-        for look in &looks {
-            assert_eq!(look.color, looks[0].color);
-            assert!(look.blue() - blue < 0.05, "jumps to {}", look.blue());
-        }
-        blue = looks[0].blue();
-    }
-    assert!((4..12).contains(&frames_of_both), "{frames_of_both}");
 }
 
 #[test]

@@ -2,7 +2,6 @@
 //! fixed frame rate and measures the ribbon as it would be drawn.
 //!
 //! RIBBON_REPLAY=run.wpilog:900:960[,more.wpilog:FROM:TO] [RIBBON_EVENTS=1] [RIBBON_FPS=60] \
-//!     [RIBBON_DUMP=drawn.csv] \
 //!     cargo test --release -p renderer --lib path_line::replay -- --ignored --nocapture
 
 use bevy::mesh::VertexAttributeValues;
@@ -39,21 +38,6 @@ const PUMP_REACH_M: f64 = 4.0;
 /// Narrower than this the ribbon looks pinched to a point, and than this pinched on one side.
 const PINCHED_M: f64 = 0.1;
 const HALF_WIDTH_M: f64 = 0.35;
-const HUBS: [Point; 2] = [[4.625, 4.035], [11.915, 4.035]];
-const HUB_HALF_M: f64 = 0.597;
-/// A plan this old still accounts for what is drawn.
-const RECENT_S: f64 = 0.3;
-const STRAY_M: f64 = 0.5;
-const SWING_S: f64 = 0.2;
-const SWINGS_APART_S: f64 = 0.25;
-
-/// One line of the ribbon as it is on the field.
-struct Shape {
-    /// Which line it is, from its first frame to its last.
-    id: usize,
-    share: f64,
-    middle: Vec<Point>,
-}
 
 struct Frame {
     t: f64,
@@ -78,43 +62,6 @@ struct Frame {
     pose: Option<Point>,
     cpu_us: f64,
     rows: usize,
-    shapes: Vec<Shape>,
-}
-
-fn shape(id: usize, ribbon: &Ribbon, opacity: f64) -> Shape {
-    let share = ribbon.share() * opacity;
-    let start = ribbon.start.unwrap_or(0.0);
-    let middle = ribbon.drawn.as_ref().map_or_else(Vec::new, |line| {
-        (0..)
-            .map(|k| start + k as f64 * MIDDLE_EVERY_M)
-            .take_while(|&along| along <= ribbon.end())
-            .map(|along| line.at(along))
-            .collect()
-    });
-    Shape { id, share, middle }
-}
-
-/// Tells the lines apart that take the ribbon's place one after another.
-#[derive(Default)]
-struct Ids {
-    sheet: usize,
-    now: usize,
-    replaced: usize,
-}
-
-impl Ids {
-    fn shapes(&mut self, state: &PathState, opacity: f64) -> Vec<Shape> {
-        if state.sheet != self.sheet {
-            (self.sheet, self.replaced) = (state.sheet, self.now);
-            self.now += 1;
-        } else if !state.ribbon.is_shown() {
-            self.now += 1;
-        }
-        vec![
-            shape(self.replaced, &state.replaced, opacity),
-            shape(self.now, &state.ribbon, opacity),
-        ]
-    }
 }
 
 #[test]
@@ -136,9 +83,6 @@ fn replay() {
         let name = std::path::Path::new(file)
             .file_stem()
             .map_or(String::new(), |stem| stem.to_string_lossy().into_owned());
-        if let Some(dump) = std::env::var_os("RIBBON_DUMP") {
-            std::fs::write(dump, table(&frames)).expect("a writable RIBBON_DUMP");
-        }
         columns.push((format!("{name} {from}-{to}"), measure(&frames, events)));
     }
     let width = columns
@@ -161,26 +105,6 @@ fn replay() {
     }
 }
 
-/// Per line drawn: the time, which line, its opacity, and its points, then those of the plan.
-fn table(frames: &[Frame]) -> String {
-    let points = |points: &[Point]| {
-        let points: Vec<String> = points
-            .iter()
-            .map(|[x, y]| format!("{x:.3} {y:.3}"))
-            .collect();
-        points.join(";")
-    };
-    frames
-        .iter()
-        .flat_map(|f| f.shapes.iter().map(move |shape| (f, shape)))
-        .map(|(f, Shape { id, share, middle })| {
-            let robot = points(f.robot.as_slice());
-            let (t, middle, raw) = (f.t, points(middle), points(&f.raw));
-            format!("{t:.4},{id},{share:.3},{robot},{middle},{raw}\n")
-        })
-        .collect()
-}
-
 fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
     let replay = Replay::open(file).expect("a readable wpilog");
     let mut at_us = replay.start_us + (from * 1e6) as i64;
@@ -190,7 +114,6 @@ fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
     let mut mesh: Option<Mesh> = None;
     let mut sent: Option<Vec<[f32; 2]>> = None;
     let mut last_mode = None;
-    let mut ids = Ids::default();
     let dt = 1.0 / fps;
     let mut frames = Vec::new();
     for index in 0..((to - from) * fps).round() as usize {
@@ -263,7 +186,6 @@ fn play(file: &std::path::Path, from: f64, to: f64, fps: f64) -> Vec<Frame> {
             pose: robot.pose.map(|p| [p.x, p.y]),
             cpu_us,
             rows: 0,
-            shapes: ids.shapes(&state, view.path.opacity),
         };
         if let (Some(mesh), true) = (&mesh, share * view.path.opacity > 0.0) {
             look_at(&mut frame, ribbon, mesh, pose);
@@ -486,108 +408,6 @@ fn pumps(frames: &[Frame]) -> Vec<f64> {
         .collect()
 }
 
-fn in_a_hub(p: Point) -> bool {
-    HUBS.iter()
-        .any(|hub| (0..2).all(|axis| (p[axis] - hub[axis]).abs() < HUB_HALF_M))
-}
-
-/// In how many frames, and in how many places in all, the ribbon is drawn in a hub, and the same
-/// for places off every recent plan.
-fn strays(frames: &[Frame]) -> [(usize, usize); 2] {
-    let mut plans: Vec<(f64, Vec<Point>, bool)> = Vec::new();
-    let mut found = [(0, 0); 2];
-    for f in frames {
-        if let Some(last) = plans.last_mut() {
-            last.0 = f.t;
-        }
-        if f.raw.len() > 1 && plans.last().is_none_or(|(_, raw, _)| raw != &f.raw) {
-            let raw: Vec<[f32; 2]> = f.raw.iter().map(|p| p.map(|v| v as f32)).collect();
-            let line = Centerline::new_curved(&raw).map_or_else(Vec::new, |line| line.points);
-            let enters = line.iter().any(|&p| in_a_hub(p));
-            plans.push((f.t, line, enters));
-        }
-        plans.retain(|(until, ..)| f.t - until < RECENT_S);
-        let drawn = || {
-            f.shapes
-                .iter()
-                .filter(|shape| shape.share > INVISIBLE)
-                .flat_map(|shape| &shape.middle)
-        };
-        let no_plan_enters = plans.iter().all(|&(.., enters)| !enters);
-        let counts = [
-            drawn().filter(|&&p| no_plan_enters && in_a_hub(p)).count(),
-            drawn()
-                .filter(|&&p| {
-                    plans
-                        .iter()
-                        .all(|(_, line, _)| line.is_empty() || to_line(p, line) > STRAY_M)
-                })
-                .count(),
-        ];
-        for (found, count) in found.iter_mut().zip(counts) {
-            *found = (found.0 + usize::from(count > 0), found.1 + count);
-        }
-    }
-    found
-}
-
-/// How often a second the most visible line lies farther than `least` from where it was a moment
-/// before. `swept` counts only a line that moved there, not one that took the place of another.
-fn swings(frames: &[Frame], least: f64, swept: bool) -> f64 {
-    let main = |f: &Frame| -> Option<usize> {
-        (0..f.shapes.len())
-            .filter(|&k| f.shapes[k].share > INVISIBLE && f.shapes[k].middle.len() > 1)
-            .max_by(|&a, &b| f.shapes[a].share.total_cmp(&f.shapes[b].share))
-    };
-    let back = (SWING_S / (frames[1].t - frames[0].t)).round() as usize;
-    let (mut compared, mut count, mut last) = (0, 0, f64::NEG_INFINITY);
-    for (before, now) in frames.iter().zip(&frames[back..]) {
-        let (Some(a), Some(b)) = (main(before), main(now)) else {
-            continue;
-        };
-        let (a, b) = (&before.shapes[a], &now.shapes[b]);
-        compared += 1;
-        if swept && a.id != b.id {
-            continue;
-        }
-        let end = a.middle[a.middle.len() - 1];
-        let shown = b.middle.len() - b.middle.len() / 4;
-        let farthest = b.middle[..shown]
-            .iter()
-            .map(|&p| (to_line(p, &a.middle), gap(p, end)))
-            // Longer than before is not aside of it.
-            .filter(|(off, from_end)| off < &(from_end - 1e-9))
-            .fold(0.0, |most: f64, (off, _)| most.max(off));
-        if farthest > least && now.t - last >= SWINGS_APART_S {
-            count += 1;
-            last = now.t;
-        }
-    }
-    f64::from(count) / (compared as f64 * (frames[1].t - frames[0].t)).max(1e-9)
-}
-
-/// The opacity where all lines overlap, as they do next to the robot.
-fn together(f: &Frame) -> f64 {
-    1.0 - f.shapes.iter().map(|s| 1.0 - s.share).product::<f64>()
-}
-
-/// Seconds with a plan to show in which the ribbon was fainter than `least`, in all and at most at
-/// once.
-fn faint(frames: &[Frame], least: f64) -> (f64, f64) {
-    let dt = frames[1].t - frames[0].t;
-    let (mut all, mut run, mut most) = (0.0, 0.0, 0.0f64);
-    for f in frames {
-        run = if f.valid && together(f) < least {
-            run + dt
-        } else {
-            0.0
-        };
-        all += if run > 0.0 { dt } else { 0.0 };
-        most = most.max(run);
-    }
-    (all, most)
-}
-
 fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let fps = 1.0 / (frames[1].t - frames[0].t);
     let back = |s: f64| (s * fps).round() as usize;
@@ -678,7 +498,7 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let mut blinks = Vec::new();
     for i in 1..frames.len() {
         let f = &frames[i];
-        if !(together(f) < BLINK_SHARE && together(&frames[i - 1]) >= BLINK_SHARE) {
+        if !(f.share < BLINK_SHARE && frames[i - 1].share >= BLINK_SHARE) {
             continue;
         }
         let shown_from = i.saturating_sub(back(SHOWN_BEFORE_S));
@@ -686,16 +506,13 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
             i.saturating_sub(back(VALID_BEFORE_S))..(i + back(VALID_AFTER_S)).min(frames.len());
         let back_by = (i + back(BACK_WITHIN_S)).min(frames.len());
         if frames[around].iter().any(|f| f.valid)
-            && frames[shown_from..i].iter().any(|f| together(f) >= 0.9)
-            && frames[i..back_by]
-                .iter()
-                .any(|f| together(f) >= BLINK_SHARE)
+            && frames[shown_from..i].iter().any(|f| f.share >= 0.9)
+            && frames[i..back_by].iter().any(|f| f.share >= BLINK_SHARE)
         {
             let lowest = frames[i..]
                 .iter()
-                .map(together)
-                .take_while(|&share| share < BLINK_SHARE)
-                .fold(1.0, f64::min);
+                .take_while(|f| f.share < BLINK_SHARE)
+                .fold(1.0, |m: f64, f| m.min(f.share));
             let cause = if frames[shown_from..=i].iter().any(|f| f.waiting) {
                 "fade through"
             } else if f.remaining < 0.99 {
@@ -749,35 +566,12 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let per_minute =
         |events: &[f64]| format!("{:.1}", events.len() as f64 / (compared_s / 60.0).max(1e-9));
 
-    let [hub, stray] = strays(frames);
-    let of_strays = |(frames, places): (usize, usize)| format!("{frames} / {places}");
-    let per_s = |least, swept| format!("{:.2}", swings(frames, least, swept));
-    let seconds = |least| {
-        let (all, most) = faint(frames, least);
-        format!("{all:.2} / {most:.2}")
-    };
-    let ids = |f: &Frame| f.shapes.iter().map(|s| s.id).max();
-    let replaced = frames
-        .windows(2)
-        .filter(|pair| pair[0].shapes.iter().any(|s| s.share > INVISIBLE))
-        .filter(|pair| ids(&pair[0]) != ids(&pair[1]))
-        .count();
-
     let cpu: Vec<f64> = frames.iter().map(|f| f.cpu_us).collect();
     let mean = cpu.iter().sum::<f64>() / cpu.len() as f64;
     let cm = |v: f64| format!("{:.1}", 100.0 * v);
     let share = |n: usize, of: usize| format!("{:.2}", 100.0 * n as f64 / of.max(1) as f64);
     vec![
         ("frames shown", format!("{}/{}", shown.len(), frames.len())),
-        ("in a hub, frames / places", of_strays(hub)),
-        ("off every plan, frames / places", of_strays(stray)),
-        ("sweeps > 0.5 m / s", per_s(0.5, true)),
-        ("sweeps > 1 m / s", per_s(1.0, true)),
-        ("changes > 0.5 m / s", per_s(0.5, false)),
-        ("changes > 1 m / s", per_s(1.0, false)),
-        ("lines that went or gave way", replaced.to_string()),
-        ("under 90% shown s, all / most", seconds(0.9)),
-        ("under 50% shown s, all / most", seconds(0.5)),
         ("seen jumps > 15 cm / min", per_minute(&seen[0].events)),
         ("seen jumps > 30 cm / min", per_minute(&seen[1].events)),
         ("end pumps > 1 m / min", per_minute(&pumps)),

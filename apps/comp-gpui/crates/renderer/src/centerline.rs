@@ -22,10 +22,6 @@ const CUT_REACH_M: f64 = 0.9;
 /// robot at 45 degrees, where each meter back hides 0.7 m more.
 const HIDING: f64 = 2.0;
 const ON_PATH_M: f64 = 0.5;
-const COMPARE_M: f64 = 0.1;
-/// Of the replans recorded, nearly all stray by less than 0.4 m, and the others by much more.
-const MOST_STRAY_M: f64 = 0.5;
-const MOST_LOST_M: f64 = 0.5;
 /// A robot that stands or creeps sends points this close together that scatter by centimeters in
 /// every direction. Drawn, that noise twists a ribbon this wide into knots.
 const STILL_M: f64 = 0.07;
@@ -225,8 +221,7 @@ impl Centerline {
     /// Where on this path, drawn from `start` to `end`, each point of `new` comes from, so that
     /// one can bend into the other: from where `new` starts, matched by share of the length if it
     /// is shorter and by length if it is longer. None if `new` starts farther than `most` from
-    /// this path, or if halfway the line would lie on ground that neither path crosses, or shrink
-    /// to a stub because they lead in opposite directions.
+    /// this path.
     pub fn bend_into(&self, new: &Centerline, start: f64, end: f64, most: f64) -> Option<Bend> {
         let (from, distance) = self.nearest_from((start - ON_PATH_M).max(0.0), new.points[0], 0.01);
         if distance > most {
@@ -234,7 +229,7 @@ impl Centerline {
         }
         // A shorter path draws in the far end of the one before; a longer one carries it on.
         let scale = ((end - from) / new.length().max(1e-9)).max(1.0);
-        let bend = Bend {
+        Some(Bend {
             origins: new
                 .along
                 .iter()
@@ -242,36 +237,6 @@ impl Centerline {
                 .collect(),
             from,
             scale,
-        };
-        (!self.sweeps(new, &bend, start, end)).then_some(bend)
-    }
-
-    /// Whether bending into `new` would leave the ground that the two paths cross.
-    fn sweeps(&self, new: &Centerline, bend: &Bend, start: f64, end: f64) -> bool {
-        let every = (COMPARE_M / STEP_M).round() as usize;
-        let first = new.along.partition_point(|&a| a < bend.along_new(start));
-        let compared = || (first..new.points.len()).step_by(every);
-        let before: Vec<Point> = compared().map(|i| bend.origins[i]).collect();
-        let after: Vec<Point> = compared().map(|i| new.points[i]).collect();
-        let halfway: Vec<Point> = before
-            .iter()
-            .zip(&after)
-            .map(|(a, b)| [0, 1].map(|axis| (a[axis] + b[axis]) / 2.0))
-            .collect();
-        let [was, will_be, between] =
-            [&before, &after, &halfway].map(|line| distances(line).last().copied().unwrap_or(0.0));
-        if was.min(will_be) - between > MOST_LOST_M {
-            return true;
-        }
-        let steps = ((end - start) / COMPARE_M).max(0.0) as usize;
-        let crossed: Vec<Point> = (0..=steps)
-            .map(|k| self.at(start + k as f64 * COMPARE_M))
-            .chain(after)
-            .collect();
-        halfway.iter().any(|a| {
-            crossed
-                .iter()
-                .all(|b| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) > MOST_STRAY_M.powi(2))
         })
     }
 }
@@ -651,7 +616,7 @@ mod tests {
     #[test]
     fn a_replan_bends_from_where_it_starts_on_the_old_path_to_its_end() {
         let old = line(&[[0.0, 0.0], [5.0, 0.0]]);
-        let new = line(&[[1.0, 0.1], [3.0, 0.8]]);
+        let new = line(&[[1.0, 0.1], [3.0, 2.0]]);
         let origins = old.bend_into(&new, 0.9, old.length(), 0.5).unwrap().origins;
         let first = origins[0];
         let last = origins[origins.len() - 1];
@@ -663,25 +628,8 @@ mod tests {
         assert!(origins.iter().all(|o| o[1].abs() < 1e-9));
         let shorter = old.bend_into(&new, 0.9, 3.0, 0.5).unwrap().origins;
         assert!((shorter[shorter.len() - 1][0] - 3.0).abs() < 1e-6);
-        let elsewhere = line(&[[2.0, 0.9], [4.0, 0.9]]);
+        let elsewhere = line(&[[2.0, 1.0], [4.0, 3.0]]);
         assert!(old.bend_into(&elsewhere, 0.0, old.length(), 0.5).is_none());
         assert!(old.bend_into(&elsewhere, 0.0, old.length(), 1.5).is_some());
-    }
-
-    #[test]
-    fn a_path_bends_only_into_one_it_reaches_over_ground_they_cross() {
-        let old = line(&[[2.0, 2.0], [4.0, 2.0], [6.0, 2.0]]);
-        for (points, bends) in [
-            (vec![[2.0, 2.0], [4.0, 2.2], [6.0, 2.7]], true),
-            (vec![[2.0, 2.0], [3.0, 2.0]], true),
-            (vec![[2.0, 2.0], [6.0, 2.0], [6.0, 5.0]], true),
-            (vec![[2.0, 2.0], [4.0, 2.0], [5.5, 4.0]], false),
-            (vec![[2.0, 2.0], [2.0, 6.0]], false),
-            (vec![[2.0, 2.0], [0.0, 2.0]], false),
-            (vec![[2.0, 2.0], [2.5, 2.0], [0.5, 2.05]], false),
-        ] {
-            let bend = old.bend_into(&line(&points), 0.0, old.length(), 1.5);
-            assert_eq!(bend.is_some(), bends, "{points:?}");
-        }
     }
 }
