@@ -25,7 +25,7 @@ pub struct Entry {
 }
 
 /// What one `pump` brought in. Apply `connection` first: the rest, in arrival order, is only
-/// what came after READY was last left.
+/// from the newest connection.
 #[derive(Debug, Default)]
 pub struct Pumped {
     pub values: Vec<TopicValue>,
@@ -121,16 +121,14 @@ impl NtService {
                         self.state = state;
                         if !matches!(state, State::Ready | State::Syncing) {
                             self.cache.values_mut().for_each(|e| e.fresh = false);
+                            out.values.clear();
+                            out.unpublished.clear();
+                            out.subscribed_server_us = None;
                         }
                         let ready = state == State::Ready;
                         if ready != self.ready {
                             self.ready = ready;
                             out.connection.push(ready);
-                            if !ready {
-                                out.values.clear();
-                                out.unpublished.clear();
-                                out.subscribed_server_us = None;
-                            }
                         }
                     }
                     Event::Client(ClientEvent::Announced { name, type_str }) => {
@@ -402,6 +400,12 @@ mod tests {
         let (ev_tx, ev_rx) = mpsc::channel();
         let mut nt = NtService::new(cmd_tx, ev_rx);
         let state = |state, previous| Event::Client(ClientEvent::State { state, previous });
+        let unannounced = || {
+            Event::Client(ClientEvent::Unannounced {
+                name: "/m/x".into(),
+                id: 1,
+            })
+        };
         let value = |name: &str| {
             Event::Client(ClientEvent::Values(vec![TopicValue {
                 name: name.into(),
@@ -418,11 +422,16 @@ mod tests {
         ev_tx
             .send(vec![
                 value("/m/old"),
-                Event::Client(ClientEvent::Unannounced {
-                    name: "/m/x".into(),
-                    id: 1,
-                }),
+                unannounced(),
                 state(State::Connecting, State::Ready),
+            ])
+            .unwrap();
+        ev_tx
+            .send(vec![
+                state(State::Syncing, State::Connecting),
+                value("/m/never_ready"),
+                unannounced(),
+                state(State::Connecting, State::Syncing),
             ])
             .unwrap();
         ev_tx
