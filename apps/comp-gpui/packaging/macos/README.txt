@@ -23,7 +23,9 @@ settings. Other ways to start it, from Terminal:
   open "/Applications/PWRUP Dashboard.app" --args --nt-host=HOST
     connects to another robot or a simulator
   open "/Applications/PWRUP Dashboard.app" --args --replay /path/to/run.wpilog
-    plays back a recorded robot log, marked REPLAY, and never connects
+    plays a recorded robot log once at normal speed, then stops, and never
+    connects. There are no replay controls; only the F3 overlay shows that it is
+    a replay.
 
 Quit with Command-Q.
 

@@ -15,7 +15,9 @@ settings. Other ways to start it, from a terminal in this folder:
   .\comp-gpui.exe --nt-host=HOST
     connects to another robot or a simulator
   .\comp-gpui.exe --replay C:\path\to\run.wpilog
-    plays back a recorded robot log, marked REPLAY, and never connects
+    plays a recorded robot log once at normal speed, then stops, and never
+    connects. There are no replay controls; only the F3 overlay shows that it is
+    a replay.
 
 Quit with Ctrl+Q.
 
