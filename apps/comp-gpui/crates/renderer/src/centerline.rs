@@ -22,6 +22,10 @@ const CUT_REACH_M: f64 = 0.9;
 /// robot at 45 degrees, where each meter back hides 0.7 m more.
 const HIDING: f64 = 2.0;
 const ON_PATH_M: f64 = 0.5;
+const COMPARE_M: f64 = 0.1;
+/// Of the replans recorded, nearly all stray by less than 0.4 m, and the others by much more.
+const MOST_STRAY_M: f64 = 0.5;
+const MOST_LOST_M: f64 = 0.5;
 /// A robot that stands or creeps sends points this close together that scatter by centimeters in
 /// every direction. Drawn, that noise twists a ribbon this wide into knots.
 const STILL_M: f64 = 0.07;
@@ -154,7 +158,7 @@ impl Centerline {
     }
 
     /// The point nearest `to` from `travelled` on, as how far along it is and how far from `to`.
-    fn nearest_from(&self, travelled: f64, to: Point, skip_cost: f64) -> (f64, f64) {
+    pub fn nearest_from(&self, travelled: f64, to: Point, skip_cost: f64) -> (f64, f64) {
         const FREE_SKIP_M: f64 = 0.5;
         let mut best = (f64::INFINITY, f64::INFINITY, travelled);
         for (ends, along) in self.points.windows(2).zip(self.along.windows(2)) {
@@ -237,6 +241,36 @@ impl Centerline {
                 .collect(),
             from,
             scale,
+        })
+    }
+
+    /// Whether halfway through `bend` into `new` the line would lie on ground that neither path
+    /// crosses, or shrink to a stub because they lead in opposite directions.
+    pub fn sweeps(&self, new: &Centerline, bend: &Bend, [start, end]: [f64; 2]) -> bool {
+        let every = (COMPARE_M / STEP_M).round() as usize;
+        let first = new.along.partition_point(|&a| a < bend.along_new(start));
+        let compared = || (first..new.points.len()).step_by(every);
+        let before: Vec<Point> = compared().map(|i| bend.origins[i]).collect();
+        let after: Vec<Point> = compared().map(|i| new.points[i]).collect();
+        let halfway: Vec<Point> = before
+            .iter()
+            .zip(&after)
+            .map(|(a, b)| [0, 1].map(|axis| (a[axis] + b[axis]) / 2.0))
+            .collect();
+        let [was, will_be, between] =
+            [&before, &after, &halfway].map(|line| distances(line).last().copied().unwrap_or(0.0));
+        if was.min(will_be) - between > MOST_LOST_M {
+            return true;
+        }
+        let steps = ((end - start) / COMPARE_M).max(0.0) as usize;
+        let crossed: Vec<Point> = (0..=steps)
+            .map(|k| self.at(start + k as f64 * COMPARE_M))
+            .chain(after)
+            .collect();
+        halfway.iter().any(|a| {
+            crossed
+                .iter()
+                .all(|b| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) > MOST_STRAY_M.powi(2))
         })
     }
 }
@@ -631,5 +665,24 @@ mod tests {
         let elsewhere = line(&[[2.0, 1.0], [4.0, 3.0]]);
         assert!(old.bend_into(&elsewhere, 0.0, old.length(), 0.5).is_none());
         assert!(old.bend_into(&elsewhere, 0.0, old.length(), 1.5).is_some());
+    }
+
+    #[test]
+    fn a_path_sweeps_into_one_it_reaches_only_over_other_ground() {
+        let old = line(&[[2.0, 2.0], [4.0, 2.0], [6.0, 2.0]]);
+        for (points, sweeps) in [
+            (vec![[2.0, 2.0], [4.0, 2.2], [6.0, 2.7]], false),
+            (vec![[2.0, 2.0], [3.0, 2.0]], false),
+            (vec![[2.0, 2.0], [6.0, 2.0], [6.0, 5.0]], false),
+            (vec![[2.0, 2.0], [4.0, 2.0], [5.5, 4.0]], true),
+            (vec![[2.0, 2.0], [2.0, 6.0]], true),
+            (vec![[2.0, 2.0], [0.0, 2.0]], true),
+            (vec![[2.0, 2.0], [2.5, 2.0], [0.5, 2.05]], true),
+        ] {
+            let new = line(&points);
+            let bend = old.bend_into(&new, 0.0, old.length(), 1.5).unwrap();
+            let swept = old.sweeps(&new, &bend, [0.0, old.length()]);
+            assert_eq!(swept, sweeps, "{points:?}");
+        }
     }
 }

@@ -1,9 +1,11 @@
 //! The planned path: a wide, solid ribbon on the carpet, in its exact color because it is neither
 //! lit nor tone mapped. Its mesh stays where it is on the field; only where it starts moves with
 //! the robot. A rolling path bends into the next one within a few frames near the robot and
-//! settles into it farther out, rebuilt while it does; a route fades out before another fades in,
-//! so there is never more than one path to see. It is a stroke with round joins, at its full width
-//! through sharp corners and where a path turns back, and no triangle is ever drawn inside out.
+//! settles into it farther out, rebuilt while it does; one that leads somewhere very different pulls
+//! its far end back and grows into the next instead (`change.rs`). A route fades out before another
+//! fades in, so there is never more than one path to see. It is a stroke with round joins, at its
+//! full width through sharp corners and where a path turns back, and no triangle is ever drawn
+//! inside out.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -16,7 +18,8 @@ use bevy::render::render_resource::{
 use bevy::shader::{Shader, ShaderRef};
 use dash_core::field::frame;
 
-use crate::centerline::{Centerline, Point, Pose};
+use self::change::{Change, Glide, PullBack};
+use crate::centerline::{Centerline, Point, Pose, ROBOT_HALF_M};
 use crate::look::{CARPET_Y, PATH_SORT_BIAS};
 
 const SHADER: Handle<Shader> = uuid_handle!("6f3c1f0e-2f5b-4b55-9a44-0d2c6f1f7a31");
@@ -178,7 +181,7 @@ pub struct PathLine {
 #[derive(Default)]
 struct PathState {
     ribbon: Ribbon,
-    /// A path that waits for the one shown to fade out.
+    /// A path that cannot take the place of the one shown yet.
     waiting: Option<Incoming>,
     wanted: bool,
 }
@@ -186,6 +189,13 @@ struct PathState {
 struct Incoming {
     line: Centerline,
     rolling: bool,
+}
+
+/// What a path that comes in has to wait for.
+#[derive(PartialEq)]
+enum Until {
+    FadedOut,
+    Grown,
 }
 
 impl PathLine {
@@ -317,13 +327,17 @@ impl PathState {
     }
 
     fn step(&mut self, dt: f64, robot: Option<Pose>) {
-        if let Some(incoming) = self.waiting.take() {
-            self.waiting = self.ribbon.take(incoming);
+        let mut leaving = !self.wanted;
+        if let Some(incoming) = self.waiting.take()
+            && let Some((incoming, until)) = self.ribbon.take(incoming)
+        {
+            self.waiting = Some(incoming);
+            leaving |= until == Until::FadedOut;
         }
         self.ribbon.age += dt;
-        let leaving = !self.wanted || self.waiting.is_some();
         let step = dt / APPEAR_S;
         self.ribbon.appear(if leaving { -step } else { step });
+        self.ribbon.glide(dt, leaving);
         if self.ribbon.bend() {
             self.ribbon.follow(robot, dt);
             self.ribbon.rebuild();
@@ -358,10 +372,21 @@ struct Ribbon {
     cut_off: [f64; 2],
     presence: f64,
     remaining: f64,
+    change: Option<Change>,
 }
 
 impl Ribbon {
+    /// How far along the line it is drawn.
     fn end(&self) -> f64 {
+        let start = self.start.unwrap_or(0.0);
+        match &self.change {
+            Some(Change::PullBack(pull_back)) => pull_back.end.at().max(start),
+            Some(Change::Grow(end)) => end.at().min(self.length()).max(start),
+            None => self.length(),
+        }
+    }
+
+    fn length(&self) -> f64 {
         self.line.as_ref().map_or(0.0, Centerline::length)
     }
 
@@ -373,22 +398,36 @@ impl Ribbon {
         self.presence * self.remaining
     }
 
-    /// Shows `incoming` in place of the line, or returns it if the line has to fade out first.
-    fn take(&mut self, incoming: Incoming) -> Option<Incoming> {
+    /// Shows `incoming` in place of the line, or returns it if it has to wait.
+    fn take(&mut self, incoming: Incoming) -> Option<(Incoming, Until)> {
         let Some(drawn) = self.drawn.as_ref().filter(|_| self.presence > 0.0) else {
+            self.change = None;
             self.presence = 0.0;
             self.remaining = 1.0;
             self.set_line(incoming, None);
             return None;
         };
         if !(self.rolling && incoming.rolling) {
-            return Some(incoming);
+            return Some((incoming, Until::FadedOut));
         }
         let (start, travelled) = (self.start, self.travelled);
-        let Some(bend) = drawn.bend_into(&incoming.line, start.unwrap_or(0.0), self.end(), JUMP_M)
-        else {
-            return Some(incoming);
+        let shown = [start.unwrap_or(0.0), self.length()];
+        let Some(bend) = drawn.bend_into(&incoming.line, shown[0], shown[1], JUMP_M) else {
+            return Some((incoming, Until::FadedOut));
         };
+        if drawn.sweeps(&incoming.line, &bend, shown) {
+            return self
+                .pull_back(incoming)
+                .map(|incoming| (incoming, Until::Grown));
+        }
+        let to = incoming.line.length();
+        let at = bend.along_new(self.end()).min(to);
+        self.change = self.change.take().map(|change| {
+            Change::Grow(match change {
+                Change::Grow(end) => end.moved(at, to),
+                Change::PullBack(_) => Glide::growing(at, to),
+            })
+        });
         let start = start.map(|start| bend.along_new(start));
         let travelled = bend.along_new(travelled);
         self.set_line(incoming, Some(bend.origins));
@@ -406,6 +445,66 @@ impl Ribbon {
         self.settled = false;
         self.travelled = 0.0;
         self.start = None;
+    }
+
+    /// Returns `incoming` if it has to wait until the line has grown: plans that flip faster than
+    /// that would otherwise keep it from ever doing so.
+    fn pull_back(&mut self, incoming: Incoming) -> Option<Incoming> {
+        let Some(drawn) = &self.drawn else {
+            return Some(incoming);
+        };
+        let before = match &self.change {
+            Some(Change::PullBack(pull_back)) => Some(pull_back),
+            _ => None,
+        };
+        let shown = [self.start.unwrap_or(0.0), self.end()];
+        let pull_back = PullBack::new(drawn, shown, incoming.line, before);
+        if matches!(self.change, Some(Change::Grow(_))) && !pull_back.end.is_over() {
+            return Some(Incoming {
+                line: pull_back.next,
+                ..incoming
+            });
+        }
+        self.change = Some(Change::PullBack(pull_back));
+        None
+    }
+
+    /// Moves the far end on. One that is `leaving` stays pulled back.
+    fn glide(&mut self, dt: f64, leaving: bool) {
+        let end = match &mut self.change {
+            Some(Change::PullBack(pull_back)) => &mut pull_back.end,
+            Some(Change::Grow(end)) => end,
+            None => return,
+        };
+        end.step(dt);
+        if !end.is_over() {
+            return;
+        }
+        match self.change.take() {
+            Some(Change::PullBack(pull_back)) if leaving => {
+                self.change = Some(Change::PullBack(pull_back));
+            }
+            Some(Change::PullBack(pull_back)) => self.grow(pull_back),
+            _ => {}
+        }
+    }
+
+    fn grow(&mut self, pull_back: PullBack) {
+        let place = [self.start.unwrap_or(0.0), self.travelled];
+        let turn = (self.drawn.as_ref()).and_then(|drawn| pull_back.turn_around(drawn, place));
+        let line = pull_back.next;
+        let to = line.length();
+        let end = turn.as_ref().map_or(ROBOT_HALF_M, |turn| turn.end).min(to);
+        self.change = Some(Change::Grow(Glide::growing(end, to)));
+        let place = turn.as_ref().map(|turn| (turn.start, turn.travelled));
+        let incoming = Incoming {
+            line,
+            rolling: true,
+        };
+        self.set_line(incoming, turn.map(|turn| turn.origins));
+        if let Some((start, travelled)) = place {
+            (self.start, self.travelled) = (Some(start), travelled);
+        }
     }
 
     /// Moves `drawn` on from where `line` was drawn before toward where it is going, measured
@@ -469,7 +568,7 @@ impl Ribbon {
                 [half_width + right, half_width - left].map(|m| m / WIDTH_M * (1.0 - loose));
             self.start = Some(start);
         }
-        let is_stub = self.end() - self.start.unwrap_or(0.0) < STUB_M;
+        let is_stub = self.length() - self.start.unwrap_or(0.0) < STUB_M;
         let change = if is_stub { -dt } else { dt } / STUB_FADE_S;
         self.remaining = (self.remaining + change).clamp(0.0, 1.0);
     }
@@ -669,6 +768,7 @@ fn distance(a: Point, b: Point) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
+mod change;
 #[cfg(test)]
 mod color;
 #[cfg(test)]
@@ -711,7 +811,7 @@ mod tests {
         state.set_points(&[[1.0, 0.0], [4.0, 0.0]], true);
         run(&mut state, 0.3, robot(1.0, 0.0));
         assert_eq!(drawn(&state).0, 1.0);
-        state.set_points(&[[1.0, 0.0], [3.0, 2.0]], true);
+        state.set_points(&[[1.0, 0.0], [3.6, 0.7]], true);
         let mut ends = Vec::new();
         for _ in 0..30 {
             state.step(DT, robot(1.0, 0.0));
@@ -721,13 +821,13 @@ mod tests {
         }
         for pair in ends.windows(2) {
             let moved = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
-            assert!(moved < 0.6, "the end jumped {moved} m");
+            assert!(moved < 0.2, "the end jumped {moved} m");
         }
         run(&mut state, 7.0 * MOST_BEND_S, robot(1.0, 0.0));
         ends.push(drawn(&state).2);
         let [x, y] = ends[ends.len() - 1];
-        assert!((x - 3.0).hypot(y - 2.0) < 0.02, "{x} {y}");
-        assert!((ends[0][0] - 4.0).hypot(ends[0][1]) < 0.5, "{:?}", ends[0]);
+        assert!((x - 3.6).hypot(y - 0.7) < 0.02, "{x} {y}");
+        assert!((ends[0][0] - 4.0).hypot(ends[0][1]) < 0.2, "{:?}", ends[0]);
     }
 
     #[test]
@@ -996,7 +1096,7 @@ mod tests {
     #[test]
     fn a_far_end_that_swings_with_every_replan_follows_them_steadily() {
         let mut state = PathState::default();
-        let ends = [[4.0, 0.75], [4.0, -0.75]];
+        let ends = [[4.0, 0.4], [4.0, -0.4]];
         let mut before: Option<Point> = None;
         for update in 0..30 {
             let wanted = ends[update % 2];
@@ -1006,12 +1106,12 @@ mod tests {
                 let (_, _, end) = drawn(&state);
                 if let Some(before) = before.filter(|_| update > 0) {
                     let moved = (end[0] - before[0]).hypot(end[1] - before[1]);
-                    assert!(moved < 0.25, "the end moved {moved} m in a frame");
+                    assert!(moved < 0.14, "the end moved {moved} m in a frame");
                 }
                 before = Some(end);
             }
             if update > 5 {
-                assert!(before.unwrap()[1].abs() < 0.4, "{update}: {before:?}");
+                assert!(before.unwrap()[1].abs() < 0.22, "{update}: {before:?}");
             }
             let ribbon = &state.ribbon;
             let (drawn, line) = (
@@ -1028,19 +1128,22 @@ mod tests {
     }
 
     #[test]
-    fn a_reversal_swings_straight_over_to_the_new_path() {
+    fn a_reversal_pulls_back_and_grows_the_other_way() {
         let mut state = PathState::default();
         state.set_points(&[[3.0, 2.0], [4.0, 2.0], [5.0, 2.0], [6.0, 2.0]], true);
         run(&mut state, 0.3, robot(3.0, 2.0));
         state.set_points(&[[3.0, 2.0], [2.6, 2.0], [2.0, 2.05], [1.0, 2.1]], true);
-        for _ in 0..6 {
+        let mut ends = Vec::new();
+        for _ in 0..15 {
             state.step(1.0 / 60.0, robot(3.0, 2.0));
             assert_eq!(drawn(&state).0, 1.0);
+            let ribbon = &state.ribbon;
+            let end = ribbon.drawn.as_ref().unwrap().at(ribbon.end());
+            assert!(end[1] < 2.15, "{end:?}");
+            ends.push(end[0]);
         }
-        let ribbon = &state.ribbon;
-        let start = ribbon.start.unwrap();
-        let near = ribbon.drawn.as_ref().unwrap().at(start + STEADY_FROM_M);
-        assert!(near[0] < 3.0 - STEADY_FROM_M + 0.6, "{near:?}");
+        assert!(ends[0] < 5.9 && ends[4] < 3.5, "{ends:?}");
+        assert!(ends.is_sorted_by(|a, b| a >= b), "{ends:?}");
         run(&mut state, SETTLED_S, robot(3.0, 2.0));
         let (_, start, end) = drawn(&state);
         assert!((end[0] - 1.0).hypot(end[1] - 2.1) < 1e-3, "{end:?}");

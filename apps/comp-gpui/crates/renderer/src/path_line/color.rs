@@ -145,6 +145,31 @@ fn a_blue_ribbon_fades_to_gray_as_a_person_takes_over() {
 }
 
 #[test]
+fn a_ribbon_that_changes_to_another_plan_fades_to_the_other_color_as_ever() {
+    const AROUND: [&[[f32; 2]]; 2] = [
+        &[[8.0, 4.0], [9.0, 4.0], [10.0, 5.0], [10.0, 6.5]],
+        &[[8.0, 4.0], [7.0, 4.0], [6.0, 3.0], [6.0, 1.5]],
+    ];
+    for (from, to, blue) in [
+        (DriveMode::Human, DriveMode::Ai, [0.0, 1.0]),
+        (DriveMode::Ai, DriveMode::Human, [1.0, 0.0]),
+    ] {
+        for frames_before in 0..30 {
+            let mut drive = Drive::new(from, AROUND[0]);
+            drive.switch(from, AROUND[1]);
+            for _ in 0..frames_before {
+                drive.run(1.0 / FPS);
+            }
+            drive.switch(to, AROUND[1]);
+            let looks = drive.run(2.0);
+            assert_eq!(looks.len(), (2.0 * FPS) as usize);
+            assert!(looks.iter().all(|look| look.opacity == 1.0));
+            assert_fades(&looks, blue[0], blue[1]);
+        }
+    }
+}
+
+#[test]
 fn a_ribbon_still_fading_out_after_a_takeover_never_jumps_in_color_on_a_re_engage() {
     for frames_out in 1..=30 {
         let mut drive = Drive::new(DriveMode::Ai, PATH);
