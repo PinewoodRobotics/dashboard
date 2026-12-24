@@ -163,7 +163,9 @@ impl Stage {
         fs::create_dir_all(&args.out)?;
         let out = fs::canonicalize(&args.out)?;
         let stage = out.join(archive_name(args).replace(".zip", ".staging"));
-        if stage.exists() {}
+        if stage.exists() {
+            fs::remove_dir_all(&stage).with_context(|| format!("clearing {}", stage.display()))?;
+        }
         fs::create_dir_all(&stage)?;
         Ok(Self(stage))
     }
@@ -481,6 +483,34 @@ mod tests {
         assert_eq!(pe_arch(&pe), Some(Arch::Arm64));
         assert_eq!(pe_subsystem(&pe), Some(WINDOWS_GUI));
         assert_eq!(pe_arch(b"not an exe"), None);
+    }
+
+    #[test]
+    fn staging_drops_only_what_a_killed_run_left() {
+        let out = std::env::temp_dir().join(format!("bundle-stage-{}", std::process::id()));
+        let args = parse(&[
+            "--target=x86_64-pc-windows-msvc",
+            "--models=m",
+            "--version=1.2.3",
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .unwrap();
+        let killed = Stage::new(&args).unwrap();
+        let folder = killed.join(APP_NAME);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(DXC[0]), "stale").unwrap();
+        std::mem::forget(killed);
+        let other_zip = out.join("pwrup-dashboard-1.2.2-windows-x64.zip");
+        fs::write(&other_zip, "keep").unwrap();
+
+        let stage = Stage::new(&args).unwrap();
+        let leftovers = fs::read_dir(&*stage).unwrap().count();
+        let kept = other_zip.is_file();
+        drop(stage);
+        fs::remove_dir_all(&out).unwrap();
+        assert_eq!(leftovers, 0);
+        assert!(kept);
     }
 
     #[test]
