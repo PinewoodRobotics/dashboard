@@ -38,6 +38,16 @@ const PUMP_REACH_M: f64 = 4.0;
 /// Narrower than this the ribbon looks pinched to a point, and than this pinched on one side.
 const PINCHED_M: f64 = 0.1;
 const HALF_WIDTH_M: f64 = 0.35;
+const HUBS: [Point; 2] = [[4.625, 4.035], [11.915, 4.035]];
+const HUB_HALF_M: f64 = 0.597;
+/// A plan this old still accounts for what is drawn.
+const RECENT_S: f64 = 0.3;
+const STRAY_M: f64 = 0.5;
+/// The ribbon shows a plan once all of it lies this near to it.
+const MATCHED_M: f64 = 0.25;
+const MATCHED_SHARE: f64 = 0.85;
+/// The robot covers this much of a plan.
+const COVERED_M: f64 = 0.45;
 
 struct Frame {
     t: f64,
@@ -91,13 +101,13 @@ fn replay() {
         .max()
         .unwrap_or(0)
         + 2;
-    print!("{:32}", "");
+    print!("{:34}", "");
     for (name, _) in &columns {
         print!("{name:>width$}");
     }
     println!();
     for (row, (key, _)) in columns[0].1.iter().enumerate() {
-        print!("{key:32}");
+        print!("{key:34}");
         for (_, values) in &columns {
             print!("{:>width$}", values[row].1);
         }
@@ -408,6 +418,106 @@ fn pumps(frames: &[Frame]) -> Vec<f64> {
         .collect()
 }
 
+fn planned(raw: &[Point]) -> Option<Centerline> {
+    let raw: Vec<[f32; 2]> = raw.iter().map(|p| p.map(|v| v as f32)).collect();
+    Centerline::new_curved(&raw)
+}
+
+fn in_a_hub(p: Point) -> bool {
+    HUBS.iter()
+        .any(|hub| (0..2).all(|axis| (p[axis] - hub[axis]).abs() < HUB_HALF_M))
+}
+
+/// In how many frames, and in how many places in all, the ribbon is drawn in a hub that no recent
+/// plan enters, and the same for places off every recent plan.
+fn strays(frames: &[Frame]) -> [(usize, usize); 2] {
+    let mut plans: Vec<(f64, &[Point], Vec<Point>)> = Vec::new();
+    let mut found = [(0, 0); 2];
+    for f in frames {
+        if let Some(last) = plans.last_mut() {
+            last.0 = f.t;
+        }
+        if f.raw.len() > 1 && plans.last().is_none_or(|&(_, raw, _)| raw != f.raw) {
+            let line = planned(&f.raw).map_or_else(Vec::new, |line| line.points);
+            plans.push((f.t, &f.raw, line));
+        }
+        plans.retain(|(until, ..)| f.t - until < RECENT_S);
+        let lines = || plans.iter().map(|(.., line)| line);
+        let no_plan_enters = !lines().flatten().any(|&p| in_a_hub(p));
+        let is_off_all = |p| lines().all(|line| line.is_empty() || to_line(p, line) > STRAY_M);
+        let counts = [
+            (f.middle.iter())
+                .filter(|&&p| no_plan_enters && in_a_hub(p))
+                .count(),
+            f.middle.iter().filter(|&&p| is_off_all(p)).count(),
+        ];
+        for (found, count) in found.iter_mut().zip(counts) {
+            *found = (found.0 + usize::from(count > 0), found.1 + count);
+        }
+    }
+    found
+}
+
+/// From when a very different plan came until the ribbon showed only the newest.
+struct Takeover {
+    t: f64,
+    seconds: f64,
+    shortest: f64,
+}
+
+fn takeovers(frames: &[Frame]) -> Vec<Takeover> {
+    let long = |points: &[Point]| points.windows(2).fold(0.0, |sum, w| sum + gap(w[0], w[1]));
+    let dt = frames[1].t - frames[0].t;
+    let mut found = Vec::new();
+    let mut last: Option<(f64, &[Point], Centerline)> = None;
+    let mut open: Option<Takeover> = None;
+    let mut was_shown = false;
+    for f in frames {
+        let [x, y] = f.robot.unwrap_or_default();
+        let robot = Pose { x, y, heading: 0.0 };
+        if last.as_ref().is_none_or(|&(_, raw, _)| raw != f.raw)
+            && let Some(line) = planned(&f.raw)
+        {
+            let is_very_different = |before: &Centerline| {
+                let shown = [before.find(robot), before.length()];
+                before
+                    .bend_into(&line, shown[0], shown[1], JUMP_M)
+                    .is_none_or(|bend| before.sweeps(&line, &bend, shown))
+            };
+            if open.is_none()
+                && was_shown
+                && f.valid
+                && let Some((t, _, before)) = &last
+                && f.t - t < RECENT_S
+                && is_very_different(before)
+            {
+                open = Some(Takeover {
+                    t: f.t,
+                    seconds: 0.0,
+                    shortest: f64::INFINITY,
+                });
+            }
+            last = Some((f.t, &f.raw, line));
+        }
+        was_shown = f.share >= 0.9;
+        if f.raw.len() < 2 {
+            open = None;
+        }
+        let (Some(takeover), Some((.., line))) = (&mut open, &last) else {
+            continue;
+        };
+        let drawn = long(&f.middle);
+        takeover.shortest = takeover.shortest.min(drawn);
+        let ahead = line.length() - line.find(robot) - COVERED_M;
+        let is_on = (f.middle.iter()).all(|&p| to_line(p, &line.points) < MATCHED_M);
+        if is_on && drawn > MATCHED_SHARE * ahead {
+            takeover.seconds = f.t - takeover.t + dt;
+            found.extend(open.take());
+        }
+    }
+    found
+}
+
 fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let fps = 1.0 / (frames[1].t - frames[0].t);
     let back = |s: f64| (s * fps).round() as usize;
@@ -566,12 +676,44 @@ fn measure(frames: &[Frame], events: bool) -> Vec<(&'static str, String)> {
     let per_minute =
         |events: &[f64]| format!("{:.1}", events.len() as f64 / (compared_s / 60.0).max(1e-9));
 
+    let [hub, stray] = strays(frames);
+    let of_strays = |(frames, places): (usize, usize)| format!("{frames} / {places}");
+    let takeovers = takeovers(frames);
+    if events {
+        for Takeover {
+            t,
+            seconds,
+            shortest,
+        } in &takeovers
+        {
+            let ms = 1e3 * seconds;
+            println!("takeover at {t:.2} s in {ms:.0} ms, shortest {shortest:.2} m");
+        }
+    }
+    let of_takeovers = |value: fn(&Takeover) -> f64, shares: [f64; 3], decimals: usize| {
+        let values: Vec<f64> = takeovers.iter().map(value).collect();
+        shares
+            .map(|share| format!("{:.decimals$}", percentile(&values, share)))
+            .join(" / ")
+    };
+
     let cpu: Vec<f64> = frames.iter().map(|f| f.cpu_us).collect();
     let mean = cpu.iter().sum::<f64>() / cpu.len() as f64;
     let cm = |v: f64| format!("{:.1}", 100.0 * v);
     let share = |n: usize, of: usize| format!("{:.2}", 100.0 * n as f64 / of.max(1) as f64);
     vec![
         ("frames shown", format!("{}/{}", shown.len(), frames.len())),
+        ("in a hub, frames / places", of_strays(hub)),
+        ("off every plan, frames / places", of_strays(stray)),
+        ("takeovers", takeovers.len().to_string()),
+        (
+            "  ms until as planned p50/90/max",
+            of_takeovers(|t| 1e3 * t.seconds, [0.5, 0.9, 1.0], 0),
+        ),
+        (
+            "  shortest m min / p10 / p50",
+            of_takeovers(|t| t.shortest, [0.0, 0.1, 0.5], 2),
+        ),
         ("seen jumps > 15 cm / min", per_minute(&seen[0].events)),
         ("seen jumps > 30 cm / min", per_minute(&seen[1].events)),
         ("end pumps > 1 m / min", per_minute(&pumps)),
