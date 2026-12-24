@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,9 +25,27 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(150);
 const LINE_PX: f32 = 40.0;
 
 #[cfg(target_os = "macos")]
-type SlotBuffer = CFRetained<CVPixelBuffer>;
+type SlotBuffer = Rc<TrackedBuffer>;
 #[cfg(windows)]
 type SlotBuffer = SharedTexture;
+
+/// Keeps the buffer's address from being reused until [`present`] has forgotten it.
+#[cfg(target_os = "macos")]
+struct TrackedBuffer(CFRetained<CVPixelBuffer>);
+
+#[cfg(target_os = "macos")]
+impl TrackedBuffer {
+    fn address(&self) -> usize {
+        CFRetained::as_ptr(&self.0).as_ptr() as usize
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TrackedBuffer {
+    fn drop(&mut self) {
+        present::forget(self.address());
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DeviceSize {
@@ -299,7 +319,7 @@ impl View3d {
         self.painted.tick();
         #[cfg(target_os = "macos")]
         present::painted(
-            CFRetained::as_ptr(&buffer).as_ptr() as usize,
+            buffer.address(),
             Painted {
                 view: self.id,
                 seq: frame.seq,
@@ -345,7 +365,9 @@ impl View3d {
         ids.iter()
             .map(|&id| {
                 let surface = iosurface::lookup_surface(id)?;
-                iosurface::pixel_buffer(&surface, true)
+                Ok(Rc::new(TrackedBuffer(iosurface::pixel_buffer(
+                    &surface, true,
+                )?)))
             })
             .collect()
     }
@@ -568,7 +590,7 @@ impl Render for View3d {
 
 #[cfg(target_os = "macos")]
 fn paint_slot(window: &mut Window, rect: Bounds<Pixels>, buffer: SlotBuffer) {
-    window.paint_surface(rect, buffer);
+    window.paint_surface(rect, buffer.0.clone());
 }
 
 #[cfg(windows)]
@@ -777,5 +799,49 @@ mod tests {
         assert!(stale.size.height > bounds.size.height);
         let center = |b: Bounds<Pixels>| f32::from(b.origin.y + b.size.height / 2.0);
         assert!((center(stale) - center(bounds)).abs() < 1e-3);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_buffer_is_tracked_until_neither_its_ring_nor_the_screen_holds_it() {
+        use super::{FrameInfo, Ring, View3d};
+        use crate::{godot::ProducerLink, iosurface, present};
+
+        let mut view = View3d::new(902, protocol::Scene::Cube, 60, ProducerLink::default());
+        let surfaces = [(); 2].map(|_| iosurface::create_bgra_surface(4, 4).unwrap());
+        let set_ring = |view: &mut View3d, generation: u32| {
+            let id = surfaces[generation as usize].id();
+            let buffers = view.slot_buffers(generation, 4, 4, &[id]).unwrap();
+            let address = buffers[0].address();
+            view.ring = Some(Ring {
+                generation,
+                width: 4,
+                height: 4,
+                buffers,
+            });
+            address
+        };
+        let paint = |view: &mut View3d, generation: u32| {
+            view.latest = Some(FrameInfo {
+                generation,
+                slot: 0,
+                seq: u64::from(generation) + 1,
+                ready_us: 0,
+                input_stamp: 0,
+            });
+            view.take_latest(None);
+        };
+        let is_tracked = |address: usize| !present::frames_in(&[address]).is_empty();
+
+        let first = set_ring(&mut view, 0);
+        paint(&mut view, 0);
+        let second = set_ring(&mut view, 1);
+        assert!(is_tracked(first));
+        paint(&mut view, 1);
+        assert!(!is_tracked(first));
+        assert!(is_tracked(second));
+
+        drop(view);
+        assert!(!is_tracked(second));
     }
 }

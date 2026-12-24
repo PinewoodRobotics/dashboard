@@ -51,7 +51,7 @@ pub fn install() {
 /// The frames these buffers hold now. A frame reaches the display about 40 ms after its draw, and
 /// by then the ring may have put a newer one in its buffer, so this has to be asked at the draw.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn frames_in(buffers: &[usize]) -> Vec<Painted> {
+pub(crate) fn frames_in(buffers: &[usize]) -> Vec<Painted> {
     let tracker = tracker().lock().unwrap();
     buffers
         .iter()
