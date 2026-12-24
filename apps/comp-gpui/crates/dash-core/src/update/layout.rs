@@ -266,9 +266,25 @@ impl Relaunch {
     }
 }
 
-/// Finds this copy's layout from its exe. A cargo build, anything under a folder with a
-/// `Cargo.toml`, is never touched.
+/// Finds this copy's layout from its exe and checks that no part of it is missing.
 pub fn detect(os: Os, exe: &Path, paths: &Paths) -> Result<Layout, String> {
+    let layout = locate(os, exe, paths)?;
+    match &layout {
+        Layout::MacBundle { app } => check_app(app)?,
+        Layout::WindowsFolder { dir } => {
+            if !dir.join(WINDOWS_RENDERER).is_file() {
+                return Err(format!(
+                    "{WINDOWS_RENDERER} is missing beside comp-gpui.exe"
+                ));
+            }
+        }
+    }
+    Ok(layout)
+}
+
+/// [`detect`] for an install that a crash may have left incomplete. A cargo build, anything
+/// under a folder with a `Cargo.toml`, is never touched.
+pub(crate) fn locate(os: Os, exe: &Path, paths: &Paths) -> Result<Layout, String> {
     if exe
         .ancestors()
         .skip(1)
@@ -294,7 +310,6 @@ pub fn detect(os: Os, exe: &Path, paths: &Paths) -> Result<Layout, String> {
             if app.starts_with(&paths.updates) {
                 return Err(kept_previous());
             }
-            check_app(app)?;
             Ok(Layout::MacBundle {
                 app: app.to_path_buf(),
             })
@@ -305,11 +320,6 @@ pub fn detect(os: Os, exe: &Path, paths: &Paths) -> Result<Layout, String> {
                 && dir.parent().is_some_and(|p| p.join(WINDOWS_EXE).is_file())
             {
                 return Err(kept_previous());
-            }
-            if !dir.join(WINDOWS_RENDERER).is_file() {
-                return Err(format!(
-                    "{WINDOWS_RENDERER} is missing beside comp-gpui.exe"
-                ));
             }
             Ok(Layout::WindowsFolder {
                 dir: dir.to_path_buf(),

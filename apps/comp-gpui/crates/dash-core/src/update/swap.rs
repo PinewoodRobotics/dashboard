@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::build_info::BuildInfo;
-use super::layout::{Layout, Os, Paths, Relaunch, detect};
+use super::layout::{Layout, Os, Paths, Relaunch, detect, locate};
 
 const INCOMING: &str = ".pwrup-update-incoming";
 const DISPLACED: &str = ".pwrup-update-displaced";
@@ -302,7 +302,10 @@ pub fn startup(
     if !journal.exists() && !pending.exists() {
         return Startup::Continue;
     }
-    let Some(Ok(layout)) = exe().map(|exe| detect(os, &exe, paths)) else {
+    let Some(exe) = exe() else {
+        return Startup::Continue;
+    };
+    let Ok(layout) = locate(os, &exe, paths) else {
         return Startup::Continue;
     };
     if journal.exists() {
@@ -313,6 +316,9 @@ pub fn startup(
         if ours && let Err(e) = recover(paths) {
             paths.log(&e);
         }
+    }
+    if detect(os, &exe, paths).is_err() {
+        return Startup::Continue;
     }
     let Some(mut p) = fs::read_to_string(&pending)
         .ok()
@@ -740,9 +746,8 @@ mod tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
-    #[test]
-    fn a_crash_midway_is_undone_at_the_next_start() {
-        let w = win("swap-win-crash");
+    fn win_mid_swap(name: &str) -> (Win, Journal) {
+        let w = win(name);
         stage_win(&w.paths, "v2", &WIN_FILES);
         fill(
             &w.dir.join(super::super::layout::WINDOWS_PREVIOUS),
@@ -764,13 +769,10 @@ mod tests {
         };
         fs::create_dir_all(&w.paths.updates).unwrap();
         prepare_and_swap(&w.layout, &w.paths, &mut j, &w.paths.staged_tree()).unwrap();
-        let first = &j.entries[0];
-        move_into(&w.dir.join(&first.path), &j.incoming.join(&first.path)).unwrap();
-        move_into(&j.displaced.join(&first.path), &w.dir.join(&first.path)).unwrap();
-        let last = j.entries.last().unwrap();
-        move_into(&w.dir.join(&last.path), &j.incoming.join(&last.path)).unwrap();
-        write_journal(&w.paths, &j).unwrap();
+        (w, j)
+    }
 
+    fn assert_undone_at_the_next_start(w: &Win, j: &Journal) {
         let exe = w.dir.join("comp-gpui.exe");
         assert_eq!(
             startup(
@@ -789,6 +791,32 @@ mod tests {
         }
         assert!(!w.paths.journal().exists() && !j.incoming.exists());
         assert!(!w.paths.pending().exists());
+    }
+
+    #[test]
+    fn a_crash_midway_is_undone_at_the_next_start() {
+        let (w, j) = win_mid_swap("swap-win-crash");
+        let first = &j.entries[0];
+        move_into(&w.dir.join(&first.path), &j.incoming.join(&first.path)).unwrap();
+        move_into(&j.displaced.join(&first.path), &w.dir.join(&first.path)).unwrap();
+        let last = j.entries.last().unwrap();
+        move_into(&w.dir.join(&last.path), &j.incoming.join(&last.path)).unwrap();
+        write_journal(&w.paths, &j).unwrap();
+        assert_undone_at_the_next_start(&w, &j);
+    }
+
+    #[test]
+    fn a_crash_with_no_renderer_in_place_is_undone_at_the_next_start() {
+        let (w, j) = win_mid_swap("swap-win-crash-renderer");
+        for name in ["comp-gpui.exe", "comp-renderer.exe"] {
+            move_into(&w.dir.join(name), &j.incoming.join(name)).unwrap();
+        }
+        move_into(
+            &j.displaced.join("comp-gpui.exe"),
+            &w.dir.join("comp-gpui.exe"),
+        )
+        .unwrap();
+        assert_undone_at_the_next_start(&w, &j);
     }
 
     #[test]
