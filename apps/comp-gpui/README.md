@@ -2,8 +2,8 @@
 
 GPUI port of the competition dashboard. `crates/app` and `crates/dash-core` hold the dashboard;
 the crates below are the 3D bridge, which shows views rendered by a separate process inside GPUI
-through shared GPU textures: IOSurfaces on macOS, named D3D12 textures on Windows (checked in a
-VM, see [Windows](#windows)).
+through shared GPU textures: IOSurfaces on macOS, named D3D12 textures on Windows (see
+[Windows](#windows)).
 
 ## Running the dashboard
 
@@ -12,16 +12,16 @@ cargo build --release -p app -p renderer      # comp-gpui looks for comp-rendere
 target/release/comp-gpui                      # the robot of the saved connection settings
 target/release/comp-gpui --nt-host=HOST       # another robot or simulator
 target/release/comp-gpui --fixture=disabled   # one frozen state, names in crates/app/src/mock.rs
-target/release/comp-gpui --replay run.wpilog  # a recorded run, marked REPLAY, see Replay below
+target/release/comp-gpui --replay run.wpilog  # a recorded run, see Replay below
 ```
 
 Without `--fixture`, `--nt-down` or `--replay` the dashboard connects to the robot, so pass `--fixture=NAME`
 for any dev or scripted run. `--live` is still accepted and changes nothing.
 
-The heads-up window is the 3D view, with the match clock and warnings over it. `comp-renderer`
+The heads-up window is the 3D view and nothing over it. `comp-renderer`
 starts before GPUI does, on its own threads. Until its first frame the window shows a still of the
 parked robot by the same camera, or black while the robot drives. If the renderer crashes it is
-started again; if it or the models are missing, a small note says so and the rest works.
+started again; if it or the models are missing, only the log says so and the rest works.
 
 - **Robot data** is the robot's `/dash` contract, read in
   `crates/dash-core/src/dash`: the robot's drive state, match clock, pose, rolling path and autos.
@@ -101,17 +101,13 @@ behave as they did live. Other entries are ignored. The touchscreen sends no com
 - The reader (`crates/dash-core/src/wpilog.rs`) follows allwpilib's `datalog.adoc` 1.0. A file that
   ends inside a record, as when the robot loses power, plays up to its last whole record.
 - `crates/dash-core/src/dash/replay.rs` keeps a copy of the model every 2 s of the log, none inside
-  gaps and at most about 2048 in all, so a seek replays few records: well under a millisecond on a 3
+  gaps and at most about 2048 in all, so a seek (no control offers one now) replays few records: well under a millisecond on a 3
   minute log, and the same model as playing up to that moment.
 - A hello or schemas stamped more than 7 days outside the run, as by a logger that mixes the real
   clock with the run's, count as there from its start. Other `/dash` values more than 7 days apart
   are refused with an error.
-- A slim line on the bottom edge shows the position. A touch on it opens the controls: play or
-  pause, back 5 s, a timeline to tap or drag (who drove is marked under it: blue for AUTO and FSD,
-  grey for a driver, red for disabled or E-stop), and 0.25x to 2x. They close 4 s after the last
-  touch; the strip they use is the bottom 64 px, so a drag anywhere above still turns the view.
-- Chimes play only at 1x while playing forward, never on a seek, a drag, a speed change or a pause
-  (`--mute` still silences them).
+- It plays once from the start at normal speed, with chimes, and stops at the end. The screens have no
+  replay controls and do not say that it is a recording; the F3 overlay does.
 
 `cargo test -p dash-core replay` checks the simulator's sample log when `.specs/pwrdrive/sample_seed1.wpilog`
 exists (or `PWRUP_SAMPLE_WPILOG` names another), and a generated 3 minute log either way.
@@ -335,8 +331,8 @@ shown twice and the next never. On the M1 Pro with the heads-up window at 120 Hz
 where the two clocks happened to sit, median 180, with a simulated lap and with a fake robot alike.
 Timed to the paints it was 0 to 11 a minute, and 0 in both final runs.
 
-It is a prototype. The robot camera is fixed at the Overview preset: pointer stamps are echoed, but
-input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
+Its robot view, which the dashboard does not use, is a prototype. The camera is fixed at the Overview
+preset: pointer stamps are echoed, but input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
 files must be uncompressed (no Draco).
 
 On Windows it draws with Direct3D 12 into named shared textures, as the Godot bridge does. Extra
@@ -349,7 +345,8 @@ pieces there:
 - `fake_host robot 1920x1080 60 600 out.png --compare` reads every frame back and saves each one
   that differs from the first, which catches flicker without anyone watching.
 
-It has run on x64 Windows 11 with the software GPU (WARP) only: `cargo test --release -p renderer`
+It has run in the dashboard on the team's Snapdragon laptop (see [Tried on the laptop](#tried-on-the-laptop)).
+The tests have run on x64 Windows 11 with the software GPU (WARP) only: `cargo test --release -p renderer`
 gives the right pixels there, but two of the tests also ask for frame rates WARP cannot reach.
 
 Same machine, models and settings as above, both renderers measured on 2026-12-19. Each value is the
@@ -450,10 +447,10 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   turns back, its far end pulls back to where the two part within 0.08 s and the next grows from
   there within 0.16 s (`path_line/change.rs`). A whole route fades out before the next fades in,
   as does a path that starts more than 1.5 m away, so only one path is ever drawn.
-- What it shows (`robot3d.rs`): in the autonomous period the next 3 s of the selected auto, cut
-  from it where the robot is (`dash-core/src/path_ahead.rs`); while the touchscreen previews an
-  auto before the match, its whole route; nothing while parked, holding, faulted or stopped. A
-  person driving a real robot has no path until the robot sends one. In the spike shell's
+- What it shows (`robot3d.rs`): while AUTO, FSD or a person on a robot that offers FSD drives,
+  the robot's own `/dash/path`; in AUTO, if the robot has sent none, the next 3 s of the selected auto,
+  cut from it where the robot is (`dash-core/src/path_ahead.rs`); while the touchscreen previews an
+  auto before the match, its whole route; nothing while parked, holding, faulted or stopped. In the spike shell's
   `--demo-drive` and in `render_run` the simulated planner predicts 3 s ahead ten times a second:
   gray while the person drives, what it would do if engaged, blue once it drives, with a new goal
   and a takeover as replans.
@@ -466,9 +463,9 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   in the picture; farther away it cuts.
 - One finger or the left mouse button turns the view around the robot, two fingers, the wheel or a
   trackpad pinch zoom it. It holds while a finger is down, and goes home 1 s after the last one
-  lifts. The glide and return are the Electron dashboard's (`camera-rig/src/peek.rs`). A person
-  driving can turn it 60 degrees to either side, AI and parked all the way round. A change of mode
-  or alliance ends it, and fingers still down then do nothing until they are put down again.
+  lifts. The glide and return are the Electron dashboard's (`camera-rig/src/peek.rs`). Every
+  view turns all the way round. If the mode or alliance changes while a finger is down, the camera
+  moves to the new view once the last one lifts.
 - `--demo-peek` with `--demo-drive` plays scripted touches through the window (`render_run --peek`
   does so offscreen), and `PWRUP_GODOT_ARGS=--log-camera` prints the camera's angles every frame.
 
@@ -526,8 +523,8 @@ The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, near
   first for that reason.
 - The robot view's camera uses the DRIVER preset, which has pan off, so a two-finger
   pan reaches Godot but only its pinch part moves the camera, as on the web driver view.
-- Windows has run in a Windows 11 ARM64 VM without a GPU; see below for what still needs the
-  laptop.
+- With Godot, Windows has run only in a Windows 11 ARM64 VM without a GPU; see below for what still
+  needs the laptop.
 
 ## Touch input
 
@@ -672,7 +669,7 @@ Accessibility > Mouse pointer and touch) does not affect input and is left alone
 
 Written on macOS, then built and run in a Windows 11 Pro ARM64 VM (UTM on an M-series Mac, debug
 builds, D3D11 and D3D12 on Microsoft's software renderer WARP, 100% display scaling). See
-[Verified in the VM](#verified-in-the-vm) and [Still needs the laptop](#still-needs-the-laptop);
+[Verified in the VM](#verified-in-the-vm), [Tried on the laptop](#tried-on-the-laptop) and [Still needs the laptop](#still-needs-the-laptop);
 the checklist below is for the laptop and isolates one layer per step.
 
 ### Verified in the VM
@@ -712,6 +709,12 @@ the checklist below is for the laptop and isolates one layer per step.
   a VM-only 2D overlay inside each SubViewport. The robot (13.0 M triangles) and field load, but
   their pixels, orbit input and the minimap camera were not seen on Windows.
 
+### Tried on the laptop
+
+The packaged ARM64 dashboard, whose 3D view is `comp-renderer` and not Godot, was tried by hand on the
+team's Snapdragon laptop on 2026-12-20: touch, 3D and performance all worked. No frame rates, startup
+times or display setup were recorded, and the checklist below has no recorded run there.
+
 ### Keyboard focus
 
 The dashboard's windows are normal windows on Windows: they take focus when they open, and a click
@@ -720,8 +723,8 @@ while it has focus, so click it after using the dashboard if you need them. App 
 Ctrl+Shift+F, F3) work once a dashboard window is active.
 
 A touch activates the window through `WM_POINTERACTIVATE`, which the vendored GPUI answers with
-`PA_ACTIVATE` for touches, and the same touch still arrives as a touch. This compiles but has not
-been run on Windows yet.
+`PA_ACTIVATE` for touches, and the same touch still arrives as a touch. Touch
+worked on the laptop, but this was not checked on its own.
 
 ### Touchscreen to display mapping
 
@@ -902,19 +905,18 @@ All commands run in PowerShell from `apps\comp-gpui`.
 
 ### Still needs the laptop
 
-- **A real GPU**: 3D meshes through Godot's D3D12 renderer (the robot, field and minimap), orbit
+- **Godot on a real GPU**: 3D meshes through Godot's D3D12 renderer (the robot, field and minimap), orbit
   and pinch input moving the camera, frame rates, frame age and GPU ms (VM numbers are WARP's and
   meaningless), and the Adreno driver's own behavior: whether it offers enhanced barriers, and
   the debug layers on real shared textures (checklist steps 1 and 5).
-- **Release builds**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
-- **Real touch**: `WM_POINTER` touch was checked with injected fingers only, in a Windows 11 x64 VM
-  (three displays, mixed scales, negative coordinates), while the windows still refused focus, and
-  compiled but not run for ARM64. A first tap that also activates the window, a real digitizer,
-  its palm rejection and its display mapping are untested.
+- **Release builds of `host`**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
+- **Touch details**: touch worked on the laptop, but step-by-step checks used injected fingers only, in a Windows 11 x64 VM
+  (three displays, mixed scales, negative coordinates), while the windows still refused focus. A
+  first tap that also activates the window, palm rejection and display mapping have no recorded check.
 - **Two physical displays**: the VM now has two virtual monitors next to its main display, but
   fullscreen placement on the panel and the external display, re-tiling and moving windows
-  between displays have not been checked there or on the laptop yet.
-- **Startup time**: a cold Godot in the VM sometimes needed more than the 30 s connect timeout,
+  between displays have no recorded check there or on the laptop.
+- **Godot's startup time**: a cold Godot in the VM sometimes needed more than the 30 s connect timeout,
   so the supervisor killed it and retried; check first-launch time on the laptop.
 
 ### Known gaps
