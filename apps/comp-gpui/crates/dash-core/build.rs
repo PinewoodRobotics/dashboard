@@ -2,7 +2,7 @@ use std::{env, fmt::Write as _, fs, path::PathBuf};
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let data = manifest.join("../../../comp-godot/data");
+    let data = manifest.join("../../data");
     let autos = data.join("autos");
     println!("cargo:rerun-if-changed={}", autos.display());
 

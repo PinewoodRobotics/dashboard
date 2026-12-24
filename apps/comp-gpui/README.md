@@ -116,6 +116,35 @@ behave as they did live. Other entries are ignored. The touchscreen sends no com
 `cargo test -p dash-core replay` checks the simulator's sample log when `.specs/pwrdrive/sample_seed1.wpilog`
 exists (or `PWRUP_SAMPLE_WPILOG` names another), and a generated 3 minute log either way.
 
+## PathPlanner autos
+
+The robot's PathPlanner files are copied raw into `data/pathplanner/`, and every auto is precomputed
+into `data/autos/` (sampled trajectories, event intervals, mechanism timeline) with the official
+PathPlannerLib, so the dashboard never generates trajectories itself. `crates/dash-core/build.rs`
+compiles the export into the binary, so new autos need a new build.
+
+```sh
+../../scripts/sync-pathplanner-from-fir.sh --gpui-only            # dry run, writes nothing
+../../scripts/sync-pathplanner-from-fir.sh --gpui-only --apply    # copy from FIR and export
+```
+
+It needs `uv`, `rsync` and a checkout of the robot project (`SOURCE_ROOT` names its PathPlanner folder).
+Trajectories come from the robot's own Java PathPlannerLib through `tools/pathplanner/run_java_dump.sh`,
+which needs the WPILib 2027 JDK (`SIM_JAVA_HOME`, default `~/.wpilib/2027_alpha7/jdk`). Without it the
+script keeps the last dump, which is fine while the paths are unchanged.
+
+Command timing models live in `data/auto_commands.json`, display names and descriptions in
+`data/auto_meta.json`. A `dash-core` test fails when the raw files change without a re-export, so commit
+`data/pathplanner`, `data/autos` and `tools/pathplanner/java_trajectories.json` together. To compare a
+preview with a logged autonomous run:
+
+```sh
+uv run --script tools/pathplanner/compare_auto_log.py /path/to/akit_log.wpilog
+```
+
+On Windows, Git Bash has no `rsync`: take `rsync.exe` and its DLLs from MSYS2 (`pacman -S rsync`) and
+put them in Git's `usr\bin`.
+
 ## Packaging
 
 ```sh
@@ -142,8 +171,8 @@ embeds in `comp-gpui.exe`.
 
 ### Releases and CI
 
-`.github/workflows/comp-gpui.yml` runs on pushes and pull requests that touch this app, the
-path-overview GIFs or `apps/comp-godot/data`:
+`.github/workflows/comp-gpui.yml` runs on pushes and pull requests that touch this app or the
+path-overview GIFs:
 
 - **Tests** on macOS and Windows x64: `cargo test` for the workspace, minus `gpui-pre-apple` (its
   own tests include fonts that are not vendored) and `renderer`'s `shared_slots` test (it needs a
@@ -175,7 +204,7 @@ run there.
 | `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot, see [Bevy renderer](#bevy-renderer) |
 | `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages, for the spike shell and the renderer examples; neither the dashboard nor the renderer library depends on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
-| `godot/` | Godot 4.7 project: producer loop, views, copies of comp-godot's orbit, CAD lighting and material scripts |
+| `godot/` | Godot 4.7 project: producer loop, views, and its orbit, CAD lighting and material scripts |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased`, and builds the shaders once, on a background thread from launch, for all windows |
 | `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)) |
 | `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s, and the platform starts that shader build |
@@ -251,8 +280,8 @@ With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GP
 
 - *raw*: the earlier robot's `Robot-Full.glb`, decoded from Draco (2929 mesh instances, 3221 surfaces,
   13.0 M triangles) and `field-2026.glb` (2473 instances, 2511 surfaces, 4.0 M triangles after
-  dropping Fuel). *merged*: the same triangles joined per rig node and material by comp-godot's
-  `build_models.mjs` (robot 7 instances / 127 surfaces, field 1 / 27).
+  dropping Fuel). *merged*: the same triangles joined per rig node and material
+  (robot 7 instances / 127 surfaces, field 1 / 27).
 - **Godot CPU ms** is the CPU time of Godot's main thread during the tick
   (`CLOCK_THREAD_CPUTIME_ID`). **Tick wall ms** is the same tick in wall time; the difference
   is RenderingDevice waiting for the previous frame's GPU work. **GPU ms** is from the tick's
@@ -494,7 +523,7 @@ The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, near
 - A window entirely covered by another gets no display-link frames, so it stops acking and
   Godot stops rendering its views until it is uncovered. The second window opens offset from the
   first for that reason.
-- The robot view's camera uses comp-godot's DRIVER preset, which has pan off, so a two-finger
+- The robot view's camera uses the DRIVER preset, which has pan off, so a two-finger
   pan reaches Godot but only its pinch part moves the camera, as on the web driver view.
 - Windows has run in a Windows 11 ARM64 VM without a GPU; see below for what still needs the
   laptop.

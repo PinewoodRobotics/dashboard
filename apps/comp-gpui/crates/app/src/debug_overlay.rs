@@ -1,4 +1,4 @@
-//! F3 overlay (comp-godot ui/debug/debug_overlay.gd): the NT client's
+//! F3 overlay: the NT client's
 //! diagnostics and a table of every `/dash` topic the dashboard reads, with
 //! the value the model holds. F3 toggles it on the focused window;
 //! `--debug-overlay` opens it at start.

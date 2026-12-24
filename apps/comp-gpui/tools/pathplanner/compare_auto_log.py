@@ -22,7 +22,7 @@ robot had selected (data/autos/<name>.json):
 
 Nothing here regenerates trajectories: the export is the reference.
 
-Usage (from apps/comp-godot):
+Usage (from apps/comp-gpui):
   uv run --script tools/pathplanner/compare_auto_log.py LOG.wpilog [--auto NAME]
       [--alliance red|blue] [--autos DIR] [--json OUT]
   uv run --script tools/pathplanner/compare_auto_log.py --selftest

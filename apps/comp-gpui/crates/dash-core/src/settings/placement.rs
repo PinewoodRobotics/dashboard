@@ -1,5 +1,4 @@
-//! Where each window goes, as a pure function of the display list
-//! (apps/comp-godot/app/window_placement.gd):
+//! Where each window goes, as a pure function of the display list:
 //! - an override display index from the settings wins when it exists;
 //! - otherwise each window takes the display of exactly its design size,
 //!   [`HUD_SIZE`] or [`TOUCH_SIZE`], fullscreen. The portrait touchscreen

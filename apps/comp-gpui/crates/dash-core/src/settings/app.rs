@@ -1,7 +1,7 @@
 //! The dashboard's own settings file in the per-OS user data dir: visual
 //! settings, the app layout (unknown app ids dropped, the tray completed in
-//! default order), the chosen auto and the window placement overrides. Ports
-//! apps/comp-godot/core/settings/app_settings.gd. Unknown top-level keys
+//! default order), the chosen auto and the window placement overrides.
+//! Unknown top-level keys
 //! (newer builds, `migrations`) survive a round trip.
 
 use std::path::PathBuf;

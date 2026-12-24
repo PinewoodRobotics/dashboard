@@ -1,6 +1,5 @@
-//! NT4 client state machine (core/nt/nt4_client.gd): connect, RTT time sync,
-//! subscriptions, desired-state publishers, and the reconnect timing in
-//! apps/comp-godot/README.md "Robot connection". Deterministic: it only
+//! NT4 client state machine: connect, RTT time sync, subscriptions,
+//! desired-state publishers, and reconnect timing. Deterministic: it only
 //! moves when `poll` is called and reads time from its [`Clock`], so the
 //! tests drive it with a manual clock and a [`FakeTransport`].
 //!

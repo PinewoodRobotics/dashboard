@@ -6,13 +6,11 @@ on:
     paths:
       - "apps/comp-gpui/**"
       - "apps/comp/public/path-overview/animated/**"
-      - "apps/comp-godot/data/**"
       - ".github/workflows/comp-gpui.yml"
   pull_request:
     paths:
       - "apps/comp-gpui/**"
       - "apps/comp/public/path-overview/animated/**"
-      - "apps/comp-godot/data/**"
       - ".github/workflows/comp-gpui.yml"
   workflow_dispatch:
 
@@ -57,7 +55,6 @@ jobs:
           sparse-checkout: |
             apps/comp-gpui
             apps/comp/public/path-overview/animated
-            apps/comp-godot/data
 
       - name: Install Rust
         run: |
@@ -108,7 +105,6 @@ jobs:
           sparse-checkout: |
             apps/comp-gpui
             apps/comp/public/path-overview/animated
-            apps/comp-godot/data
 
       - name: Install rustup
         if: runner.os == 'Windows' && runner.arch == 'ARM64'

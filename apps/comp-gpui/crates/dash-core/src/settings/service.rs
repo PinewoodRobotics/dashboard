@@ -1,5 +1,5 @@
-//! Owner of the app settings file and of the shared connection settings file
-//! (apps/comp-godot/services/settings_service.gd). Edits are
+//! Owner of the app settings file and of the shared connection settings file.
+//! Edits are
 //! normalized, debounced by [`SAVE_DELAY_MS`] and atomic; connection writes go
 //! to the shared file at once. The caller drives time: `tick(now_ms)` writes a
 //! due save and polls the shared file for edits by the other apps.

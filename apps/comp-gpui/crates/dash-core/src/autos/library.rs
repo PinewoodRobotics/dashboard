@@ -22,7 +22,7 @@ pub const FORMAT_VERSION: i64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportSource {
-    /// `apps/comp-godot/data/autos`, compiled into the binary.
+    /// `data/autos`, compiled into the binary.
     BuiltIn,
     /// An event update dropped next to the app, or a test copy.
     Dir(PathBuf),

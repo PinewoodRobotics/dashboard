@@ -1,5 +1,5 @@
-//! Auto library (L1): the PathPlanner export the Godot app reads
-//! (`apps/comp-godot/data/{autos, auto_meta.json, auto_commands.json}`), with
+//! Auto library (L1): the PathPlanner export
+//! (`data/{autos, auto_meta.json, auto_commands.json}`), with
 //! per-file validation, event-update vs built-in sources, export freshness
 //! against the robot's deploy hash, the robot's aim point, path ribbons and
 //! overlays, and [`AutosModel`], which ties the library to the preview clock

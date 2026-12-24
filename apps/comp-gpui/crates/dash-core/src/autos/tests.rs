@@ -16,7 +16,7 @@ const RED: Alliance = Alliance::Red;
 const BLUE: Alliance = Alliance::Blue;
 
 fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../comp-godot/data")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
 struct Scratch(PathBuf);

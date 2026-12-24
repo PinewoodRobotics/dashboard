@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Generates every path in data/pathplanner with the robot's own PathplannerLib-java,
-# using the Gradle classpath of the FIR scratch copy that run_sim_e2e.sh maintains
+# using the Gradle classpath of a scratch copy of the FIR robot project
 # (never the FIR repo itself), and writes tools/pathplanner/java_trajectories.json.
 # export_autos.py plays back these trajectories and compares them with the Python
 # library for the parity table in data/autos/index.json.
 # Env: FIR_SRC (robot project, read only), FIR_SIM_DIR (scratch copy, default
-#      apps/comp-godot/.scratch/fir-sim), SIM_JAVA_HOME (default ~/.wpilib/2027_alpha7/jdk).
+#      apps/comp-gpui/.scratch/fir-sim), SIM_JAVA_HOME (default ~/.wpilib/2027_alpha7/jdk).
 set -euo pipefail
 APP="$(cd "$(dirname "$0")/../.." && pwd)"
 FIR_SRC="${FIR_SRC:-$HOME/Developer/FIR/src/2026Rebuilt}"
@@ -25,7 +25,6 @@ if [[ ! -f "$FIR_SIM_DIR/build.gradle" ]]; then
     exit 1
   fi
   mkdir -p "$(dirname "$FIR_SIM_DIR")"
-  touch "$(dirname "$FIR_SIM_DIR")/.gdignore"
   rsync -a --exclude .git --exclude build --exclude .gradle --exclude logs --exclude node_modules \
     --exclude ctre_sim --exclude replays "$FIR_SRC/" "$FIR_SIM_DIR/"
 fi

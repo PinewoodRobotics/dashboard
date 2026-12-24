@@ -2,7 +2,6 @@
 //! (`settings.networkTables` and `settings.reconnectTimeoutSeconds`),
 //! normalized like `normalizeSettings` in packages/shared-core, plus the
 //! Connection Settings form rules of useTouchscreenSettingsForm.ts.
-//! Ports apps/comp-godot/core/settings/connection_settings.gd.
 
 use std::path::PathBuf;
 

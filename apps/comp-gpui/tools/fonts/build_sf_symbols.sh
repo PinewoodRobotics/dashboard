@@ -7,7 +7,7 @@
 set -euo pipefail
 APP="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="${1:-$APP/../comp/public/fonts/SF-Pro.ttf}"
-OUT="$APP/ui/fonts/SF-Pro-400.ttf"
+OUT="$APP/crates/app/assets/fonts/SF-Pro-400.ttf"
 SYMBOLS=(
   1008F1 100B31 100DD6 100DD7 10114B 10114C 1003B8 10064C 100B28 100CF4 1010AE 1010AF 1012EA 1012EB
   10064A 10064B 10094E 10094F 10042F 100430 100174 100175 10031E 10031F

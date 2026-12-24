@@ -1,4 +1,4 @@
-//! NetworkTables 4 client (L7), ported from apps/comp-godot/core/nt.
+//! NetworkTables 4 client (L7).
 //!
 //! - [`client::Nt4Client`]: the protocol state machine (connect, time sync,
 //!   subscriptions, one-shot publishes, backoff and watchdogs).

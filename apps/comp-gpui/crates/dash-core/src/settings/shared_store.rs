@@ -1,6 +1,5 @@
-//! The connection settings file shared with the Electron comp app, the admin
-//! app and the Godot port (apps/comp/electron/shared-settings.cjs,
-//! apps/comp-godot/core/settings/shared_settings_store.gd). Only
+//! The connection settings file shared with the Electron comp app and the
+//! admin app (apps/comp/electron/shared-settings.cjs). Only
 //! `settings.networkTables` and `settings.reconnectTimeoutSeconds` are ours:
 //! every other key (the Autobahn host and port, hudVisibility, keys from newer
 //! builds) is written back as it was read, in its original order. Saves bump

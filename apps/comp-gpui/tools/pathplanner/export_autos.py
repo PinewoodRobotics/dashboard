@@ -5,7 +5,7 @@
 # [tool.uv]
 # exclude-newer = "2026-11-01T00:00:00Z"
 # ///
-"""Precompute every PathPlanner auto for the Godot dashboard.
+"""Precompute every PathPlanner auto for the comp dashboard.
 
 Trajectories come from the official PathPlannerLib: the robot's own Java library
 (2027) through java_trajectories.json, written by run_java_dump.sh, or the
@@ -14,7 +14,7 @@ robotpy port (2026) with --trajectories python. This script only walks the
 resamples the library's trajectories with the library's own sample() on a
 fixed grid. The Python library is always run as well, for the parity table.
 
-Usage (from apps/comp-godot):
+Usage (from apps/comp-gpui):
   uv run --script tools/pathplanner/export_autos.py [--trajectories auto|java|python]
       [--src DIR] [--out DIR] [--robot-src DIR] [--check]
 """
