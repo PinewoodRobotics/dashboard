@@ -181,9 +181,10 @@ path-overview GIFs:
   and `aarch64-pc-windows-msvc` on `windows-11-arm`, each bundled as above with DXC from Microsoft's
   DirectXShaderCompiler release (version and checksum pinned in the workflow). The zips are
   workflow artifacts for 7 days.
-- **Release**: pushes to `gpui-comp-dashboard` and `main` replace the assets of the
+- **Release**: pushes to `main` replace the assets of the
   [comp-gpui-latest](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-latest)
-  prerelease and move its tag to the pushed commit.
+  release, move its tag to the pushed commit and mark it as the repo's Latest release. Pushes to
+  `gpui-comp-dashboard` publish it as a prerelease, only until `main` has first published it.
 
 CI gets the models from the
 [comp-gpui-models-v3](https://github.com/PinewoodRobotics/dashboard/releases/tag/comp-gpui-models-v3)

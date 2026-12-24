@@ -260,9 +260,18 @@ jobs:
         run: |
           short="${GITHUB_SHA::7}"
           title="Comp dashboard (GPUI), ${GITHUB_REF_NAME} (${short})"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          prerelease=$(gh release view "$RELEASE_TAG" --json isPrerelease --jq .isPrerelease 2>/dev/null || true)
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            flags=(--prerelease=false --latest)
+          elif [ "$prerelease" = false ]; then
+            echo "::notice::$RELEASE_TAG is now published from main, so this build of $GITHUB_REF_NAME was not published"
+            exit 0
+          else
+            flags=(--prerelease --latest=false)
+          fi
+          if [ -n "$prerelease" ]; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --prerelease --latest=false
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md "${flags[@]}"
             gh release upload "$RELEASE_TAG" dist/*.zip --clobber
             gh release upload "$RELEASE_TAG" manifest.json --clobber
             keep=$(cd dist && ls -- *.zip; echo manifest.json)
@@ -270,7 +279,7 @@ jobs:
               grep -qxF "$name" <<<"$keep" || gh release delete-asset "$RELEASE_TAG" "$name" --yes
             done
           else
-            gh release create "$RELEASE_TAG" dist/*.zip --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --prerelease --latest=false
+            gh release create "$RELEASE_TAG" dist/*.zip --target "$GITHUB_SHA" --title "$title" --notes-file notes.md "${flags[@]}"
             gh release upload "$RELEASE_TAG" manifest.json --clobber
           fi
           gh release view "$RELEASE_TAG" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
