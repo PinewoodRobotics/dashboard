@@ -55,7 +55,10 @@ const APPEAR_SCALE: f64 = 0.85;
 const COASTING_DIM: f64 = 0.6;
 const OPACITY_AT_NONE: f64 = 0.4;
 const OPACITY_UNKNOWN: f64 = 0.7;
-const OUTLINE_BELOW: f32 = 0.5;
+/// The confidence from which a track looks sure: a new one, one that did and one that did not.
+const SURE_WHEN_NEW: f32 = 0.5;
+const STAYS_SURE: f32 = 0.4;
+const TURNS_SURE: f32 = 0.6;
 /// As in `others.wesl`.
 const UNSEEN: f32 = 0.01;
 
@@ -312,6 +315,7 @@ struct Track {
     offset: [f64; 2],
     heading: f64,
     round: f64,
+    is_sure: bool,
     fill: f64,
     contact: f64,
     presence: f64,
@@ -320,6 +324,7 @@ struct Track {
 
 impl Track {
     fn new(robot: OtherRobot, age_s: f64, extrapolate_s: f64) -> Self {
+        let is_sure = is_confident(&robot, SURE_WHEN_NEW);
         Self {
             robot,
             age_s,
@@ -327,7 +332,8 @@ impl Track {
             offset: [0.0; 2],
             heading: robot.heading.unwrap_or(0.0),
             round: round_target(&robot),
-            fill: fill_target(&robot),
+            is_sure,
+            fill: fill_target(is_sure),
             contact: 0.0,
             presence: 0.0,
             leaving: false,
@@ -359,9 +365,18 @@ impl Track {
         self.extrapolate_s = extrapolate_s;
         let [x, y] = self.target();
         self.offset = [was[0] - x, was[1] - y];
-        if self.offset[0].hypot(self.offset[1]) > SNAP_M {
+        let snaps = self.offset[0].hypot(self.offset[1]) > SNAP_M;
+        if snaps {
             self.offset = [0.0; 2];
         }
+        let sure_from = if snaps || self.leaving {
+            SURE_WHEN_NEW
+        } else if self.is_sure {
+            STAYS_SURE
+        } else {
+            TURNS_SURE
+        };
+        self.is_sure = is_confident(&robot, sure_from);
         if let Some(heading) = robot.heading
             && self.round >= 1.0
         {
@@ -382,7 +397,7 @@ impl Track {
             value + (target - value).clamp(-most, most)
         };
         self.round = toward(self.round, round_target(&self.robot), MORPH_S);
-        self.fill = toward(self.fill, fill_target(&self.robot), MORPH_S);
+        self.fill = toward(self.fill, fill_target(self.is_sure), MORPH_S);
         let contact = f64::from(u8::from(self.robot.contact.is_some()));
         self.contact = toward(self.contact, contact, MORPH_S);
         let presence = if self.leaving { 0.0 } else { 1.0 };
@@ -441,7 +456,7 @@ impl Tracks {
         let age_s = (protocol::now_us().saturating_sub(robots.at_us)) as f64 / 1e6;
         let extrapolate_s = f64::from(robots.extrapolate_s.max(0.0));
         for track in &mut self.tracks {
-            track.leaving = !list.iter().any(|robot| robot.id == track.robot.id);
+            track.leaving |= !list.iter().any(|robot| robot.id == track.robot.id);
         }
         for robot in list {
             match self.tracks.iter_mut().find(|t| t.robot.id == robot.id) {
@@ -475,7 +490,7 @@ impl Tracks {
         for end in (1..self.tracks.len()).rev() {
             for i in 0..end {
                 let (below, above) = (&self.tracks[i], &self.tracks[i + 1]);
-                if fill_target(&below.robot) < fill_target(&above.robot) && !below.touches(above) {
+                if !below.is_sure && above.is_sure && !below.touches(above) {
                     self.tracks.swap(i, i + 1);
                 }
             }
@@ -552,10 +567,12 @@ fn round_target(robot: &OtherRobot) -> f64 {
     f64::from(u8::from(robot.heading.is_none()))
 }
 
-fn fill_target(robot: &OtherRobot) -> f64 {
-    f64::from(u8::from(
-        robot.confidence.is_some_and(|c| c >= OUTLINE_BELOW),
-    ))
+fn is_confident(robot: &OtherRobot, least: f32) -> bool {
+    robot.confidence.is_some_and(|c| c >= least)
+}
+
+fn fill_target(is_sure: bool) -> f64 {
+    f64::from(u8::from(is_sure))
 }
 
 fn confidence_opacity(robot: &OtherRobot) -> f64 {
@@ -839,6 +856,65 @@ mod tests {
             position,
             confidence: Some(confidence),
             ..robot(id)
+        }
+    }
+
+    fn looks_sure(tracks: &mut Tracks, confidences: &[f32]) -> Vec<bool> {
+        let look = |&confidence: &f32| {
+            tracks.set(&robots(vec![at(1, [5.0, 3.0], confidence)]));
+            tracks.step(0.1);
+            tracks.tracks[0].is_sure
+        };
+        confidences.iter().map(look).collect()
+    }
+
+    #[test]
+    fn confidence_that_hovers_around_half_does_not_change_the_look() {
+        let hovering = [0.45, 0.55, 0.41, 0.59, 0.4, 0.5];
+        for first in [0.52, 0.48] {
+            let mut tracks = settled(vec![at(1, [5.0, 3.0], first)]);
+            let looks = looks_sure(&mut tracks, &hovering);
+            assert_eq!(looks, [first >= 0.5; 6]);
+            assert_eq!(tracks.slots(1.0)[0].is_solid(), first >= 0.5);
+        }
+    }
+
+    #[test]
+    fn a_clear_change_of_confidence_shows_with_the_value_that_brings_it() {
+        let mut tracks = settled(vec![at(1, [5.0, 3.0], 0.9)]);
+        let looks = looks_sure(&mut tracks, &[0.4, 0.39, 0.59, 0.6, 0.1]);
+        assert_eq!(looks, [true, false, false, true, false]);
+        tracks.step(MORPH_S);
+        assert_eq!(tracks.slots(1.0)[0].look.y, 0.0);
+        looks_sure(&mut tracks, &[0.9]);
+        tracks.set(&robots(vec![OtherRobot {
+            confidence: None,
+            ..robot(1)
+        }]));
+        assert!(!tracks.tracks[0].is_sure, "unknown is never sure");
+    }
+
+    #[test]
+    fn a_new_track_or_a_reused_id_does_not_take_the_look_of_the_old_one() {
+        for (old, new) in [(0.9, 0.45), (0.1, 0.55)] {
+            let is_sure = |tracks: &Tracks, id| {
+                let track = tracks.tracks.iter().find(|t| t.robot.id == id);
+                track.unwrap().is_sure
+            };
+            let mut tracks = settled(vec![at(1, [5.0, 3.0], old)]);
+            tracks.set(&robots(vec![at(2, [5.0, 3.0], new)]));
+            assert_eq!(is_sure(&tracks, 2), new >= 0.5, "another id");
+
+            let mut tracks = settled(vec![at(1, [5.0, 3.0], old)]);
+            tracks.set(&robots(vec![]));
+            tracks.step(APPEAR_S / 2.0);
+            tracks.set(&robots(vec![at(1, [5.0, 3.0], new)]));
+            assert_eq!(is_sure(&tracks, 1), new >= 0.5, "back while it fades out");
+            assert!(!tracks.tracks[0].leaving);
+
+            let mut tracks = settled(vec![at(1, [5.0, 3.0], old)]);
+            tracks.set(&robots(vec![at(1, [9.0, 3.0], new)]));
+            assert_eq!(is_sure(&tracks, 1), new >= 0.5, "far from the old one");
         }
     }
 
