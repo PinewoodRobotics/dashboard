@@ -26,6 +26,13 @@ const COMPARE_M: f64 = 0.1;
 /// Of the replans recorded, nearly all stray by less than 0.4 m, and the others by much more.
 const MOST_STRAY_M: f64 = 0.5;
 const MOST_LOST_M: f64 = 0.5;
+/// The share of its length that a line has lost halfway through a turn by 90 degrees.
+const LOST_IN_A_RIGHT_ANGLE: f64 = 0.29;
+/// Two paths part at once if both lead this far, so that neither is just a stub under the robot,
+/// about at a right angle to each other or more.
+const PARTS_AT_ONCE_M: f64 = 0.38;
+const PARTS_AT_ONCE_COS: f64 = 0.1;
+const AT_ONCE_M: f64 = 1.0;
 /// A robot that stands or creeps sends points this close together that scatter by centimeters in
 /// every direction. Drawn, that noise twists a ribbon this wide into knots.
 const STILL_M: f64 = 0.07;
@@ -257,9 +264,24 @@ impl Centerline {
             .zip(&after)
             .map(|(a, b)| [0, 1].map(|axis| (a[axis] + b[axis]) / 2.0))
             .collect();
-        let [was, will_be, between] =
-            [&before, &after, &halfway].map(|line| distances(line).last().copied().unwrap_or(0.0));
-        if was.min(will_be) - between > MOST_LOST_M {
+        let lost = |points: usize| {
+            let [was, will_be, between] = [&before, &after, &halfway]
+                .map(|line| distances(&line[..points]).last().copied().unwrap_or(0.0));
+            let shorter = was.min(will_be);
+            (shorter - between, shorter)
+        };
+        if lost(before.len()).0 > MOST_LOST_M {
+            return true;
+        }
+        // What a longer path adds past the end of this one grows, which hides what the rest loses.
+        let carried_on = bend.along_new(end) + STEP_M / 2.0;
+        let both = compared()
+            .take_while(|&i| new.along[i] < carried_on)
+            .count();
+        let (lost, of) = lost(both);
+        if lost > MOST_LOST_M.max(LOST_IN_A_RIGHT_ANGLE * of)
+            || part_at_once(&before[..both], &after[..both])
+        {
             return true;
         }
         let steps = ((end - start) / COMPARE_M).max(0.0) as usize;
@@ -273,6 +295,18 @@ impl Centerline {
                 .all(|b| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) > MOST_STRAY_M.powi(2))
         })
     }
+}
+
+/// Whether two lines, sampled every `COMPARE_M`, lead apart within `AT_ONCE_M`.
+fn part_at_once(one: &[Point], other: &[Point]) -> bool {
+    let last = one.len().min((AT_ONCE_M / COMPARE_M).round() as usize + 1);
+    let Some(last) = last.checked_sub(1) else {
+        return false;
+    };
+    let [a, b] = [one, other].map(|line| [0, 1].map(|axis| line[last][axis] - line[0][axis]));
+    let [far, other_far] = [a, b].map(|[x, y]| x.hypot(y));
+    far.min(other_far) > PARTS_AT_ONCE_M
+        && a[0] * b[0] + a[1] * b[1] < PARTS_AT_ONCE_COS * far * other_far
 }
 
 pub struct Bend {
@@ -678,11 +712,34 @@ mod tests {
             (vec![[2.0, 2.0], [2.0, 6.0]], true),
             (vec![[2.0, 2.0], [0.0, 2.0]], true),
             (vec![[2.0, 2.0], [2.5, 2.0], [0.5, 2.05]], true),
+            (vec![[2.0, 2.0], [4.0, 2.0], [-1.5, 2.05]], true),
+            (vec![[2.0, 2.0], [5.4, 2.0], [-1.5, 2.05]], false),
         ] {
             let new = line(&points);
             let bend = old.bend_into(&new, 0.0, old.length(), 1.5).unwrap();
             let swept = old.sweeps(&new, &bend, [0.0, old.length()]);
             assert_eq!(swept, sweeps, "{points:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_of_any_length_sweeps_into_one_that_turns_it_by_a_right_angle_or_more() {
+        let toward = |length: f64, turn: f64| {
+            let (sin, cos) = turn.to_radians().sin_cos();
+            line(
+                &[[8.0, 4.0], [8.0 + length * cos, 4.0 + length * sin]]
+                    .map(|p| p.map(|v| v as f32)),
+            )
+        };
+        for was in [0.5, 0.7, 1.0, 1.5, 2.3, 4.0] {
+            for will_be in [0.5, 0.7, 1.0, 1.5, 2.3, 4.0, 6.0] {
+                for (turn, sweeps) in [(10.0, false), (90.0, true), (135.0, true), (180.0, true)] {
+                    let (old, new) = (toward(was, 0.0), toward(will_be, turn));
+                    let bend = old.bend_into(&new, 0.0, old.length(), 1.5).unwrap();
+                    let swept = old.sweeps(&new, &bend, [0.0, old.length()]);
+                    assert_eq!(swept, sweeps, "{was} to {will_be} by {turn}");
+                }
+            }
         }
     }
 }

@@ -287,6 +287,92 @@ mod tests {
         }
     }
 
+    /// Pulls back from `old` and grows into `new` without lying anywhere else.
+    #[track_caller]
+    fn assert_pulls_back(old: &[[f32; 2]], new: &[[f32; 2]], robot: Point, what: &str) {
+        let mut state = PathState::default();
+        state.set_points(old, true);
+        run(&mut state, 1.0, robot);
+        state.set_points(new, true);
+        let lines = [old, new].map(curved);
+        let mut shortest = f64::INFINITY;
+        for frame in 0..2 * CHANGE_FRAMES {
+            step(&mut state, DT, robot);
+            if frame == 0 {
+                assert!(
+                    matches!(state.ribbon.change, Some(Change::PullBack(_))),
+                    "{what}"
+                );
+            }
+            assert_eq!(state.ribbon.share(), 1.0, "{what}");
+            shortest = shortest.min(length(&state));
+            for point in visible(&state) {
+                let off = off(&lines[0], point).min(off(&lines[1], point));
+                assert!(off < 0.36, "{what}: {off}");
+            }
+        }
+        assert!(shortest < 0.3, "{what}: {shortest}");
+        run(&mut state, SETTLED_S, robot);
+        assert_shows(&state, new, what);
+    }
+
+    #[test]
+    fn a_plan_of_any_length_that_turns_back_pulls_back() {
+        for was in [0.8, 1.0, 1.5, 2.3, 4.0] {
+            for will_be in [0.8, 1.0, 1.5, 2.3, 4.8] {
+                for turn in [100.0f32, 140.0, 180.0] {
+                    let (sin, cos) = turn.to_radians().sin_cos();
+                    let toward = |length: f32, [x, y]: [f32; 2]| {
+                        [0.0, 0.5, 1.0]
+                            .map(|share| [4.6 + share * length * x, 2.6 + share * length * y])
+                    };
+                    assert_pulls_back(
+                        &toward(was, [1.0, 0.0]),
+                        &toward(will_be, [cos, sin]),
+                        ROBOT,
+                        &format!("{was} to {will_be} by {turn}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_recorded_plan_that_turns_back_and_leads_farther_pulls_back() {
+        let old = [
+            [14.88, 3.35],
+            [15.16, 3.08],
+            [15.47, 2.89],
+            [15.54, 2.67],
+            [15.33, 2.37],
+            [14.76, 2.09],
+            [14.3, 1.87],
+        ];
+        let new = [
+            [14.95, 3.24],
+            [15.05, 3.06],
+            [14.99, 2.9],
+            [14.81, 2.84],
+            [14.65, 2.92],
+            [14.58, 3.17],
+            [14.55, 4.09],
+            [14.71, 5.06],
+            [14.97, 6.08],
+            [15.33, 6.92],
+        ];
+        assert_pulls_back(&old, &new, [14.92, 3.29], "recorded");
+    }
+
+    #[test]
+    fn a_stub_that_turns_back_under_the_robot_does_not_pull_back() {
+        let mut state = showing(&[[4.6, 2.6], [5.3, 2.6]]);
+        state.set_points(&[[4.6, 2.6], [3.9, 2.6]], true);
+        for _ in 0..CHANGE_FRAMES {
+            step(&mut state, DT, ROBOT);
+            assert!(state.ribbon.change.is_none());
+        }
+    }
+
     #[test]
     fn a_plan_that_differs_a_little_bends() {
         let mut state = showing(PLANS[0]);
