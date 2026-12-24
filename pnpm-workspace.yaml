@@ -8,3 +8,21 @@ onlyBuiltDependencies:
   - protobufjs
   - sharp
   - unrs-resolver
+
+overrides:
+  sharp: 0.35.6
+  zod: 4.6.7
+  next>postcss: 8.5.35
+  request>form-data: 2.5.6
+  request>qs: 6.17.1
+  mkdirp>minimist: 0.2.4
+  # tar 7.5.24 (node-gyp 12) is still in the Dec 2026 High GHSA batch; 8.x is the only patched line.
+  # node-gyp 13.2.0 is the first release that uses tar ^8 and waits for extract() to finish.
+  tar: 8.1.9
+  node-gyp: 13.2.0
+  # GHSA-x3pc-7mcg-p4r2 (moderate heap exhaustion). 11.0.16 is the last age-eligible patch.
+  minimatch@11: 11.0.16
+  # Pin below latest: 1.96.0 (2026-12-23) and ws 8.23.4 (2026-12-18) fail the 7-day age rule.
+  lucide-react: 1.94.0
+  ws: 8.23.3
+  cross-spawn: ^7.1.2
