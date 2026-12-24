@@ -373,6 +373,8 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   same light, and its clear sheets cover 20% of what is behind them. Other robots are near-black
   pucks with bumpers in a red and blue a little stronger than the field's. One that is less than 50%
   sure is a see-through pane with a wider bumper: it writes no depth, so it hides nothing behind it.
+  50% decides for a new track only. After that a solid one stays solid down to 40% and a pane turns
+  solid from 60%, or tracks that hover around 50% would flicker.
   Tracks can stand in one another. Which top is over the other then never depends on the camera
   or on depth, whose values are the same: unsure ones go over solid ones, newer ones over older
   ones, and two that touch keep their order until they part (`painted` in `others.rs`).
