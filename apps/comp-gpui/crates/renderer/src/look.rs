@@ -37,7 +37,7 @@ const ROBOT_SATURATION: f32 = 0.6;
 const ROBOT_DARKEST: f32 = 0.1;
 const ROBOT_LIGHTEST: f32 = 0.85;
 const ROBOT_GREEN: [u8; 3] = [0x57, 0xa3, 0x5f];
-pub const BACKGROUND: Color = Color::srgb_u8(0x1e, 0x20, 0x23);
+pub const BACKGROUND: Color = Color::srgb_u8(0, 0, 0);
 
 /// The brand green of the display, `theme::ACCENT` of the app. `robot.wesl` lights the bumper so
 /// that its top shows this color where the key light falls on it.

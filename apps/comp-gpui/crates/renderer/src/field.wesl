@@ -433,7 +433,9 @@ fn robot_shadow_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
 @fragment
 fn parked_ground_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let near = 1.0 - smoothstep(PARKED_GROUND_M.x, PARKED_GROUND_M.y, length(in.local));
-    return vec4(from_srgb(PARKED_GROUND), near * near * in.opacity);
+    let opacity = near * near * in.opacity;
+    let shown = dithered(from_srgb(PARKED_GROUND) * opacity, in.clip.xy);
+    return vec4(shown / max(opacity, 1e-5), opacity);
 }
 
 @fragment
