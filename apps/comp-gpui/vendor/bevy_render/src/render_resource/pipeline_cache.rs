@@ -1101,13 +1101,14 @@ fn finished(result: Result<Pipeline, ShaderCacheError>) -> CachedPipelineState {
     }
 }
 
-/// Creates the pipelines on all cores and returns once every one is done.
+/// Creates the pipelines in parallel and returns once every one is done. Three cores stay free: on
+/// a first launch the dashboard compiles its own shaders and opens its windows at the same time.
 #[cfg(target_os = "macos")]
 fn run_batch(
     batch: Vec<(CachedPipelineId, PipelineTask)>,
 ) -> Vec<(CachedPipelineId, Result<Pipeline, ShaderCacheError>)> {
     let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
+        .map_or(1, |cores| cores.get().saturating_sub(3).max(1))
         .min(batch.len());
     let queue = Mutex::new(batch.into_iter());
     let work = || {
