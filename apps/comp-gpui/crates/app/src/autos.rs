@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dash_core::autos::{AutosModel, ExportSource, Freshness, LivePose};
+use dash_core::autos::{AutosModel, ExportSource, Freshness, LivePose, PreviewInputs};
 use dash_core::dash::auto_select::{self as sel, AutoSelect, NONE, Status};
 use dash_core::dash::command::{Answer, CmdSink, Commander};
 use dash_core::dash::wire::{AckResult, DashClock, DashMotion, DashState, Drive, Period};
@@ -450,7 +450,7 @@ impl AutoService {
                         .or_else(|| sel::find_match(&r, &select.robot_only_names(&d.dash)).map(str::to_owned))
                 })
                 .unwrap_or_default();
-            dash_core::autos::PreviewInputs {
+            PreviewInputs {
                 alliance_red: if live { robot.is_red } else { None },
                 pre_match: robot.state.is_none_or(|s| s == DriveState::Parked),
                 confirmed_auto: confirmed,
@@ -462,11 +462,13 @@ impl AutoService {
         });
         if self.model.inputs != inputs {
             let start = self.start_shown();
-            let pose_only = self.model.inputs
-                == dash_core::autos::PreviewInputs {
-                    robot_pose: self.model.inputs.robot_pose,
-                    ..inputs.clone()
-                };
+            let valid = |i: &PreviewInputs| i.robot_pose.map(|p| p.valid);
+            let pose_only = valid(&self.model.inputs) == valid(&inputs)
+                && self.model.inputs
+                    == PreviewInputs {
+                        robot_pose: self.model.inputs.robot_pose,
+                        ..inputs.clone()
+                    };
             self.model.inputs = inputs;
             self.model.refresh();
             changed |= !pose_only || self.start_shown() != start;
