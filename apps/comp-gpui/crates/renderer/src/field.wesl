@@ -72,8 +72,9 @@ const OUTLINE_HIDDEN = vec2<f32>(0.3, 0.65);
 const GREEN = vec3<f32>(112.0, 205.0, 53.0) / 255.0;
 
 const CARPET = vec3<f32>(88.0, 92.0, 98.0) / 255.0;
-const OUTSIDE_RAILS = vec3<f32>(76.0, 79.0, 84.0) / 255.0;
 const HALF_FIELD = vec2<f32>(8.27, 4.035);
+// Under the middle of the driver station walls and the guardrails. Beyond it the floor is black.
+const CARPET_END = vec2<f32>(8.295, 4.085);
 // The arena's lamps hang over the field, so the carpet is lightest in its middle.
 const LAMPS_FALL_OFF = 0.16;
 // Around the robot the carpet is a little lighter, as if it drove under its own light.
@@ -121,6 +122,12 @@ fn floor_light(field: vec2<f32>) -> vec2<f32> {
     let open = mix(FLOOR_OPEN_LEAST, 1.0, pow(light.x, FLOOR_OPEN_POWER));
     let key = mix(FLOOR_KEY_LEAST, 1.0, light.y);
     return mix(vec2(1.0), vec2(open, key), inside);
+}
+
+fn on_carpet(field: vec2<f32>) -> f32 {
+    let beyond = abs(field) - CARPET_END;
+    let edge = max(beyond.x, beyond.y);
+    return clamp(0.5 - edge / max(fwidth(edge), 1e-5), 0.0, 1.0);
 }
 
 fn robot_light(field: vec2<f32>) -> f32 {
@@ -331,6 +338,8 @@ fn structure_vertex(in: StructureVertex) -> StructureFragment {
 @fragment
 fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     var color: vec3<f32>;
+    // Before any branch, which would leave the rate of change undefined.
+    let carpeted = on_carpet(in.world.xz);
     if in.tint.a > 0.5 {
         let normal = normalize(in.normal) * select(-1.0, 1.0, is_front);
         let light = field_light(in.world, normal);
@@ -340,7 +349,7 @@ fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bo
         color = clay(albedo, normal, light.x, light.y);
     } else {
         let light = floor_light(in.world.xz) * robot_light(in.world.xz);
-        color = clay(in.tint.rgb, vec3(0.0, 1.0, 0.0), light.x, light.y);
+        color = clay(in.tint.rgb * carpeted, vec3(0.0, 1.0, 0.0), light.x, light.y);
     }
     var opacity = in.opacity;
     @if(GLASS)
@@ -377,7 +386,6 @@ struct FlatFragment {
     @location(1) local: vec2<f32>,
     @location(2) @interpolate(flat) opacity: f32,
     @location(3) @interpolate(flat) color: vec3<f32>,
-    @location(4) @interpolate(flat) outside: vec3<f32>,
 }
 
 @vertex
@@ -395,18 +403,15 @@ fn flat_vertex(@builtin(instance_index) instance: u32, @location(0) position: ve
     out.color = from_srgb(CARPET);
     @if(FOOTPRINT)
     out.color = from_srgb(FOOTPRINT);
-    out.outside = from_srgb(OUTSIDE_RAILS);
     return out;
 }
 
 @fragment
 fn floor_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let field = in.world.xz;
-    let beyond = abs(field) - HALF_FIELD;
-    let carpet = mix(in.color, in.outside, smoothstep(0.0, 0.02, max(beyond.x, beyond.y)));
     let lamps = 1.0 - LAMPS_FALL_OFF * smoothstep(0.35, 1.4, length(field / HALF_FIELD));
     let light = floor_light(field) * lamps * robot_light(field);
-    let color = clay(carpet, vec3(0.0, 1.0, 0.0), light.x, light.y);
+    let color = clay(in.color * on_carpet(field), vec3(0.0, 1.0, 0.0), light.x, light.y);
     return vec4(to_screen(color, in.world, in.clip.xy), in.opacity);
 }
 
@@ -433,7 +438,9 @@ fn robot_shadow_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
 @fragment
 fn parked_ground_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let near = 1.0 - smoothstep(PARKED_GROUND_M.x, PARKED_GROUND_M.y, length(in.local));
-    return vec4(from_srgb(PARKED_GROUND), near * near * in.opacity);
+    let opacity = near * near * in.opacity;
+    let shown = dithered(from_srgb(PARKED_GROUND) * opacity, in.clip.xy);
+    return vec4(shown / max(opacity, 1e-5), opacity);
 }
 
 @fragment

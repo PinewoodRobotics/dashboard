@@ -18,9 +18,8 @@ const FILL_DIRECTION = vec3<f32>(-0.683763, 0.569803, -0.455842);
 const FILL = 0.18;
 const KEY_FLAT = 0.55;
 
-// Linear, of sRGB #24272b straight ahead and #1b1d20 overhead.
-const HORIZON = vec3<f32>(0.0176, 0.0203, 0.0242);
-const ZENITH = vec3<f32>(0.0110, 0.0123, 0.0144);
+const HORIZON = vec3<f32>(0.0);
+const ZENITH = vec3<f32>(0.0);
 // Across the carpet, from the camera.
 const FOG_FROM_M = 8.0;
 const FOG_REACH_M = 11.0;
@@ -88,11 +87,12 @@ fn ghosted(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
 }
 
 // Breaks up the bands of a dark gradient. Less than half a step of 8-bit sRGB, so a color that
-// is exactly representable stays exact.
+// is exactly representable stays exact. GPUs may still round that up from black, so there the
+// noise is no more than the color itself.
 fn dithered(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     let noise = fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715)))) - 0.5;
     let srgb_step = max(1.8 * sqrt(color), vec3<f32>(1.0 / 12.92)) / 255.0;
-    return color + 0.9 * noise * srgb_step;
+    return color + min(0.9 * noise * srgb_step, color);
 }
 
 // The bumps that robots drive over, as in ground.rs.

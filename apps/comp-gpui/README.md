@@ -395,8 +395,9 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
 - The look is matte clay: `look.wesl` lights every surface with one strong, high key light from the
   side of the field, a dimmer sky and a faint light from the far side, adds it up linear and rolls
   bright highlights off to white, so a color in the code is close to that color on the screen.
-  Across the carpet beyond 8 m from the camera everything fades into a dark gradient behind the
-  field, so far walls recede and the floor has no hard edge. `look.rs` holds the palette: light warm
+  Across the carpet beyond 8 m from the camera everything fades into the pure black behind the
+  field, so far walls recede. The carpet ends under the guardrails and the driver station walls, and
+  the floor beyond, with the tape on it, is pure black. `look.rs` holds the palette: light warm
   grays for structures, quieter gray guardrails, team colors, and the robot's driving colors: its
   own CAD colors at 60% chroma between a dark and a light end, and the bumper in the display brand
   green #70CD35, which shows exactly on its lit top. Parked, the robot wears its CAD colors under the
