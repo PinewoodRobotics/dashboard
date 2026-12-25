@@ -270,7 +270,9 @@ impl MockData {
     /// Nothing about the live robot changes by the passing of time alone until it is heard from
     /// again: every wait, fade and timeout of the model and of the commands has run out.
     pub fn settled(&self) -> bool {
-        self.nt_link.is_some() && self.stirred.elapsed() >= SETTLED_AFTER
+        self.nt_link.is_some()
+            && self.stirred.elapsed() >= SETTLED_AFTER
+            && !self.dash.counting_down()
     }
 
     pub fn put(&mut self, sample: Sample) {

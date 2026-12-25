@@ -294,6 +294,17 @@ mod tests {
         l.data.stirred = ago;
         l.values(&[(wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2]))]);
         assert!(!l.data.settled(), "a value stirs it");
+        l.values(&[
+            (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 0, 2027, 0, 9, 1])),
+            (wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![2, 1, 0x87, 0])),
+        ]);
+        l.set_state(State::Backoff);
+        l.data.stirred = ago;
+        let now = l.data.now_us();
+        l.data.dash.step(now + 5_000_000);
+        assert!(!l.data.settled(), "the clock runs down through a link loss");
+        l.data.dash.step(now + 200_000_000);
+        assert!(l.data.settled());
         let mut mock = MockData::new(crate::mock::Scenario::Teleop);
         mock.stirred = ago;
         assert!(!mock.settled(), "the mock robot needs its ticks");
