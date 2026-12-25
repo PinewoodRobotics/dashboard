@@ -197,7 +197,8 @@ impl HeadsUp {
         });
         // Warming up, both are drawn, so that the first switch does not have to prepare anything.
         for (looks, seen) in [(&mut self.near, !self.is_far), (&mut self.far, self.is_far)] {
-            looks.show((seen || warm_up).then_some(driving), opacity, light, world);
+            let driving = (seen || warm_up).then_some(driving);
+            looks.show(driving, opacity, light, warm_up, world);
         }
 
         // Until there is a pose the parked view still shows the robot, but the field must not

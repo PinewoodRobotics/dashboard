@@ -32,8 +32,26 @@ const LIGHT_STEPS: f32 = 63.0;
 /// Binds nothing, but has to be bindless for the robot's materials to stay so: otherwise each of
 /// them is drawn on its own, at twice the CPU time per frame.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+#[bind_group_data(RobotLookKey)]
 #[bindless(index_table(range(50..51), binding(100)))]
-pub struct RobotLook {}
+pub struct RobotLook {
+    is_dissolving: bool,
+}
+
+/// A shader that can discard keeps the GPU from leaving out what a nearer part covers, so the
+/// whole robot is drawn with one that cannot.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RobotLookKey {
+    is_dissolving: bool,
+}
+
+impl From<&RobotLook> for RobotLookKey {
+    fn from(look: &RobotLook) -> Self {
+        Self {
+            is_dissolving: look.is_dissolving,
+        }
+    }
+}
 
 impl MaterialExtension for RobotLook {
     fn fragment_shader() -> ShaderRef {
@@ -50,10 +68,12 @@ impl MaterialExtension for RobotLook {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if let Some(fragment) = &mut descriptor.fragment
-            && key.mesh_key.contains(MeshPipelineKey::BLEND_ALPHA)
-        {
-            fragment.shader_defs.push("GLASS".into());
+        if let Some(fragment) = &mut descriptor.fragment {
+            if key.mesh_key.contains(MeshPipelineKey::BLEND_ALPHA) {
+                fragment.shader_defs.push("GLASS".into());
+            } else if key.bind_group_data.is_dissolving {
+                fragment.shader_defs.push("DISSOLVING".into());
+            }
         }
         Ok(())
     }
@@ -92,7 +112,7 @@ pub struct RobotLooks {
     parts: Vec<Part>,
     paints: Vec<Paint>,
     shown: Option<u32>,
-    opacity: Option<u32>,
+    faded: Option<(u32, bool)>,
     light: Option<[u32; 2]>,
     hidden: bool,
 }
@@ -136,7 +156,7 @@ impl RobotLooks {
                     .resource_mut::<Assets<RobotMaterial>>()
                     .add(RobotMaterial {
                         base,
-                        extension: RobotLook {},
+                        extension: RobotLook::default(),
                     });
                 (handle, color, is_bumper)
             })
@@ -166,7 +186,7 @@ impl RobotLooks {
             .collect();
         self.root = Some(parent);
         self.shown = None;
-        self.opacity = None;
+        self.faded = None;
         self.light = None;
     }
 
@@ -175,8 +195,16 @@ impl RobotLooks {
     }
 
     /// How far the look is from parked to driving, or `None` to hide the robot, how much of it
-    /// shows, and how open to the sky it stands and how much key light reaches it.
-    pub fn show(&mut self, driving: Option<f32>, opacity: f32, light: [f32; 2], world: &mut World) {
+    /// shows, and how open to the sky it stands and how much key light reaches it. `warm_up` draws
+    /// one part as if it dissolved, so that no pipeline is compiled when the robot first does.
+    pub fn show(
+        &mut self,
+        driving: Option<f32>,
+        opacity: f32,
+        light: [f32; 2],
+        warm_up: bool,
+        world: &mut World,
+    ) {
         let Some(root) = self.root else {
             return;
         };
@@ -191,7 +219,7 @@ impl RobotLooks {
         let Some(driving) = driving else {
             return;
         };
-        self.fade(opacity, world);
+        self.fade(opacity, warm_up, world);
         self.light(light, world);
         let steps = (driving * DRIVING_STEPS).round() as u32;
         if self.shown == Some(steps) {
@@ -221,15 +249,20 @@ impl RobotLooks {
         }
     }
 
-    fn fade(&mut self, opacity: f32, world: &mut World) {
+    fn fade(&mut self, opacity: f32, warm_up: bool, world: &mut World) {
         let steps = (opacity.clamp(0.0, 1.0) * OPACITY_STEPS).round() as u32;
-        if self.opacity == Some(steps) {
+        if self.faded == Some((steps, warm_up)) {
             return;
         }
-        self.opacity = Some(steps);
+        self.faded = Some((steps, warm_up));
+        let warmed = self
+            .paints
+            .iter()
+            .position(|paint| paint.is_opaque)
+            .filter(|_| warm_up);
         let opacity = steps as f32 / OPACITY_STEPS;
         let mut materials = world.resource_mut::<Assets<RobotMaterial>>();
-        for paint in &self.paints {
+        for (index, paint) in self.paints.iter().enumerate() {
             if let Some(mut material) = materials.get_mut(&paint.material) {
                 let alpha = if paint.is_opaque {
                     opacity
@@ -237,6 +270,8 @@ impl RobotLooks {
                     paint.alpha * opacity
                 };
                 material.base.base_color.set_alpha(alpha);
+                material.extension.is_dissolving =
+                    paint.is_opaque && opacity < 1.0 || warmed == Some(index);
             }
         }
     }
