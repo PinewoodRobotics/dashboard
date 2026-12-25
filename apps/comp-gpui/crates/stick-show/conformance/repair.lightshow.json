@@ -1,0 +1,42 @@
+{
+  "format": "flightstick-show",
+  "version": 1,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "title": "Damaged",
+  "length": 8,
+  "layout": "flightstick-1",
+  "brightness": 3,
+  "flashGuard": true,
+  "link": "match",
+  "sparkles": true,
+  "theme": [{ "at": 1, "color": "#ff0000" }, { "at": 0, "color": "#0000FF" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000", "name": "Base", "muted": false, "solo": false,
+      "blocks": [
+        {
+          "id": "block000", "start": 0, "end": 4,
+          "look": {
+            "kind": "sweep", "rev": 1, "name": "Comet", "preset": null, "rate": { "per": "beats", "n": 4 },
+            "colors": { "stops": [{ "at": 0, "color": "green" }], "by": "place", "drift": 0 },
+            "controls": { "softness": 7, "shine": 1 }, "moves": {}, "paint": null, "seed": 1
+          },
+          "lookRight": null, "on": "both", "link": null, "target": { "kind": "leds", "leds": [3, 3, 99] },
+          "blend": "over", "fadeIn": 0, "fadeOut": 0, "snapped": true, "auto": false
+        },
+        {
+          "id": "block000", "start": 4, "end": 8,
+          "look": {
+            "kind": "hologram", "rev": 1, "name": "Hologram", "preset": null, "rate": { "per": "beats", "n": 4 },
+            "colors": { "stops": null, "by": "place", "drift": 0 },
+            "controls": { "depth": 0.5 }, "moves": {}, "paint": null, "seed": 1
+          },
+          "lookRight": null, "on": "both", "link": null, "target": { "kind": "all" },
+          "blend": "multiply", "fadeIn": 0, "fadeOut": 0, "snapped": true, "auto": false
+        }
+      ]
+    }
+  ]
+}

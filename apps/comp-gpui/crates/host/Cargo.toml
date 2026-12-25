@@ -1,0 +1,32 @@
+[package]
+name = "host"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit.workspace = true
+async-channel = "2"
+drive-sim = { path = "../drive-sim" }
+protocol = { path = "../protocol" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-pre-apple = "0.3.12"
+libc = "0.2"
+objc2-core-foundation.workspace = true
+objc2-io-surface.workspace = true
+objc2-core-video.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+log = "0.4"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }

@@ -1,0 +1,274 @@
+{
+ "clips": [
+  {
+   "name": "one dot at x 9, y 2",
+   "base64": "RlNTQwEBIACAAEAA6AMAAAEAAAAAAAAAAQAAAAAAAAAFAAAAA4CJAgFpO57V",
+   "count": 1,
+   "rate_millihertz": 1000,
+   "frames": [
+    {
+     "index": 0,
+     "crc": 338157236,
+     "bytes": [
+      [33, 2]
+     ]
+    }
+   ],
+   "times": [
+    [-0.5, null],
+    [0, 0],
+    [0.05, 0],
+    [0.1, 0],
+    [0.25, 0],
+    [0.3999, 0],
+    [0.6, 0],
+    [1, 0],
+    [2.4, 0],
+    [2.7, 0],
+    [10, 0],
+    [1000.04, 0]
+   ]
+  },
+  {
+   "name": "all four kinds of picture: runs, change, same, raw",
+   "base64": "RlNTQwEAIACAAEAAECcAAAYAAAAAAAAAAAAAAAAAAABhBAAAKYCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBQAAABEVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqgPAAIBAAICNiIaj",
+   "count": 6,
+   "rate_millihertz": 10000,
+   "frames": [
+    {
+     "index": 0,
+     "crc": 145855934,
+     "bytes": [
+      [320, 240],
+      [321, 255]
+     ]
+    },
+    {
+     "index": 1,
+     "crc": 3309783532,
+     "bytes": [
+      [320, 192],
+      [321, 255]
+     ]
+    },
+    {
+     "index": 2,
+     "crc": 3309783532,
+     "bytes": [
+      [320, 192],
+      [321, 255]
+     ]
+    },
+    {
+     "index": 3,
+     "crc": 2615020870,
+     "bytes": [
+      [0, 85],
+      [1, 85]
+     ]
+    },
+    {
+     "index": 4,
+     "crc": 3427884444,
+     "bytes": [
+      [0, 170],
+      [1, 170]
+     ]
+    },
+    {
+     "index": 5,
+     "crc": 4021661486,
+     "bytes": []
+    }
+   ],
+   "times": [
+    [-0.5, null],
+    [0, 0],
+    [0.05, 0],
+    [0.1, 1],
+    [0.25, 2],
+    [0.3999, 3],
+    [0.6, null],
+    [1, null],
+    [2.4, null],
+    [2.7, null],
+    [10, null],
+    [1000.04, null]
+   ]
+  },
+  {
+   "name": "full screen, long runs",
+   "base64": "RlNTQwEBIACAAEAA1DAAAAIAAAAAAAAAAgAAAAAAAAALAAAAA4AAgEAEgIAIgBBCP7tR",
+   "count": 2,
+   "rate_millihertz": 12500,
+   "frames": [
+    {
+     "index": 0,
+     "crc": 3090874356,
+     "bytes": [
+      [0, 255],
+      [1, 255]
+     ]
+    },
+    {
+     "index": 1,
+     "crc": 2176532743,
+     "bytes": [
+      [128, 255],
+      [129, 255]
+     ]
+    }
+   ],
+   "times": [
+    [-0.5, null],
+    [0, 0],
+    [0.05, 0],
+    [0.1, 1],
+    [0.25, 1],
+    [0.3999, 0],
+    [0.6, 1],
+    [1, 0],
+    [2.4, 0],
+    [2.7, 1],
+    [10, 1],
+    [1000.04, 0]
+   ]
+  },
+  {
+   "name": "more than one key picture, inner loop, capped",
+   "base64": "RlNTQwEBIACAAEAAmDoAACgAAAAEAAAAIgAAAEwdAAD2AgAAEIAAEHAQcBBwEHAQcBBwEHAQEYCCARBwEHAQcBBwEHAQcBBwEBGAhAIQcBBwEHAQcBBwEHAQcBARgIYDEHAQcBBwEHAQcBBwEHAQEYCIBBBwEHAQcBBwEHAQcBBwEBGAigUQcBBwEHAQcBBwEHAQcBARgIwGEHAQcBBwEHAQcBBwEHAQEYCOBxBwEHAQcBBwEHAQcBBwEBGAkAgQcBBwEHAQcBBwEHAQcBARgJIJEHAQcBBwEHAQcBBwEHAQEYCUChBwEHAQcBBwEHAQcBBwEBGAlgsQcBBwEHAQcBBwEHAQcBARgJgMEHAQcBBwEHAQcBBwEHAQEYCaDRBwEHAQcBBwEHAQcBBwEBGAnA4QcBBwEHAQcBBwEHAQcBARgJ4PEHAQcBBwEHAQcBBwEHAQEYCgEBBwEHAQcBBwEHAQcBBwEBGAohEQcBBwEHAQcBBwEHAQcBARgKQSEHAQcBBwEHAQcBBwEHAQEYCmExBwEHAQcBBwEHAQcBBwEBGAqBQQcBBwEHAQcBBwEHAQcBARgKoVEHAQcBBwEHAQcBBwEHAQEYCsFhBwEHAQcBBwEHAQcBBwEBGArhcQcBBwEHAQcBBwEHAQcBARgLAYEHAQcBBwEHAQcBBwEHAQEYCyGRBwEHAQcBBwEHAQcBBwEBGAtBoQcBBwEHAQcBBwEHAQcBARgLYbEHAQcBBwEHAQcBBwEHAQEYC4HBBwEHAQcBBwEHAQcBBwEBGAuh0QcBBwEHAQcBBwEHAQcBARgLweEHAQcBBwEHAQcBBwEHAQEYC+HxBwEHAQcBBwEHAQcBBwEBCAQBBwEHAQcBBwEHAQcBBwEBGAwgEQcBBwEHAQcBBwEHAQcBARgMQCEHAQcBBwEHAQcBBwEHAQEYDGAxBwEHAQcBBwEHAQcBBwEBGAyAQQcBBwEHAQcBBwEHAQcBARgMoFEHAQcBBwEHAQcBBwEHAQEYDMBhBwEHAQcBBwEHAQcBBwEBGAzgcQcBBwEHAQcBBwEHAQcBDAzWPC",
+   "count": 40,
+   "rate_millihertz": 15000,
+   "frames": [
+    {
+     "index": 0,
+     "crc": 4125660618,
+     "bytes": [
+      [0, 255],
+      [1, 255]
+     ]
+    },
+    {
+     "index": 1,
+     "crc": 3688187383,
+     "bytes": [
+      [16, 252],
+      [17, 255]
+     ]
+    },
+    {
+     "index": 2,
+     "crc": 2592007865,
+     "bytes": [
+      [32, 240],
+      [33, 255]
+     ]
+    },
+    {
+     "index": 3,
+     "crc": 914904847,
+     "bytes": [
+      [48, 192],
+      [49, 255]
+     ]
+    },
+    {
+     "index": 4,
+     "crc": 2378781535,
+     "bytes": [
+      [65, 255],
+      [66, 255]
+     ]
+    },
+    {
+     "index": 5,
+     "crc": 1116350574,
+     "bytes": [
+      [81, 252],
+      [82, 255]
+     ]
+    },
+    {
+     "index": 31,
+     "crc": 3437859253,
+     "bytes": [
+      [503, 192],
+      [504, 255]
+     ]
+    },
+    {
+     "index": 32,
+     "crc": 985189714,
+     "bytes": [
+      [8, 255],
+      [9, 255]
+     ]
+    },
+    {
+     "index": 33,
+     "crc": 767553324,
+     "bytes": [
+      [24, 252],
+      [25, 255]
+     ]
+    },
+    {
+     "index": 39,
+     "crc": 3959694773,
+     "bytes": [
+      [121, 192],
+      [122, 255]
+     ]
+    }
+   ],
+   "times": [
+    [-0.5, null],
+    [0, 0],
+    [0.05, 0],
+    [0.1, 0],
+    [0.25, 2],
+    [0.3999, 4],
+    [0.6, 8],
+    [1, 14],
+    [2.4, 6],
+    [2.7, 10],
+    [10, 30],
+    [1000.04, 30]
+   ]
+  }
+ ],
+ "damaged": [
+  {
+   "name": "a wrong checksum",
+   "base64": "RlNTQwEAIACAAEAAECcAAAIAAAAAAAAAAAAAAAAAAABWAAAAKYCEFBRsFGwUbBRsFGwVbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRnwevj"
+  },
+  {
+   "name": "another version",
+   "base64": "RlNTQwIAIACAAEAAECcAAAIAAAAAAAAAAAAAAAAAAABWAAAAKYCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRUBXC1"
+  },
+  {
+   "name": "another size of screen",
+   "base64": "RlNTQwEAIABAAEAAECcAAAIAAAAAAAAAAAAAAAAAAABWAAAAKYCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBQSHDEO"
+  },
+  {
+   "name": "a run past the end of the screen",
+   "base64": "RlNTQwEAIACAAEAAECcAAAIAAAAAAAAAAAAAAAAAAABWAAAAKYD//xRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBT7cohc"
+  },
+  {
+   "name": "a change where a key picture must be",
+   "base64": "RlNTQwEAIACAAEAAECcAAAIAAAAAAAAAAAAAAAAAAABWAAAAKcCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBTk6w9u"
+  },
+  {
+   "name": "a rate of zero",
+   "base64": "RlNTQwEAIACAAEAAAAAAAAIAAAAAAAAAAAAAAAAAAABWAAAAKYCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBSm4Jlg"
+  },
+  {
+   "name": "more pictures than there are",
+   "base64": "RlNTQwEAIACAAEAAECcAAAMAAAAAAAAAAAAAAAAAAABWAAAAKYCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBTIgl+T"
+  },
+  {
+   "name": "a loop outside the clip",
+   "base64": "RlNTQwEBIACAAEAAECcAAAIAAAAAAAAACQAAAAAAAABWAAAAKYCEFBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFCmAhhQUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBRsFGwUbBQmADDH"
+  }
+ ]
+}

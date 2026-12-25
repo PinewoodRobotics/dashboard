@@ -1,0 +1,62 @@
+[package]
+name = "renderer"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "comp-renderer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+# No "multi_threaded": with about 140 entities it saves nothing, and on a busy CPU the main thread
+# waits 5 to 30 ms a frame for worker threads to wake. It would also bring pipelined rendering, and
+# the producer relies on an update returning once its GPU work is submitted.
+bevy = { version = "=0.20.1", default-features = false, features = [
+    "std",
+    "async_executor",
+    "bevy_log",
+    "bevy_window",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+] }
+camera-rig = { path = "../camera-rig" }
+dash-core = { path = "../dash-core" }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
+memmap2 = "0.9"
+png = "0.18"
+protocol = { path = "../protocol" }
+wgpu = { version = "30", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-io-surface.workspace = true
+objc2-metal = { workspace = true, features = ["block2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]
+drive-sim = { path = "../drive-sim" }

@@ -1,0 +1,6 @@
+target/
+.godot/
+/models/
+/godot/bin/
+/dist/
+/.scratch/

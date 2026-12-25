@@ -1,0 +1,285 @@
+name: Comp dashboard (GPUI)
+
+on:
+  push:
+    branches: [main, gpui-comp-dashboard]
+    paths:
+      - "apps/comp-gpui/**"
+      - "apps/comp/public/path-overview/animated/**"
+      - ".github/workflows/comp-gpui.yml"
+  pull_request:
+    paths:
+      - "apps/comp-gpui/**"
+      - "apps/comp/public/path-overview/animated/**"
+      - ".github/workflows/comp-gpui.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: comp-gpui-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  APP: apps/comp-gpui
+  RUST_VERSION: "1.100.0"
+  MODELS_TAG: comp-gpui-models-v3
+  RELEASE_TAG: comp-gpui-latest
+  DXC_VERSION: v1.10.2611
+  DXC_ZIP: dxc_2026_11_26.zip
+  DXC_SHA256: c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    name: Tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/comp-gpui
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            apps/comp-gpui
+            apps/comp/public/path-overview/animated
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: apps/comp-gpui -> target
+          key: test
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Tests
+        run: |
+          cargo test --locked --workspace --exclude gpui-pre-apple --exclude renderer
+          cargo test --locked -p renderer --lib --bins
+
+      - name: Disk used
+        if: always()
+        run: du -sh target; df -h .
+
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            dxc: x64
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            dxc: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/comp-gpui
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            apps/comp-gpui
+            apps/comp/public/path-overview/animated
+
+      - name: Install rustup
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: |
+          command -v rustup && exit 0
+          curl -fsSL -o "$RUNNER_TEMP/rustup-init.exe" https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe
+          "$RUNNER_TEMP/rustup-init.exe" -y --profile minimal --default-toolchain none
+          printf '%s\n' "$USERPROFILE\\.cargo\\bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
+          rustup default "$RUST_VERSION"
+
+      - name: Metal toolchain
+        if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Find fxc.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $fxc = @($arch, 'x64') | ForEach-Object {
+            Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\$_\fxc.exe" -ErrorAction SilentlyContinue |
+              Sort-Object { [version]$_.Directory.Parent.Name } -Descending
+          } | Select-Object -First 1
+          if (-not $fxc) { throw 'fxc.exe not found in any Windows SDK' }
+          Write-Output "Using $($fxc.FullName)"
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: apps/comp-gpui -> target
+          key: ${{ matrix.target }}${{ runner.os == 'macOS' && '-test' || '' }}
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Download the models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$MODELS_TAG" -R "$GITHUB_REPOSITORY" -p '*.glb' -D "$RUNNER_TEMP/models"
+
+      - name: Download DXC
+        if: matrix.dxc
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\$env:DXC_ZIP"
+          Invoke-WebRequest "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$env:DXC_VERSION/$env:DXC_ZIP" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:DXC_SHA256) { throw "DXC checksum mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\dxc-all"
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\dxc" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\dxc-all\bin\${{ matrix.dxc }}\dxcompiler.dll", "$env:RUNNER_TEMP\dxc-all\bin\${{ matrix.dxc }}\dxil.dll" "$env:RUNNER_TEMP\dxc"
+
+      - name: Tests
+        if: runner.os == 'macOS'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          cargo test --locked --workspace --exclude gpui-pre-apple --exclude renderer
+          cargo test --locked -p renderer --lib --bins
+
+      - name: Build
+        run: cargo build --locked --release --target "${{ matrix.target }}" -p app -p renderer
+
+      - name: Bundle
+        run: |
+          dxc=()
+          if [ -n "${{ matrix.dxc }}" ]; then dxc=(--dxc-dir "$RUNNER_TEMP/dxc"); fi
+          cargo run --locked -p bundle -- --target "${{ matrix.target }}" --models "$RUNNER_TEMP/models" --out dist "${dxc[@]}"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pwrup-dashboard-${{ matrix.target }}
+          path: ${{ env.APP }}/dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Disk used
+        if: always()
+        run: du -sh target; df -h .
+
+  release:
+    name: Publish rolling release
+    needs: [test, build]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/gpui-comp-dashboard' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: comp-gpui-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pwrup-dashboard-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write the update manifest
+        run: |
+          platforms='{}'
+          for zip in dist/*.zip; do
+            name=$(basename "$zip")
+            platform=$(sed -E 's/^pwrup-dashboard-.+-((macos|windows)-[a-z0-9_]+)\.zip$/\1/' <<<"$name")
+            [ "$platform" != "$name" ] || { echo "cannot tell the platform of $name"; exit 1; }
+            platforms=$(jq --arg p "$platform" --arg n "$name" --argjson s "$(stat -c %s "$zip")" \
+              --arg h "$(sha256sum "$zip" | cut -d' ' -f1)" \
+              '. + {($p): {asset: $n, size: $s, sha256: $h}}' <<<"$platforms")
+          done
+          jq -n --arg sha "$GITHUB_SHA" --arg short "${GITHUB_SHA::7}" --arg branch "$GITHUB_REF_NAME" \
+            --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson platforms "$platforms" \
+            '{schema: 1, sha: $sha, short_sha: $short, built_at: $built_at, branch: $branch, platforms: $platforms}' \
+            > manifest.json
+          cat manifest.json
+
+      - name: Write release notes
+        run: |
+          short="${GITHUB_SHA::7}"
+          mac=$(cd dist && ls -- *-macos-arm64.zip)
+          x64=$(cd dist && ls -- *-windows-x64.zip)
+          arm64=$(cd dist && ls -- *-windows-arm64.zip)
+          cat > notes.md <<EOF
+          Builds of apps/comp-gpui from ${GITHUB_REF_NAME} at ${short}, replaced on every push to that branch. Opened normally, the dashboard connects to the robot of its saved connection settings; pass \`--replay <file.wpilog>\` to play back a recorded robot log on the HUD (it never connects to a robot).
+
+          | File | For |
+          |---|---|
+          | \`${mac}\` | Macs with Apple silicon (M1 or later) |
+          | \`${x64}\` | Windows PCs with Intel or AMD processors |
+          | \`${arm64}\` | Windows on ARM laptops (Snapdragon) |
+
+          Each zip has a README.txt with the full steps. The builds are unsigned: the Mac app is only ad-hoc signed and not notarized, and the Windows executables carry no signature, so both systems warn on first launch.
+
+          **macOS:** unzip and move PWRUP Dashboard.app to Applications. macOS blocks the first launch: open it once, click Done, then in System Settings > Privacy & Security click Open Anyway. If macOS says the app is damaged, run \`xattr -dr com.apple.quarantine "/Applications/PWRUP Dashboard.app"\` once.
+
+          **Windows:** extract the whole zip (Extract All) and run comp-gpui.exe in the PWRUP Dashboard folder. SmartScreen may say "Windows protected your PC": click More info, then Run anyway.
+
+          **Windows ARM64 is confirmed** on the team's Snapdragon competition laptop: touch, 3D and performance all worked.
+
+          **Windows x64 is untested on real hardware:** it is built and packaged in CI but has not yet run on an Intel or AMD PC.
+
+          The 3D models come from the [${MODELS_TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${MODELS_TAG}) release.
+          EOF
+          cat notes.md
+
+      - name: Publish
+        run: |
+          short="${GITHUB_SHA::7}"
+          title="Comp dashboard (GPUI), ${GITHUB_REF_NAME} (${short})"
+          prerelease=$(gh release view "$RELEASE_TAG" --json isPrerelease --jq .isPrerelease 2>/dev/null || true)
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            flags=(--prerelease=false --latest)
+          elif [ "$prerelease" = false ]; then
+            echo "::notice::$RELEASE_TAG is now published from main, so this build of $GITHUB_REF_NAME was not published"
+            exit 0
+          else
+            flags=(--prerelease --latest=false)
+          fi
+          if [ -n "$prerelease" ]; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md "${flags[@]}"
+            gh release upload "$RELEASE_TAG" dist/*.zip --clobber
+            gh release upload "$RELEASE_TAG" manifest.json --clobber
+            keep=$(cd dist && ls -- *.zip; echo manifest.json)
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | while read -r name; do
+              grep -qxF "$name" <<<"$keep" || gh release delete-asset "$RELEASE_TAG" "$name" --yes
+            done
+          else
+            gh release create "$RELEASE_TAG" dist/*.zip --target "$GITHUB_SHA" --title "$title" --notes-file notes.md "${flags[@]}"
+            gh release upload "$RELEASE_TAG" manifest.json --clobber
+          fi
+          gh release view "$RELEASE_TAG" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'

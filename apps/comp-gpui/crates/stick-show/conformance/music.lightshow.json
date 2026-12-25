@@ -1,0 +1,251 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "With music",
+  "length": 12,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [{ "at": 0, "color": "#55e600" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": {
+    "file": {
+      "name": "test.wav",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "duration": 12,
+      "bundled": false
+    },
+    "offset_ms": 120,
+    "sections": [],
+    "envelopes": {
+      "rate": 50,
+      "level": "zMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZRzMbBvLeyraijnpmTjomEf3p1cGtlYFtWUczGwby3sq2oo56Zk46JhH96dXBrZWBbVlHMxsG8t7KtqKOemZOOiYR/enVwa2VgW1ZR",
+      "bass": "//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK//Tq4NbMwbeto5mOhHpwZltRRz0yKB4UCv/06uDWzMG3raOZjoR6cGZbUUc9MigeFAr/9Org1szBt62jmY6EenBmW1FHPTIoHhQK",
+      "mid": "f3x6d3VycG1raGZjYF5bWVZUUU9MSUdEQj89Ojg1MzAtKygmIyEeHBkWFBEPDAoHBQJ/fHp3dXJwbWtoZmNgXltZVlRRT0xJR0RCPz06ODUzMC0rKCYjIR4cGRYUEQ8MCgcFAn98end1cnBta2hmY2BeW1lWVFFPTElHREI/PTo4NTMwLSsoJiMhHhwZFhQRDwwKBwUCf3x6d3VycG1raGZjYF5bWVZUUU9MSUdEQj89Ojg1MzAtKygmIyEeHBkWFBEPDAoHBQJ/fHp3dXJwbWtoZmNgXltZVlRRT0xJR0RCPz06ODUzMC0rKCYjIR4cGRYUEQ8MCgcFAn98end1cnBta2hmY2BeW1lWVFFPTElHREI/PTo4NTMwLSsoJiMhHhwZFhQRDwwKBwUCf3x6d3VycG1raGZjYF5bWVZUUU9MSUdEQj89Ojg1MzAtKygmIyEeHBkWFBEPDAoHBQJ/fHp3dXJwbWtoZmNgXltZVlRRT0xJR0RCPz06ODUzMC0rKCYjIR4cGRYUEQ8MCgcFAn98end1cnBta2hmY2BeW1lWVFFPTElHREI/PTo4NTMwLSsoJiMhHhwZFhQRDwwKBwUCf3x6d3VycG1raGZjYF5bWVZUUU9MSUdEQj89Ojg1MzAtKygmIyEeHBkWFBEPDAoHBQJ/fHp3dXJwbWtoZmNgXltZVlRRT0xJR0RCPz06ODUzMC0rKCYjIR4cGRYUEQ8MCgcFAn98end1cnBta2hmY2BeW1lWVFFPTElHREI/PTo4NTMwLSsoJiMhHhwZFhQRDwwKBwUC",
+      "treble": "sqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0OsqOUhXdoWUo7LB0O"
+    },
+    "hits": {
+      "bass": [0, 100, 500, 85, 1000, 70, 1500, 55, 2000, 100, 2500, 85, 3000, 70, 3500, 55, 4000, 100, 4500, 85, 5000, 70, 5500, 55, 6000, 100, 6500, 85, 7000, 70, 7500, 55, 8000, 100, 8500, 85, 9000, 70, 9500, 55, 10000, 100, 10500, 85, 11000, 70, 11500, 55],
+      "mid": [500, 80, 1500, 80, 2500, 80, 3500, 80, 4500, 80, 5500, 80, 6500, 80, 7500, 80, 8500, 80, 9500, 80, 10500, 80, 11500, 80],
+      "treble": [0, 60, 250, 60, 500, 60, 750, 60, 1000, 60, 1250, 60, 1500, 60, 1750, 60, 2000, 60, 2250, 60, 2500, 60, 2750, 60, 3000, 60, 3250, 60, 3500, 60, 3750, 60, 4000, 60, 4250, 60, 4500, 60, 4750, 60, 5000, 60, 5250, 60, 5500, 60, 5750, 60, 6000, 60, 6250, 60, 6500, 60, 6750, 60, 7000, 60, 7250, 60, 7500, 60, 7750, 60, 8000, 60, 8250, 60, 8500, 60, 8750, 60, 9000, 60, 9250, 60, 9500, 60, 9750, 60, 10000, 60, 10250, 60, 10500, 60, 10750, 60, 11000, 60, 11250, 60, 11500, 60, 11750, 60]
+    },
+    "confidence": { "tempo": 1, "downbeat": 1, "sections": 1 }
+  },
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 2,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Equaliser",
+            "preset": "equaliser",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#00ff40" },
+                { "at": 0.5, "color": "#ffe000" },
+                { "at": 1, "color": "#ff1000" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "path": "up", "shows": "bands" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block001",
+          "start": 2,
+          "end": 4,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Loudness column",
+            "preset": "loudness-column",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0050ff" },
+                { "at": 0.5, "color": "#00ffc8" },
+                { "at": 1, "color": "#e8ff30" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "peak": true, "sensitivity": 1.15, "shows": "level" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block002",
+          "start": 4,
+          "end": 6,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Applause",
+            "preset": "applause",
+            "rate": { "per": "seconds", "n": 0.6 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff8c00" }, { "at": 1, "color": "#ffd36b" }],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": {
+              "glitter": 0.9,
+              "path": "around",
+              "sensitivity": 1.3,
+              "shows": "level",
+              "style": "middle"
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["grip"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block003",
+          "start": 6,
+          "end": 8,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Storm",
+            "preset": "storm",
+            "rate": { "per": "seconds", "n": 3 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0008a0" },
+                { "at": 0.7, "color": "#1040ff" },
+                { "at": 0.92, "color": "#70a0ff" },
+                { "at": 1, "color": "#ffffff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.75, "lift": 0.5, "path": "across", "roughness": 0.55, "scale": 0.7 },
+            "moves": {
+              "brightness": { "by": "music", "band": "treble", "from": 0.45, "to": 1, "smooth": 0.12 }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block004",
+          "start": 8,
+          "end": 10,
+          "look": {
+            "kind": "ripple",
+            "rev": 1,
+            "name": "Kick rings",
+            "preset": "kick-rings",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff00c8" }, { "at": 1, "color": "#00f0ff" }],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "ease": 0.7, "starts": "bass", "trail": 0.3, "width": 0.18 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block005",
+          "start": 10,
+          "end": 12,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Kick",
+            "preset": "kick",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff2a00" }, { "at": 1, "color": "#ff00a0" }],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "fade": 0.85, "spread": 0.2, "starts": "bass" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": { "fpsCap": null, "tracks": [], "clips": [], "scenes": [], "images": [] },
+  "displays": [],
+  "media": [],
+  "posterAt": 0
+}

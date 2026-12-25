@@ -1,0 +1,316 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "Screens and displays",
+  "length": 12,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [{ "at": 0, "color": "#55e600" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 4,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Solid",
+            "preset": "solid",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": { "stops": [{ "at": 0, "color": "#55e600" }], "by": "place", "drift": 0 },
+            "controls": { "depth": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": {
+    "fpsCap": 5,
+    "tracks": [
+      {
+        "id": "screen00",
+        "name": "Screens",
+        "muted": false,
+        "blocks": [
+          {
+            "id": "screenb0",
+            "start": 0,
+            "end": 6,
+            "on": "both",
+            "clip": "clipten0",
+            "clipRight": null,
+            "from": 0.2,
+            "to": 0.7,
+            "after": "loop",
+            "fromRight": null,
+            "afterRight": null,
+            "snapped": true,
+            "auto": false
+          },
+          {
+            "id": "screenb1",
+            "start": 7,
+            "end": 9,
+            "on": "both",
+            "clip": "clipten0",
+            "clipRight": "clipfour",
+            "from": 0,
+            "to": null,
+            "after": "hold",
+            "fromRight": null,
+            "afterRight": null,
+            "snapped": true,
+            "auto": false
+          }
+        ]
+      },
+      {
+        "id": "screen01",
+        "name": "Over it",
+        "muted": false,
+        "blocks": [
+          {
+            "id": "screenb2",
+            "start": 2,
+            "end": 4,
+            "on": "left",
+            "clip": "clipfour",
+            "clipRight": null,
+            "from": 0,
+            "to": null,
+            "after": "stop",
+            "fromRight": null,
+            "afterRight": null,
+            "snapped": true,
+            "auto": false
+          }
+        ]
+      }
+    ],
+    "clips": [
+      {
+        "id": "clipten0",
+        "name": "Ten steps",
+        "data": "RlNTQwEAIACAAEAAECcAAAoAAAAAAAAAAAAAAAAAAAC+AAAAEYCACAh4CHgIeAh4CHgIeAh4CBGAiAgIeAh4CHgIeAh4CHgIeAgRgJAICHgIeAh4CHgIeAh4CHgIEYCYCAh4CHgIeAh4CHgIeAh4CBGAoAgIeAh4CHgIeAh4CHgIeAgRgKgICHgIeAh4CHgIeAh4CHgIEYCwCAh4CHgIeAh4CHgIeAh4CBGAuAgIeAh4CHgIeAh4CHgIeAgRgMAICHgIeAh4CHgIeAh4CHgIEYDICAh4CHgIeAh4CHgIeAh4CKvstJY=",
+        "fpsCap": 10,
+        "made": { "by": "built-in", "clip": { "kind": "bars", "values": {} }, "fps": 10, "loop": true }
+      },
+      {
+        "id": "clipfour",
+        "name": "Four steps",
+        "data": "RlNTQwEAIACAAEAAoA8AAAQAAAAAAAAAAAAAAAAAAACMAAAAIYCACAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAghgIgICHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CCGAkAgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIIYCYCAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAi4fCM0",
+        "fpsCap": null,
+        "made": { "by": "scene", "scene": "scene000", "side": "right", "at": 7, "key": "example" }
+      }
+    ],
+    "scenes": [
+      {
+        "id": "scene000",
+        "name": "Arrow",
+        "seconds": 1,
+        "fps": 4,
+        "stage": "wide",
+        "invert": false,
+        "items": [
+          {
+            "id": "item0000",
+            "kind": "image",
+            "on": "both",
+            "image": "image000",
+            "x": 128,
+            "y": 32,
+            "scale": 4,
+            "turn": 0,
+            "paint": "cover",
+            "start": 0,
+            "end": null,
+            "controls": {},
+            "motions": [{ "kind": "slide", "controls": { "to": "right" } }]
+          },
+          {
+            "id": "item0001",
+            "kind": "text",
+            "on": "both",
+            "image": null,
+            "x": 64,
+            "y": 54,
+            "scale": 1,
+            "turn": 0,
+            "paint": "light",
+            "start": 0.25,
+            "end": 1,
+            "controls": { "text": "GO" },
+            "motions": []
+          }
+        ],
+        "seed": 1
+      }
+    ],
+    "images": [
+      {
+        "id": "image000",
+        "name": "Arrow",
+        "media": "mediaimg",
+        "width": 8,
+        "height": 7,
+        "light": "EDB//38wEA==",
+        "cover": null,
+        "controls": { "threshold": 0.5 }
+      }
+    ]
+  },
+  "displays": [
+    {
+      "display": "touch_main",
+      "muted": false,
+      "blocks": [
+        {
+          "id": "videob00",
+          "start": 1,
+          "end": 11,
+          "media": "mediavid",
+          "from": 5,
+          "to": 8,
+          "after": "loop",
+          "volume": 0.5,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 2,
+          "fadeOut": 2,
+          "snapped": true
+        }
+      ]
+    },
+    {
+      "display": "touch_side",
+      "muted": false,
+      "blocks": [
+        {
+          "id": "videob01",
+          "start": 0,
+          "end": 5,
+          "media": "mediatal",
+          "from": 0,
+          "to": null,
+          "after": "stop",
+          "volume": 1,
+          "fit": "fill",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true
+        },
+        {
+          "id": "videob02",
+          "start": 5,
+          "end": 10,
+          "media": "mediatal",
+          "from": 2,
+          "to": null,
+          "after": "hold",
+          "volume": 1,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true
+        }
+      ]
+    },
+    {
+      "display": "laptop",
+      "muted": true,
+      "blocks": [
+        {
+          "id": "videob03",
+          "start": 0,
+          "end": 12,
+          "media": "mediavid",
+          "from": 0,
+          "to": null,
+          "after": "stop",
+          "volume": 0,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true
+        }
+      ]
+    }
+  ],
+  "media": [
+    {
+      "id": "mediavid",
+      "kind": "video",
+      "name": "Tunnel.mp4",
+      "size": 1000000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "video": {
+        "codec": "h264",
+        "profile": "High",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "constantFps": true,
+        "bitDepth": 8,
+        "chroma": "4:2:0",
+        "bitrate": 8000000,
+        "duration": 20,
+        "sound": true
+      }
+    },
+    {
+      "id": "mediatal",
+      "kind": "video",
+      "name": "Rain.mp4",
+      "size": 1000000,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "video": {
+        "codec": "h264",
+        "profile": "High",
+        "width": 720,
+        "height": 1920,
+        "fps": 30,
+        "constantFps": true,
+        "bitDepth": 8,
+        "chroma": "4:2:0",
+        "bitrate": 8000000,
+        "duration": 4,
+        "sound": true
+      }
+    },
+    {
+      "id": "mediaimg",
+      "kind": "image",
+      "name": "Arrow.png",
+      "size": 300,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "video": null
+    }
+  ],
+  "posterAt": 0
+}

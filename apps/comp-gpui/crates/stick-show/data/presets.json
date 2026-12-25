@@ -1,0 +1,475 @@
+[
+  {
+    "id": "solid", "name": "Solid", "family": "Steady", "kind": "glow", "rate": "8b",
+    "colors": "signal",
+    "by": "place",
+    "controls": {"depth": 0},
+    "main": ["colors", "brightness"]
+  },
+  {
+    "id": "two-tone", "name": "Two tone", "family": "Steady", "kind": "glow", "rate": "8b",
+    "colors": [{"at": 0, "color": "#00ffff"}, {"at": 0.499, "color": "#00ffff"}, {"at": 0.501, "color": "#ff7a00"}, {"at": 1, "color": "#ff7a00"}],
+    "by": "place",
+    "controls": {"depth": 0, "path": "across"},
+    "main": ["colors", "path", "brightness"]
+  },
+  {
+    "id": "gradient", "name": "Gradient", "family": "Steady", "kind": "glow", "rate": "8b",
+    "colors": "sunset",
+    "by": "place",
+    "controls": {"depth": 0, "path": "up"},
+    "main": ["colors", "path", "brightness"]
+  },
+  {
+    "id": "night-cockpit", "name": "Night cockpit", "family": "Steady", "kind": "glow", "rate": "8b",
+    "colors": "night-red",
+    "by": "place",
+    "controls": {"depth": 0, "brightness": 0.12},
+    "main": ["colors", "brightness"]
+  },
+  {
+    "id": "breathe", "name": "Breathe", "family": "Steady", "kind": "glow", "rate": "8b",
+    "colors": "deep-sea",
+    "by": "place",
+    "controls": {"depth": 0.88, "spread": 0.15, "startAt": 0.25},
+    "main": ["colors", "rate", "depth", "spread", "brightness"]
+  },
+  {
+    "id": "comet", "name": "Comet", "family": "Spins", "kind": "sweep", "rate": "4b",
+    "colors": [{"at": 0, "color": "#4a00ff"}, {"at": 0.45, "color": "#0050ff"}, {"at": 0.88, "color": "#00d8ff"}, {"at": 1, "color": "#c8fff4"}],
+    "by": "level",
+    "controls": {"trail": 0.75, "width": 0.12},
+    "main": ["colors", "rate", "trail", "width", "count", "brightness"]
+  },
+  {
+    "id": "twin-comets", "name": "Twin comets", "family": "Spins", "kind": "sweep", "rate": "4b",
+    "colors": "neon",
+    "by": "turn",
+    "controls": {"count": 2, "trail": 0.62},
+    "main": ["colors", "rate", "trail", "width", "count", "brightness"]
+  },
+  {
+    "id": "turbine", "name": "Turbine", "family": "Spins", "kind": "sweep", "rate": "3b",
+    "colors": [{"at": 0, "color": "#0018ff"}, {"at": 0.7, "color": "#0090ff"}, {"at": 1, "color": "#ffffff"}],
+    "by": "level",
+    "controls": {"count": 3, "trail": 0.75, "softness": 0.4, "smallest": 0.04},
+    "main": ["colors", "rate", "count", "trail", "softness", "brightness"]
+  },
+  {
+    "id": "slow-orbit", "name": "Slow orbit", "family": "Spins", "kind": "sweep", "rate": "16b",
+    "colors": "sunset",
+    "by": "place",
+    "controls": {"width": 0.4, "softness": 1, "trail": 0, "smallest": 0.1},
+    "main": ["colors", "rate", "width", "smallest", "brightness"],
+    "drift": 0.5
+  },
+  {
+    "id": "counter-spin", "name": "Counter spin", "family": "Spins", "kind": "sweep", "rate": "4b",
+    "colors": ["#ffb000", "#ff2a6a"],
+    "by": "turn",
+    "controls": {"count": 2, "trail": 0.5, "counter": true},
+    "main": ["colors", "rate", "count", "trail", "width", "brightness"]
+  },
+  {
+    "id": "scanner", "name": "Scanner", "family": "Sweeps", "kind": "sweep", "rate": "4b",
+    "colors": ["#a00000", "#ff1200", "#ff5a28"],
+    "by": "level",
+    "controls": {"path": "across", "direction": "bounce", "trail": 0.45, "ease": 0.5, "width": 0.1},
+    "main": ["colors", "rate", "trail", "width", "ease", "brightness"]
+  },
+  {
+    "id": "up-and-over", "name": "Up and over", "family": "Sweeps", "kind": "sweep", "rate": "2b",
+    "colors": [{"at": 0, "color": "#ff3000"}, {"at": 0.75, "color": "#ffa000"}, {"at": 1, "color": "#fff0c8"}],
+    "by": "level",
+    "controls": {"path": "up", "once": true, "trail": 0.6, "ease": 0.2},
+    "main": ["colors", "rate", "trail", "width", "path", "brightness"],
+    "pad": "hit",
+    "length": 2
+  },
+  {
+    "id": "curtain", "name": "Curtain", "family": "Sweeps", "kind": "sweep", "rate": "8b",
+    "colors": ["#ff0038", "#ff5a00"],
+    "by": "place",
+    "controls": {"path": "across", "direction": "bounce", "width": 0.6, "softness": 0.6, "trail": 0, "symmetry": "mirror", "ease": 0.8},
+    "main": ["colors", "rate", "width", "softness", "ease", "brightness"],
+    "link": "mirror"
+  },
+  {
+    "id": "lighthouse", "name": "Lighthouse", "family": "Sweeps", "kind": "sweep", "rate": "8b",
+    "colors": "warm-white",
+    "by": "place",
+    "controls": {"width": 0.25, "softness": 1, "trail": 0.15, "smallest": 0.03},
+    "main": ["colors", "rate", "width", "softness", "smallest", "brightness"],
+    "link": "travel"
+  },
+  {
+    "id": "pass-it-on", "name": "Pass it on", "family": "Sweeps", "kind": "sweep", "rate": "4b",
+    "colors": ["#00ffd0", "#0078ff"],
+    "by": "place",
+    "controls": {"path": "across", "trail": 0.35},
+    "main": ["colors", "rate", "trail", "width", "direction", "brightness"],
+    "link": "travel"
+  },
+  {
+    "id": "pond", "name": "Pond", "family": "Ripples", "kind": "ripple", "rate": "4b",
+    "colors": "deep-sea",
+    "by": "place",
+    "controls": {"softness": 1, "width": 0.25, "trail": 0.3, "fade": 0.6, "cross": 1.4, "ease": 0.3},
+    "main": ["colors", "rate", "width", "fade", "cross", "brightness"]
+  },
+  {
+    "id": "shockwave", "name": "Shockwave", "family": "Ripples", "kind": "ripple", "rate": "2b",
+    "colors": [{"at": 0, "color": "#ff1000"}, {"at": 0.7, "color": "#ff7a00"}, {"at": 1, "color": "#ffffff"}],
+    "by": "level",
+    "controls": {"starts": "block", "trail": 0.7, "ease": 1, "width": 0.2, "fade": 0.1},
+    "main": ["colors", "rate", "width", "trail", "origin", "brightness"],
+    "pad": "hit",
+    "length": 2
+  },
+  {
+    "id": "sonar", "name": "Sonar", "family": "Ripples", "kind": "ripple", "rate": "8b",
+    "colors": [{"at": 0, "color": "#006020"}, {"at": 0.8, "color": "#00ff48"}, {"at": 1, "color": "#a8ffc0"}],
+    "by": "level",
+    "controls": {"trail": 0.9, "cross": 1.1, "ease": 0, "fade": 0.2, "smallest": 0.04},
+    "main": ["colors", "rate", "trail", "origin", "fade", "brightness"]
+  },
+  {
+    "id": "kick-rings", "name": "Kick rings", "family": "Ripples", "kind": "ripple", "rate": "2b",
+    "colors": "neon",
+    "by": "turn",
+    "controls": {"starts": "bass", "trail": 0.3, "width": 0.18, "ease": 0.7},
+    "main": ["colors", "rate", "starts", "width", "trail", "brightness"]
+  },
+  {
+    "id": "inward", "name": "Inward", "family": "Ripples", "kind": "ripple", "rate": "4b",
+    "colors": "ultraviolet",
+    "by": "place",
+    "controls": {"origin": "grip", "direction": "back", "trail": 0.6, "cross": 1.2, "ease": 0, "fade": 0},
+    "main": ["colors", "rate", "origin", "trail", "width", "brightness"]
+  },
+  {
+    "id": "heartbeat", "name": "Heartbeat", "family": "Pulses", "kind": "pulse", "rate": "4b",
+    "colors": ["#ff0a1e"],
+    "by": "place",
+    "controls": {"rhythm": "x..x............", "attack": 0.06, "fade": 1.1, "spread": 0.2, "accent": 0.4, "smallest": 0.03},
+    "main": ["colors", "rate", "fade", "spread", "accent", "brightness"]
+  },
+  {
+    "id": "kick", "name": "Kick", "family": "Pulses", "kind": "pulse", "rate": "4b",
+    "colors": ["#ff2a00", "#ff00a0"],
+    "by": "place",
+    "controls": {"fade": 0.85, "spread": 0.2},
+    "main": ["colors", "rhythm", "fade", "spread", "accent", "brightness"],
+    "length": 16
+  },
+  {
+    "id": "bass-hit", "name": "Bass hit", "family": "Pulses", "kind": "pulse", "rate": "4b",
+    "colors": ["#3a00ff", "#00a0ff"],
+    "by": "place",
+    "controls": {"starts": "bass", "fade": 0.6, "spread": 0.1},
+    "main": ["colors", "fade", "starts", "spread", "brightness"],
+    "target": ["ring", "leftKeys", "rightKeys"]
+  },
+  {
+    "id": "offbeat", "name": "Offbeat", "family": "Pulses", "kind": "pulse", "rate": "4b",
+    "colors": ["#00ffd0"],
+    "by": "place",
+    "controls": {"rhythm": "..x...x...x...x.", "fade": 0.45, "spread": 0.1},
+    "main": ["colors", "rhythm", "fade", "spread", "brightness"],
+    "target": ["grip"]
+  },
+  {
+    "id": "clave", "name": "Clave", "family": "Pulses", "kind": "pulse", "rate": "4b",
+    "colors": ["#ff3b7f", "#ffb000", "#29e7ff", "#8a2cff"],
+    "by": "turn",
+    "controls": {"rhythm": "x..x..x...x.x...", "order": "round", "fade": 0.9, "spread": 0.1},
+    "main": ["colors", "rhythm", "order", "fade", "brightness"]
+  },
+  {
+    "id": "strobe", "name": "Strobe", "family": "Pulses", "kind": "pulse", "rate": "4b",
+    "colors": ["#ffffff"],
+    "by": "place",
+    "controls": {"rhythm": "xxxxxxxxxxxxxxxx", "fade": 0.17, "spread": 0, "attack": 0.01},
+    "main": ["colors", "rate", "rhythm", "fade", "brightness"],
+    "pad": "hold",
+    "length": 4,
+    "flashes": true
+  },
+  {
+    "id": "starfield", "name": "Starfield", "family": "Sparkles", "kind": "sparkle", "rate": "3s",
+    "colors": [{"at": 0, "color": "#ffffff"}, {"at": 0.5, "color": "#70b0ff"}, {"at": 1, "color": "#3a70ff"}],
+    "by": "turn",
+    "controls": {"density": 0.4, "softness": 0.5, "smallest": 0},
+    "main": ["colors", "rate", "density", "softness", "brightness"]
+  },
+  {
+    "id": "glitter", "name": "Glitter", "family": "Sparkles", "kind": "sparkle", "rate": "0.7s",
+    "colors": [{"at": 0, "color": "#0070c0"}, {"at": 0.6, "color": "#50c8ff"}, {"at": 1, "color": "#ffffff"}],
+    "by": "level",
+    "controls": {"density": 0.55, "smallest": 0.08, "softness": 0},
+    "main": ["colors", "rate", "density", "smallest", "brightness"]
+  },
+  {
+    "id": "confetti", "name": "Confetti", "family": "Sparkles", "kind": "sparkle", "rate": "1s",
+    "colors": "rainbow",
+    "by": "turn",
+    "controls": {"density": 0.75, "softness": 0},
+    "main": ["colors", "rate", "density", "variety", "brightness"]
+  },
+  {
+    "id": "fireflies", "name": "Fireflies", "family": "Sparkles", "kind": "sparkle", "rate": "5s",
+    "colors": [{"at": 0, "color": "#ff9000"}, {"at": 0.5, "color": "#ffc400"}, {"at": 1, "color": "#a8ff10"}],
+    "by": "turn",
+    "controls": {"density": 0.3, "softness": 1},
+    "main": ["colors", "rate", "density", "softness", "brightness"]
+  },
+  {
+    "id": "rain", "name": "Rain", "family": "Sparkles", "kind": "sparkle", "rate": "1.6s",
+    "colors": [{"at": 0, "color": "#0018ff"}, {"at": 0.75, "color": "#0088ff"}, {"at": 1, "color": "#b8ecff"}],
+    "by": "level",
+    "controls": {"density": 0.6, "travel": -1, "softness": 0.3},
+    "main": ["colors", "rate", "density", "softness", "brightness"]
+  },
+  {
+    "id": "champagne", "name": "Champagne", "family": "Sparkles", "kind": "sparkle", "rate": "3s",
+    "colors": [{"at": 0, "color": "#ff6a00"}, {"at": 0.75, "color": "#ffa828"}, {"at": 1, "color": "#fff0d0"}],
+    "by": "level",
+    "controls": {"density": 0.6, "travel": 1, "softness": 0, "smallest": 0.03},
+    "main": ["colors", "rate", "density", "softness", "brightness"]
+  },
+  {
+    "id": "rainbow", "name": "Rainbow", "family": "Waves", "kind": "wave", "rate": "8b",
+    "colors": "rainbow",
+    "by": "place",
+    "controls": {"depth": 0, "path": "around"},
+    "main": ["colors", "rate", "path", "depth", "brightness"],
+    "drift": -1
+  },
+  {
+    "id": "ocean-swell", "name": "Ocean swell", "family": "Waves", "kind": "wave", "rate": "8b",
+    "colors": "deep-sea",
+    "by": "level",
+    "controls": {"path": "away", "depth": 0.8},
+    "main": ["colors", "rate", "depth", "bands", "path", "brightness"]
+  },
+  {
+    "id": "barber-pole", "name": "Barber pole", "family": "Waves", "kind": "wave", "rate": "4b",
+    "colors": ["#ff0018", "#ffffff"],
+    "by": "level",
+    "controls": {"path": "up", "bands": 2, "softness": 0.15, "depth": 0, "tilt": 0},
+    "main": ["colors", "rate", "bands", "softness", "path", "brightness"]
+  },
+  {
+    "id": "silk", "name": "Silk", "family": "Waves", "kind": "wave", "rate": "16b",
+    "colors": ["#ff4fa0", "#a040ff", "#3a60ff"],
+    "by": "place",
+    "controls": {"path": "across", "depth": 0.45},
+    "main": ["colors", "rate", "depth", "path", "brightness"],
+    "drift": 0.5,
+    "link": "travel"
+  },
+  {
+    "id": "racing-stripes", "name": "Racing stripes", "family": "Waves", "kind": "wave", "rate": "2b",
+    "colors": ["#00ff40", "#e0ff00"],
+    "by": "level",
+    "controls": {"path": "away", "bands": 2, "softness": 0.3, "depth": 1},
+    "main": ["colors", "rate", "bands", "softness", "direction", "brightness"]
+  },
+  {
+    "id": "fuel-up", "name": "Fuel up", "family": "Fills", "kind": "fill", "rate": "8b",
+    "colors": ["#ff3000", "#ffd000", "#40ff00"],
+    "by": "place",
+    "controls": {"tip": 0.7, "hold": 0.12},
+    "main": ["colors", "rate", "tip", "hold", "path", "brightness"]
+  },
+  {
+    "id": "countdown", "name": "Countdown", "family": "Fills", "kind": "fill", "rate": "8b",
+    "colors": ["#00ff30", "#ffb000", "#ff1000"],
+    "by": "time",
+    "controls": {"path": "around", "way": "empty", "steps": "lights", "tip": 0, "hold": 0.05},
+    "main": ["colors", "rate", "steps", "tip", "path", "brightness"]
+  },
+  {
+    "id": "stack", "name": "Stack", "family": "Fills", "kind": "fill", "rate": "8b",
+    "colors": "candy",
+    "by": "place",
+    "controls": {"way": "stack", "hold": 0.12},
+    "main": ["colors", "rate", "path", "hold", "brightness"]
+  },
+  {
+    "id": "drain", "name": "Drain", "family": "Fills", "kind": "fill", "rate": "4b",
+    "colors": ["#ff5a00", "#ffd060"],
+    "by": "level",
+    "controls": {"way": "empty", "once": true, "tip": 0.8, "hold": 0, "softness": 0.2},
+    "main": ["colors", "rate", "tip", "path", "softness", "brightness"],
+    "pad": "hit",
+    "length": 4
+  },
+  {
+    "id": "spool-up", "name": "Spool up", "family": "Fills", "kind": "fill", "rate": "4b",
+    "colors": [{"at": 0, "color": "#0030ff"}, {"at": 0.6, "color": "#00b0ff"}, {"at": 1, "color": "#ffffff"}],
+    "by": "level",
+    "controls": {"path": "around", "tip": 0.8, "hold": 0},
+    "main": ["colors", "rate", "tip", "path", "brightness"],
+    "pad": "hold",
+    "length": 16,
+    "moves": {"rate": {"by": "shape", "shape": "up", "from": 0.5, "to": 4, "points": null, "every": null}, "brightness": {"by": "shape", "shape": "up", "from": 0.35, "to": 1, "points": null, "every": null}}
+  },
+  {
+    "id": "tide", "name": "Tide", "family": "Fills", "kind": "fill", "rate": "16b",
+    "colors": ["#00308f", "#0090d0", "#80fff0"],
+    "by": "place",
+    "controls": {"path": "away", "way": "both", "softness": 0.7, "hold": 0, "smallest": 0.05, "tip": 0.6},
+    "main": ["colors", "rate", "softness", "tip", "smallest", "brightness"]
+  },
+  {
+    "id": "campfire", "name": "Campfire", "family": "Living", "kind": "flow", "rate": "2s",
+    "colors": ["#d01000", "#ff4a00", "#ffc040"],
+    "by": "level",
+    "controls": {"scale": 0.5, "roughness": 0.4, "lift": 0.8, "heat": 0.6, "contrast": 0.6},
+    "main": ["colors", "rate", "heat", "roughness", "scale", "brightness"]
+  },
+  {
+    "id": "water", "name": "Water", "family": "Living", "kind": "flow", "rate": "4s",
+    "colors": ["#0030ff", "#0090ff", "#60fff0"],
+    "by": "level",
+    "controls": {"path": "away", "scale": 0.6, "roughness": 0.3, "lift": 0.3, "contrast": 0.5},
+    "main": ["colors", "rate", "scale", "lift", "contrast", "brightness"]
+  },
+  {
+    "id": "aurora", "name": "Aurora", "family": "Living", "kind": "flow", "rate": "8s",
+    "colors": "aurora",
+    "by": "place",
+    "controls": {"scale": 1, "roughness": 0.2, "lift": 0.15, "contrast": 0.55},
+    "main": ["colors", "rate", "scale", "lift", "contrast", "brightness"]
+  },
+  {
+    "id": "lava", "name": "Lava", "family": "Living", "kind": "flow", "rate": "10s",
+    "colors": ["#7a0000", "#ff1a00", "#ff9a00"],
+    "by": "level",
+    "controls": {"scale": 0.7, "contrast": 0.85, "lift": 0.12, "roughness": 0},
+    "main": ["colors", "rate", "scale", "contrast", "brightness"]
+  },
+  {
+    "id": "storm", "name": "Storm", "family": "Living", "kind": "flow", "rate": "3s",
+    "colors": [{"at": 0, "color": "#0008a0"}, {"at": 0.7, "color": "#1040ff"}, {"at": 0.92, "color": "#70a0ff"}, {"at": 1, "color": "#ffffff"}],
+    "by": "level",
+    "controls": {"path": "across", "scale": 0.7, "contrast": 0.75, "roughness": 0.55, "lift": 0.5},
+    "main": ["colors", "rate", "contrast", "roughness", "scale", "brightness"],
+    "moves": {"brightness": {"by": "music", "band": "treble", "from": 0.45, "to": 1, "smooth": 0.12}}
+  },
+  {
+    "id": "plasma", "name": "Plasma", "family": "Living", "kind": "flow", "rate": "4s",
+    "colors": ["#4a00ff", "#ff00c0", "#ff7a00"],
+    "by": "level",
+    "controls": {"path": "around", "scale": 0.45, "roughness": 0.5, "contrast": 0.35, "lift": 0.3},
+    "main": ["colors", "rate", "scale", "roughness", "lift", "brightness"]
+  },
+  {
+    "id": "police", "name": "Police", "family": "Turns", "kind": "turns", "rate": "2b",
+    "colors": "police",
+    "by": "turn",
+    "controls": {"flashes": 2, "softness": 0},
+    "main": ["colors", "rate", "flashes", "parts", "softness", "brightness"]
+  },
+  {
+    "id": "hazard", "name": "Hazard", "family": "Turns", "kind": "turns", "rate": "2b",
+    "colors": ["#ff7a00"],
+    "by": "place",
+    "controls": {"parts": "gripBase", "softness": 0.35},
+    "main": ["colors", "rate", "softness", "brightness"],
+    "target": ["leftKeys", "rightKeys", "ring"]
+  },
+  {
+    "id": "ping-pong", "name": "Ping-pong", "family": "Turns", "kind": "turns", "rate": "2b",
+    "colors": ["#00ffd0", "#ff00a0"],
+    "by": "turn",
+    "controls": {"parts": "sticks", "softness": 0.5},
+    "main": ["colors", "rate", "softness", "overlap", "brightness"],
+    "link": "match"
+  },
+  {
+    "id": "relay", "name": "Relay", "family": "Turns", "kind": "turns", "rate": "4b",
+    "colors": ["#ff3b7f", "#ffb000", "#40ff60", "#29a7ff"],
+    "by": "turn",
+    "controls": {"parts": "quarters", "order": "there", "overlap": 0.4, "softness": 0.5},
+    "main": ["colors", "rate", "order", "overlap", "softness", "brightness"]
+  },
+  {
+    "id": "runway", "name": "Runway", "family": "Turns", "kind": "turns", "rate": "2b",
+    "colors": ["#fff0e0"],
+    "by": "place",
+    "controls": {"parts": "rows", "overlap": 0.3, "softness": 0.55, "smallest": 0.04},
+    "main": ["colors", "rate", "overlap", "softness", "smallest", "brightness"],
+    "target": ["leftKeys", "rightKeys", "ring"]
+  },
+  {
+    "id": "marquee", "name": "Marquee", "family": "Turns", "kind": "turns", "rate": "2b",
+    "colors": ["#ffa040"],
+    "by": "place",
+    "controls": {"parts": "pairs", "softness": 0.2, "smallest": 0.05},
+    "main": ["colors", "rate", "softness", "smallest", "brightness"],
+    "target": ["ring", "grip"]
+  },
+  {
+    "id": "equaliser", "name": "Equaliser", "family": "Sound", "kind": "meter", "rate": "4b",
+    "colors": ["#00ff40", "#ffe000", "#ff1000"],
+    "by": "place",
+    "controls": {"shows": "bands", "path": "up"},
+    "main": ["colors", "sensitivity", "fall", "peak", "brightness"]
+  },
+  {
+    "id": "bass-ring", "name": "Bass ring", "family": "Sound", "kind": "meter", "rate": "4b",
+    "colors": "ultraviolet",
+    "by": "level",
+    "controls": {"shows": "bass", "style": "middle", "path": "around", "fall": 2},
+    "main": ["colors", "sensitivity", "fall", "style", "brightness"],
+    "target": ["ring"]
+  },
+  {
+    "id": "loudness-column", "name": "Loudness column", "family": "Sound", "kind": "meter", "rate": "4b",
+    "colors": [{"at": 0, "color": "#0050ff"}, {"at": 0.5, "color": "#00ffc8"}, {"at": 1, "color": "#e8ff30"}],
+    "by": "place",
+    "controls": {"shows": "level", "peak": true, "sensitivity": 1.15},
+    "main": ["colors", "sensitivity", "fall", "peak", "path", "brightness"]
+  },
+  {
+    "id": "colour-organ", "name": "Colour organ", "family": "Sound", "kind": "meter", "rate": "4b",
+    "colors": ["#ff1000", "#20ff00", "#0040ff", "#ff00c0"],
+    "by": "turn",
+    "controls": {"shows": "bands", "style": "brightness", "fall": 1},
+    "main": ["colors", "sensitivity", "fall", "brightness"]
+  },
+  {
+    "id": "applause", "name": "Applause", "family": "Sound", "kind": "meter", "rate": "0.6s",
+    "colors": "gold",
+    "by": "level",
+    "controls": {"shows": "level", "style": "middle", "path": "around", "glitter": 0.9, "sensitivity": 1.3},
+    "main": ["colors", "sensitivity", "glitter", "fall", "brightness"],
+    "target": ["grip"]
+  },
+  {
+    "id": "my-picture", "name": "My picture", "family": "Painted", "kind": "paint", "rate": "4b",
+    "colors": [],
+    "by": "place",
+    "main": ["brightness"],
+    "paint": [[null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]]
+  },
+  {
+    "id": "arrows", "name": "Arrows", "family": "Painted", "kind": "paint", "rate": "2b",
+    "colors": [],
+    "by": "place",
+    "controls": {"blend": 0.5},
+    "main": ["rate", "blend", "brightness"],
+    "link": "mirror",
+    "paint": [["#ff8000", null, null, null, null, null, null, "#ff8000", null, null, null, null, null, null, "#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000"], ["#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", null, null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000", null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000"], ["#ff8000", "#ff8000", "#ff8000", null, null, "#ff8000", "#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000"], ["#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000"], ["#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000"], [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]]
+  },
+  {
+    "id": "checkers", "name": "Checkers", "family": "Painted", "kind": "paint", "rate": "2b",
+    "colors": [],
+    "by": "place",
+    "controls": {"blend": 0.15},
+    "main": ["rate", "blend", "brightness"],
+    "paint": [["#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff"], ["#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0"]]
+  }
+]

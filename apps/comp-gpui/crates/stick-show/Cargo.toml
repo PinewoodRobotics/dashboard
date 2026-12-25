@@ -1,0 +1,28 @@
+[package]
+name = "stick-show"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Renders light shows for the two flight sticks: a pure function of show and time"
+license = "MIT"
+publish = false
+
+[features]
+# Baked frames, for testing a player.
+export = []
+# Keyframes with fades. The firmware that takes them is designed, not built.
+next-f2 = []
+# TypeScript declarations of the data model.
+ts = ["dep:ts-rs"]
+
+[dependencies]
+libm = "0.2.16"
+once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
+serde = { version = "1.0.229", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0.151", default-features = false, features = ["alloc", "float_roundtrip"] }
+sha2 = { version = "0.10.9", default-features = false }
+ts-rs = { version = "11", default-features = false, features = ["serde-compat"], optional = true }
+
+[[example]]
+name = "types"
+required-features = ["ts"]

@@ -1,0 +1,284 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "One stick and unknown videos",
+  "length": 20,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [{ "at": 0, "color": "#55e600" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 20,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Solid",
+            "preset": "solid",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": { "stops": [{ "at": 0, "color": "#55e600" }], "by": "place", "drift": 0 },
+            "controls": { "depth": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": {
+    "fpsCap": null,
+    "tracks": [
+      {
+        "id": "screen00",
+        "name": "Below",
+        "muted": false,
+        "blocks": [
+          {
+            "id": "screenb0",
+            "start": 0,
+            "end": 4,
+            "on": "right",
+            "clip": "clipten0",
+            "clipRight": null,
+            "from": 0,
+            "to": null,
+            "after": "stop",
+            "snapped": true,
+            "auto": false
+          },
+          {
+            "id": "screenb1",
+            "start": 5,
+            "end": 7,
+            "on": "left",
+            "clip": "clipten0",
+            "clipRight": "clipfour",
+            "from": 0,
+            "to": null,
+            "after": "loop",
+            "snapped": true,
+            "auto": false
+          },
+          {
+            "id": "screenb2",
+            "start": 12,
+            "end": 16,
+            "on": "right",
+            "clip": "clipfrty",
+            "clipRight": null,
+            "from": 0.5,
+            "to": 2,
+            "after": "loop",
+            "snapped": true,
+            "auto": false
+          }
+        ]
+      },
+      {
+        "id": "screen01",
+        "name": "Above, for the other stick",
+        "muted": false,
+        "blocks": [
+          {
+            "id": "screenb3",
+            "start": 1,
+            "end": 2,
+            "on": "left",
+            "clip": "clipfour",
+            "clipRight": null,
+            "from": 0,
+            "to": null,
+            "after": "hold",
+            "snapped": true,
+            "auto": false
+          },
+          {
+            "id": "screenb4",
+            "start": 3,
+            "end": 6,
+            "on": "left",
+            "clip": "clipfour",
+            "clipRight": null,
+            "from": 0,
+            "to": null,
+            "after": "loop",
+            "snapped": true,
+            "auto": false
+          }
+        ]
+      },
+      {
+        "id": "screen02",
+        "name": "Muted",
+        "muted": true,
+        "blocks": [
+          {
+            "id": "screenb5",
+            "start": 0,
+            "end": 20,
+            "on": "both",
+            "clip": "clipfour",
+            "clipRight": null,
+            "from": 0,
+            "to": null,
+            "after": "loop",
+            "snapped": true,
+            "auto": false
+          }
+        ]
+      }
+    ],
+    "clips": [
+      {
+        "id": "clipten0",
+        "name": "Ten steps",
+        "data": "RlNTQwEAIACAAEAAECcAAAoAAAAAAAAAAAAAAAAAAAC+AAAAEYCACAh4CHgIeAh4CHgIeAh4CBGAiAgIeAh4CHgIeAh4CHgIeAgRgJAICHgIeAh4CHgIeAh4CHgIEYCYCAh4CHgIeAh4CHgIeAh4CBGAoAgIeAh4CHgIeAh4CHgIeAgRgKgICHgIeAh4CHgIeAh4CHgIEYCwCAh4CHgIeAh4CHgIeAh4CBGAuAgIeAh4CHgIeAh4CHgIeAgRgMAICHgIeAh4CHgIeAh4CHgIEYDICAh4CHgIeAh4CHgIeAh4CKvstJY=",
+        "fpsCap": null,
+        "made": null
+      },
+      {
+        "id": "clipfour",
+        "name": "Four steps",
+        "data": "RlNTQwEAIACAAEAAoA8AAAQAAAAAAAAAAAAAAAAAAACMAAAAIYCACAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAghgIgICHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CCGAkAgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIIYCYCAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAh4CHgIeAi4fCM0",
+        "fpsCap": null,
+        "made": null
+      },
+      {
+        "id": "clipfrty",
+        "name": "Forty steps",
+        "data": "RlNTQwEBIACAAEAAmDoAACgAAAAEAAAAIgAAAEwdAAD2AgAAEIAAEHAQcBBwEHAQcBBwEHAQEYCCARBwEHAQcBBwEHAQcBBwEBGAhAIQcBBwEHAQcBBwEHAQcBARgIYDEHAQcBBwEHAQcBBwEHAQEYCIBBBwEHAQcBBwEHAQcBBwEBGAigUQcBBwEHAQcBBwEHAQcBARgIwGEHAQcBBwEHAQcBBwEHAQEYCOBxBwEHAQcBBwEHAQcBBwEBGAkAgQcBBwEHAQcBBwEHAQcBARgJIJEHAQcBBwEHAQcBBwEHAQEYCUChBwEHAQcBBwEHAQcBBwEBGAlgsQcBBwEHAQcBBwEHAQcBARgJgMEHAQcBBwEHAQcBBwEHAQEYCaDRBwEHAQcBBwEHAQcBBwEBGAnA4QcBBwEHAQcBBwEHAQcBARgJ4PEHAQcBBwEHAQcBBwEHAQEYCgEBBwEHAQcBBwEHAQcBBwEBGAohEQcBBwEHAQcBBwEHAQcBARgKQSEHAQcBBwEHAQcBBwEHAQEYCmExBwEHAQcBBwEHAQcBBwEBGAqBQQcBBwEHAQcBBwEHAQcBARgKoVEHAQcBBwEHAQcBBwEHAQEYCsFhBwEHAQcBBwEHAQcBBwEBGArhcQcBBwEHAQcBBwEHAQcBARgLAYEHAQcBBwEHAQcBBwEHAQEYCyGRBwEHAQcBBwEHAQcBBwEBGAtBoQcBBwEHAQcBBwEHAQcBARgLYbEHAQcBBwEHAQcBBwEHAQEYC4HBBwEHAQcBBwEHAQcBBwEBGAuh0QcBBwEHAQcBBwEHAQcBARgLweEHAQcBBwEHAQcBBwEHAQEYC+HxBwEHAQcBBwEHAQcBBwEBCAQBBwEHAQcBBwEHAQcBBwEBGAwgEQcBBwEHAQcBBwEHAQcBARgMQCEHAQcBBwEHAQcBBwEHAQEYDGAxBwEHAQcBBwEHAQcBBwEBGAyAQQcBBwEHAQcBBwEHAQcBARgMoFEHAQcBBwEHAQcBBwEHAQEYDMBhBwEHAQcBBwEHAQcBBwEBGAzgcQcBBwEHAQcBBwEHAQcBDAzWPC",
+        "fpsCap": 7,
+        "made": null
+      }
+    ],
+    "scenes": [],
+    "images": []
+  },
+  "displays": [
+    {
+      "display": "laptop",
+      "muted": false,
+      "blocks": [
+        {
+          "id": "videob00",
+          "start": 0,
+          "end": 5,
+          "media": "mediashr",
+          "from": 9,
+          "to": 12,
+          "after": "loop",
+          "volume": 0,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true
+        },
+        {
+          "id": "videob01",
+          "start": 6,
+          "end": 8,
+          "media": "mediashr",
+          "from": 10,
+          "to": null,
+          "after": "loop",
+          "volume": 1,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true
+        }
+      ]
+    },
+    {
+      "display": "touch_main",
+      "muted": false,
+      "blocks": [
+        {
+          "id": "videob02",
+          "start": 0,
+          "end": 10,
+          "media": "mediaunk",
+          "from": 2,
+          "to": null,
+          "after": "loop",
+          "volume": 0.25,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true
+        },
+        {
+          "id": "videob03",
+          "start": 10,
+          "end": 20,
+          "media": "mediaunk",
+          "from": 1,
+          "to": 3,
+          "after": "hold",
+          "volume": 1,
+          "fit": "whole",
+          "focus": { "x": 0.5, "y": 0.5 },
+          "fadeIn": 0,
+          "fadeOut": 4,
+          "snapped": true
+        }
+      ]
+    }
+  ],
+  "media": [
+    {
+      "id": "mediashr",
+      "kind": "video",
+      "name": "Short.mp4",
+      "size": 1000000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "video": {
+        "codec": "h264",
+        "profile": "High",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "constantFps": true,
+        "bitDepth": 8,
+        "chroma": "4:2:0",
+        "bitrate": 8000000,
+        "duration": 10,
+        "sound": true
+      }
+    },
+    {
+      "id": "mediaunk",
+      "kind": "video",
+      "name": "Unknown.mp4",
+      "size": 1000000,
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "video": null
+    }
+  ],
+  "posterAt": 0
+}

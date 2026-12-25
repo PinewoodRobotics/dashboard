@@ -1,0 +1,55 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "comp-gpui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+build-info = { path = "../build-info" }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+camera-rig = { path = "../camera-rig" }
+dash-core = { path = "../dash-core" }
+futures = "0.3"
+gpui-kit = "0.9.1"
+hidapi = { version = "2.6.7", features = ["macos-shared-device", "windows-native"] }
+host = { path = "../host" }
+image = { version = "0.25", default-features = false, features = ["gif", "png"] }
+protocol = { path = "../protocol" }
+serde_json = "1"
+unicode-segmentation = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2.workspace = true
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+
+[build-dependencies]
+embed-resource = "3"
+gif = "0.14"
+png = "0.18"

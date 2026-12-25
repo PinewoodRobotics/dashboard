@@ -1,0 +1,2092 @@
+{
+  "format": "flightstick-show",
+  "version": 2,
+  "id": "00000000-0000-4000-8000-000000000000",
+  "title": "Every preset",
+  "length": 252,
+  "layout": "flightstick-1",
+  "brightness": 1,
+  "flashGuard": true,
+  "link": "match",
+  "theme": [{ "at": 0, "color": "#55e600" }],
+  "grid": { "anchors": [{ "at": 0, "beat": 0 }], "bpm": 120, "beatsPerBar": 4 },
+  "music": null,
+  "tracks": [
+    {
+      "id": "track000",
+      "name": "Layer 1",
+      "muted": false,
+      "solo": false,
+      "blocks": [
+        {
+          "id": "block000",
+          "start": 0,
+          "end": 4,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Solid",
+            "preset": "solid",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": { "stops": [{ "at": 0, "color": "#55e600" }], "by": "place", "drift": 0 },
+            "controls": { "depth": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block001",
+          "start": 4,
+          "end": 8,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Two tone",
+            "preset": "two-tone",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#00ffff" },
+                { "at": 0.499, "color": "#00ffff" },
+                { "at": 0.501, "color": "#ff7a00" },
+                { "at": 1, "color": "#ff7a00" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "depth": 0, "path": "across" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block002",
+          "start": 8,
+          "end": 12,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Gradient",
+            "preset": "gradient",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff2a00" },
+                { "at": 0.5, "color": "#ff007a" },
+                { "at": 1, "color": "#6a00ff" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "depth": 0, "path": "up" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block003",
+          "start": 12,
+          "end": 16,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Night cockpit",
+            "preset": "night-cockpit",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": { "stops": [{ "at": 0, "color": "#ff0a00" }], "by": "place", "drift": 0 },
+            "controls": { "brightness": 0.12, "depth": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block004",
+          "start": 16,
+          "end": 20,
+          "look": {
+            "kind": "glow",
+            "rev": 1,
+            "name": "Breathe",
+            "preset": "breathe",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "depth": 0.88, "spread": 0.15, "startAt": 0.25 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block005",
+          "start": 20,
+          "end": 24,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Comet",
+            "preset": "comet",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.45, "color": "#0050ff" },
+                { "at": 0.88, "color": "#00d8ff" },
+                { "at": 1, "color": "#c8fff4" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "trail": 0.75, "width": 0.12 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block006",
+          "start": 24,
+          "end": 28,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Twin comets",
+            "preset": "twin-comets",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff00c8" }, { "at": 1, "color": "#00f0ff" }],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "count": 2, "trail": 0.62 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block007",
+          "start": 28,
+          "end": 32,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Turbine",
+            "preset": "turbine",
+            "rate": { "per": "beats", "n": 3 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0018ff" },
+                { "at": 0.7, "color": "#0090ff" },
+                { "at": 1, "color": "#ffffff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "count": 3, "smallest": 0.04, "softness": 0.4, "trail": 0.75 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block008",
+          "start": 32,
+          "end": 36,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Slow orbit",
+            "preset": "slow-orbit",
+            "rate": { "per": "beats", "n": 16 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff2a00" },
+                { "at": 0.5, "color": "#ff007a" },
+                { "at": 1, "color": "#6a00ff" }
+              ],
+              "by": "place",
+              "drift": 0.5
+            },
+            "controls": { "smallest": 0.1, "softness": 1, "trail": 0, "width": 0.4 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block009",
+          "start": 36,
+          "end": 40,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Counter spin",
+            "preset": "counter-spin",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ffb000" }, { "at": 1, "color": "#ff2a6a" }],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "count": 2, "counter": true, "trail": 0.5 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block010",
+          "start": 40,
+          "end": 44,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Scanner",
+            "preset": "scanner",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#a00000" },
+                { "at": 0.5, "color": "#ff1200" },
+                { "at": 1, "color": "#ff5a28" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "direction": "bounce", "ease": 0.5, "path": "across", "trail": 0.45, "width": 0.1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block011",
+          "start": 44,
+          "end": 48,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Up and over",
+            "preset": "up-and-over",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff3000" },
+                { "at": 0.75, "color": "#ffa000" },
+                { "at": 1, "color": "#fff0c8" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "ease": 0.2, "once": true, "path": "up", "trail": 0.6 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block012",
+          "start": 48,
+          "end": 52,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Curtain",
+            "preset": "curtain",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff0038" }, { "at": 1, "color": "#ff5a00" }],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": {
+              "direction": "bounce",
+              "ease": 0.8,
+              "path": "across",
+              "softness": 0.6,
+              "symmetry": "mirror",
+              "trail": 0,
+              "width": 0.6
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": "mirror",
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block013",
+          "start": 52,
+          "end": 56,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Lighthouse",
+            "preset": "lighthouse",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": { "stops": [{ "at": 0, "color": "#ffb46b" }], "by": "place", "drift": 0 },
+            "controls": { "smallest": 0.03, "softness": 1, "trail": 0.15, "width": 0.25 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": "travel",
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block014",
+          "start": 56,
+          "end": 60,
+          "look": {
+            "kind": "sweep",
+            "rev": 1,
+            "name": "Pass it on",
+            "preset": "pass-it-on",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#00ffd0" }, { "at": 1, "color": "#0078ff" }],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "path": "across", "trail": 0.35 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": "travel",
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block015",
+          "start": 60,
+          "end": 64,
+          "look": {
+            "kind": "ripple",
+            "rev": 1,
+            "name": "Pond",
+            "preset": "pond",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": {
+              "cross": 1.4,
+              "ease": 0.3,
+              "fade": 0.6,
+              "softness": 1,
+              "trail": 0.3,
+              "width": 0.25
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block016",
+          "start": 64,
+          "end": 68,
+          "look": {
+            "kind": "ripple",
+            "rev": 1,
+            "name": "Shockwave",
+            "preset": "shockwave",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff1000" },
+                { "at": 0.7, "color": "#ff7a00" },
+                { "at": 1, "color": "#ffffff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "ease": 1, "fade": 0.1, "starts": "block", "trail": 0.7, "width": 0.2 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block017",
+          "start": 68,
+          "end": 72,
+          "look": {
+            "kind": "ripple",
+            "rev": 1,
+            "name": "Sonar",
+            "preset": "sonar",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#006020" },
+                { "at": 0.8, "color": "#00ff48" },
+                { "at": 1, "color": "#a8ffc0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "cross": 1.1, "ease": 0, "fade": 0.2, "smallest": 0.04, "trail": 0.9 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block018",
+          "start": 72,
+          "end": 76,
+          "look": {
+            "kind": "ripple",
+            "rev": 1,
+            "name": "Kick rings",
+            "preset": "kick-rings",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff00c8" }, { "at": 1, "color": "#00f0ff" }],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "ease": 0.7, "starts": "bass", "trail": 0.3, "width": 0.18 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block019",
+          "start": 76,
+          "end": 80,
+          "look": {
+            "kind": "ripple",
+            "rev": 1,
+            "name": "Inward",
+            "preset": "inward",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#3a00ff" }, { "at": 1, "color": "#c800ff" }],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": {
+              "cross": 1.2,
+              "direction": "back",
+              "ease": 0,
+              "fade": 0,
+              "origin": "grip",
+              "trail": 0.6
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block020",
+          "start": 80,
+          "end": 84,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Heartbeat",
+            "preset": "heartbeat",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": { "stops": [{ "at": 0, "color": "#ff0a1e" }], "by": "place", "drift": 0 },
+            "controls": {
+              "accent": 0.4,
+              "attack": 0.06,
+              "fade": 1.1,
+              "rhythm": "x..x............",
+              "smallest": 0.03,
+              "spread": 0.2
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block021",
+          "start": 84,
+          "end": 88,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Kick",
+            "preset": "kick",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff2a00" }, { "at": 1, "color": "#ff00a0" }],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "fade": 0.85, "spread": 0.2 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block022",
+          "start": 88,
+          "end": 92,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Bass hit",
+            "preset": "bass-hit",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#3a00ff" }, { "at": 1, "color": "#00a0ff" }],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "fade": 0.6, "spread": 0.1, "starts": "bass" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["ring", "leftKeys", "rightKeys"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block023",
+          "start": 92,
+          "end": 96,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Offbeat",
+            "preset": "offbeat",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": { "stops": [{ "at": 0, "color": "#00ffd0" }], "by": "place", "drift": 0 },
+            "controls": { "fade": 0.45, "rhythm": "..x...x...x...x.", "spread": 0.1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["grip"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block024",
+          "start": 96,
+          "end": 100,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Clave",
+            "preset": "clave",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff3b7f" },
+                { "at": 0.3333333333333333, "color": "#ffb000" },
+                { "at": 0.6666666666666666, "color": "#29e7ff" },
+                { "at": 1, "color": "#8a2cff" }
+              ],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "fade": 0.9, "order": "round", "rhythm": "x..x..x...x.x...", "spread": 0.1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block025",
+          "start": 100,
+          "end": 104,
+          "look": {
+            "kind": "pulse",
+            "rev": 1,
+            "name": "Strobe",
+            "preset": "strobe",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": { "stops": [{ "at": 0, "color": "#ffffff" }], "by": "place", "drift": 0 },
+            "controls": { "attack": 0.01, "fade": 0.17, "rhythm": "xxxxxxxxxxxxxxxx", "spread": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block026",
+          "start": 104,
+          "end": 108,
+          "look": {
+            "kind": "sparkle",
+            "rev": 1,
+            "name": "Starfield",
+            "preset": "starfield",
+            "rate": { "per": "seconds", "n": 3 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ffffff" },
+                { "at": 0.5, "color": "#70b0ff" },
+                { "at": 1, "color": "#3a70ff" }
+              ],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "density": 0.4, "smallest": 0, "softness": 0.5 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block027",
+          "start": 108,
+          "end": 112,
+          "look": {
+            "kind": "sparkle",
+            "rev": 1,
+            "name": "Glitter",
+            "preset": "glitter",
+            "rate": { "per": "seconds", "n": 0.7 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0070c0" },
+                { "at": 0.6, "color": "#50c8ff" },
+                { "at": 1, "color": "#ffffff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "density": 0.55, "smallest": 0.08, "softness": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block028",
+          "start": 112,
+          "end": 116,
+          "look": {
+            "kind": "sparkle",
+            "rev": 1,
+            "name": "Confetti",
+            "preset": "confetti",
+            "rate": { "per": "seconds", "n": 1 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff0000" },
+                { "at": 0.2, "color": "#ffd000" },
+                { "at": 0.4, "color": "#00ff20" },
+                { "at": 0.6, "color": "#00e0ff" },
+                { "at": 0.8, "color": "#2010ff" },
+                { "at": 1, "color": "#ff00d0" }
+              ],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "density": 0.75, "softness": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block029",
+          "start": 116,
+          "end": 120,
+          "look": {
+            "kind": "sparkle",
+            "rev": 1,
+            "name": "Fireflies",
+            "preset": "fireflies",
+            "rate": { "per": "seconds", "n": 5 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff9000" },
+                { "at": 0.5, "color": "#ffc400" },
+                { "at": 1, "color": "#a8ff10" }
+              ],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "density": 0.3, "softness": 1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block030",
+          "start": 120,
+          "end": 124,
+          "look": {
+            "kind": "sparkle",
+            "rev": 1,
+            "name": "Rain",
+            "preset": "rain",
+            "rate": { "per": "seconds", "n": 1.6 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0018ff" },
+                { "at": 0.75, "color": "#0088ff" },
+                { "at": 1, "color": "#b8ecff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "density": 0.6, "softness": 0.3, "travel": -1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block031",
+          "start": 124,
+          "end": 128,
+          "look": {
+            "kind": "sparkle",
+            "rev": 1,
+            "name": "Champagne",
+            "preset": "champagne",
+            "rate": { "per": "seconds", "n": 3 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff6a00" },
+                { "at": 0.75, "color": "#ffa828" },
+                { "at": 1, "color": "#fff0d0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "density": 0.6, "smallest": 0.03, "softness": 0, "travel": 1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block032",
+          "start": 128,
+          "end": 132,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Rainbow",
+            "preset": "rainbow",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff0000" },
+                { "at": 0.2, "color": "#ffd000" },
+                { "at": 0.4, "color": "#00ff20" },
+                { "at": 0.6, "color": "#00e0ff" },
+                { "at": 0.8, "color": "#2010ff" },
+                { "at": 1, "color": "#ff00d0" }
+              ],
+              "by": "place",
+              "drift": -1
+            },
+            "controls": { "depth": 0, "path": "around" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block033",
+          "start": 132,
+          "end": 136,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Ocean swell",
+            "preset": "ocean-swell",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#001eff" },
+                { "at": 0.5, "color": "#00b4ff" },
+                { "at": 1, "color": "#00ffd0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "depth": 0.8, "path": "away" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block034",
+          "start": 136,
+          "end": 140,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Barber pole",
+            "preset": "barber-pole",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff0018" }, { "at": 1, "color": "#ffffff" }],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "bands": 2, "depth": 0, "path": "up", "softness": 0.15, "tilt": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block035",
+          "start": 140,
+          "end": 144,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Silk",
+            "preset": "silk",
+            "rate": { "per": "beats", "n": 16 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff4fa0" },
+                { "at": 0.5, "color": "#a040ff" },
+                { "at": 1, "color": "#3a60ff" }
+              ],
+              "by": "place",
+              "drift": 0.5
+            },
+            "controls": { "depth": 0.45, "path": "across" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": "travel",
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block036",
+          "start": 144,
+          "end": 148,
+          "look": {
+            "kind": "wave",
+            "rev": 1,
+            "name": "Racing stripes",
+            "preset": "racing-stripes",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#00ff40" }, { "at": 1, "color": "#e0ff00" }],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "bands": 2, "depth": 1, "path": "away", "softness": 0.3 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block037",
+          "start": 148,
+          "end": 152,
+          "look": {
+            "kind": "fill",
+            "rev": 1,
+            "name": "Fuel up",
+            "preset": "fuel-up",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff3000" },
+                { "at": 0.5, "color": "#ffd000" },
+                { "at": 1, "color": "#40ff00" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "hold": 0.12, "tip": 0.7 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block038",
+          "start": 152,
+          "end": 156,
+          "look": {
+            "kind": "fill",
+            "rev": 1,
+            "name": "Countdown",
+            "preset": "countdown",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#00ff30" },
+                { "at": 0.5, "color": "#ffb000" },
+                { "at": 1, "color": "#ff1000" }
+              ],
+              "by": "time",
+              "drift": 0
+            },
+            "controls": { "hold": 0.05, "path": "around", "steps": "lights", "tip": 0, "way": "empty" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block039",
+          "start": 156,
+          "end": 160,
+          "look": {
+            "kind": "fill",
+            "rev": 1,
+            "name": "Stack",
+            "preset": "stack",
+            "rate": { "per": "beats", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff3b7f" },
+                { "at": 0.5, "color": "#ffb000" },
+                { "at": 1, "color": "#29e7ff" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "hold": 0.12, "way": "stack" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block040",
+          "start": 160,
+          "end": 164,
+          "look": {
+            "kind": "fill",
+            "rev": 1,
+            "name": "Drain",
+            "preset": "drain",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff5a00" }, { "at": 1, "color": "#ffd060" }],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "hold": 0, "once": true, "softness": 0.2, "tip": 0.8, "way": "empty" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block041",
+          "start": 164,
+          "end": 168,
+          "look": {
+            "kind": "fill",
+            "rev": 1,
+            "name": "Spool up",
+            "preset": "spool-up",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0030ff" },
+                { "at": 0.6, "color": "#00b0ff" },
+                { "at": 1, "color": "#ffffff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "hold": 0, "path": "around", "tip": 0.8 },
+            "moves": {
+              "brightness": {
+                "by": "shape",
+                "shape": "up",
+                "from": 0.35,
+                "to": 1,
+                "points": null,
+                "every": null
+              },
+              "rate": { "by": "shape", "shape": "up", "from": 0.5, "to": 4, "points": null, "every": null }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block042",
+          "start": 168,
+          "end": 172,
+          "look": {
+            "kind": "fill",
+            "rev": 1,
+            "name": "Tide",
+            "preset": "tide",
+            "rate": { "per": "beats", "n": 16 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#00308f" },
+                { "at": 0.5, "color": "#0090d0" },
+                { "at": 1, "color": "#80fff0" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": {
+              "hold": 0,
+              "path": "away",
+              "smallest": 0.05,
+              "softness": 0.7,
+              "tip": 0.6,
+              "way": "both"
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block043",
+          "start": 172,
+          "end": 176,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Campfire",
+            "preset": "campfire",
+            "rate": { "per": "seconds", "n": 2 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#d01000" },
+                { "at": 0.5, "color": "#ff4a00" },
+                { "at": 1, "color": "#ffc040" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.6, "heat": 0.6, "lift": 0.8, "roughness": 0.4, "scale": 0.5 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block044",
+          "start": 176,
+          "end": 180,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Water",
+            "preset": "water",
+            "rate": { "per": "seconds", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0030ff" },
+                { "at": 0.5, "color": "#0090ff" },
+                { "at": 1, "color": "#60fff0" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.5, "lift": 0.3, "path": "away", "roughness": 0.3, "scale": 0.6 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block045",
+          "start": 180,
+          "end": 184,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Aurora",
+            "preset": "aurora",
+            "rate": { "per": "seconds", "n": 8 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#00ff88" },
+                { "at": 0.5, "color": "#00c8ff" },
+                { "at": 1, "color": "#7a2cff" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.55, "lift": 0.15, "roughness": 0.2, "scale": 1 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block046",
+          "start": 184,
+          "end": 188,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Lava",
+            "preset": "lava",
+            "rate": { "per": "seconds", "n": 10 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#7a0000" },
+                { "at": 0.5, "color": "#ff1a00" },
+                { "at": 1, "color": "#ff9a00" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.85, "lift": 0.12, "roughness": 0, "scale": 0.7 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block047",
+          "start": 188,
+          "end": 192,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Storm",
+            "preset": "storm",
+            "rate": { "per": "seconds", "n": 3 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0008a0" },
+                { "at": 0.7, "color": "#1040ff" },
+                { "at": 0.92, "color": "#70a0ff" },
+                { "at": 1, "color": "#ffffff" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.75, "lift": 0.5, "path": "across", "roughness": 0.55, "scale": 0.7 },
+            "moves": {
+              "brightness": { "by": "music", "band": "treble", "from": 0.45, "to": 1, "smooth": 0.12 }
+            },
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block048",
+          "start": 192,
+          "end": 196,
+          "look": {
+            "kind": "flow",
+            "rev": 1,
+            "name": "Plasma",
+            "preset": "plasma",
+            "rate": { "per": "seconds", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#4a00ff" },
+                { "at": 0.5, "color": "#ff00c0" },
+                { "at": 1, "color": "#ff7a00" }
+              ],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "contrast": 0.35, "lift": 0.3, "path": "around", "roughness": 0.5, "scale": 0.45 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block049",
+          "start": 196,
+          "end": 200,
+          "look": {
+            "kind": "turns",
+            "rev": 1,
+            "name": "Police",
+            "preset": "police",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff0010" }, { "at": 1, "color": "#0030ff" }],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "flashes": 2, "softness": 0 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block050",
+          "start": 200,
+          "end": 204,
+          "look": {
+            "kind": "turns",
+            "rev": 1,
+            "name": "Hazard",
+            "preset": "hazard",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": { "stops": [{ "at": 0, "color": "#ff7a00" }], "by": "place", "drift": 0 },
+            "controls": { "parts": "gripBase", "softness": 0.35 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["leftKeys", "rightKeys", "ring"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block051",
+          "start": 204,
+          "end": 208,
+          "look": {
+            "kind": "turns",
+            "rev": 1,
+            "name": "Ping-pong",
+            "preset": "ping-pong",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#00ffd0" }, { "at": 1, "color": "#ff00a0" }],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "parts": "sticks", "softness": 0.5 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": "match",
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block052",
+          "start": 208,
+          "end": 212,
+          "look": {
+            "kind": "turns",
+            "rev": 1,
+            "name": "Relay",
+            "preset": "relay",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff3b7f" },
+                { "at": 0.3333333333333333, "color": "#ffb000" },
+                { "at": 0.6666666666666666, "color": "#40ff60" },
+                { "at": 1, "color": "#29a7ff" }
+              ],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "order": "there", "overlap": 0.4, "parts": "quarters", "softness": 0.5 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block053",
+          "start": 212,
+          "end": 216,
+          "look": {
+            "kind": "turns",
+            "rev": 1,
+            "name": "Runway",
+            "preset": "runway",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": { "stops": [{ "at": 0, "color": "#fff0e0" }], "by": "place", "drift": 0 },
+            "controls": { "overlap": 0.3, "parts": "rows", "smallest": 0.04, "softness": 0.55 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["leftKeys", "rightKeys", "ring"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block054",
+          "start": 216,
+          "end": 220,
+          "look": {
+            "kind": "turns",
+            "rev": 1,
+            "name": "Marquee",
+            "preset": "marquee",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": { "stops": [{ "at": 0, "color": "#ffa040" }], "by": "place", "drift": 0 },
+            "controls": { "parts": "pairs", "smallest": 0.05, "softness": 0.2 },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["ring", "grip"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block055",
+          "start": 220,
+          "end": 224,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Equaliser",
+            "preset": "equaliser",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#00ff40" },
+                { "at": 0.5, "color": "#ffe000" },
+                { "at": 1, "color": "#ff1000" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "path": "up", "shows": "bands" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block056",
+          "start": 224,
+          "end": 228,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Bass ring",
+            "preset": "bass-ring",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#3a00ff" }, { "at": 1, "color": "#c800ff" }],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": { "fall": 2, "path": "around", "shows": "bass", "style": "middle" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["ring"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block057",
+          "start": 228,
+          "end": 232,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Loudness column",
+            "preset": "loudness-column",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#0050ff" },
+                { "at": 0.5, "color": "#00ffc8" },
+                { "at": 1, "color": "#e8ff30" }
+              ],
+              "by": "place",
+              "drift": 0
+            },
+            "controls": { "peak": true, "sensitivity": 1.15, "shows": "level" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block058",
+          "start": 232,
+          "end": 236,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Colour organ",
+            "preset": "colour-organ",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": {
+              "stops": [
+                { "at": 0, "color": "#ff1000" },
+                { "at": 0.3333333333333333, "color": "#20ff00" },
+                { "at": 0.6666666666666666, "color": "#0040ff" },
+                { "at": 1, "color": "#ff00c0" }
+              ],
+              "by": "turn",
+              "drift": 0
+            },
+            "controls": { "fall": 1, "shows": "bands", "style": "brightness" },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block059",
+          "start": 236,
+          "end": 240,
+          "look": {
+            "kind": "meter",
+            "rev": 1,
+            "name": "Applause",
+            "preset": "applause",
+            "rate": { "per": "seconds", "n": 0.6 },
+            "colors": {
+              "stops": [{ "at": 0, "color": "#ff8c00" }, { "at": 1, "color": "#ffd36b" }],
+              "by": "level",
+              "drift": 0
+            },
+            "controls": {
+              "glitter": 0.9,
+              "path": "around",
+              "sensitivity": 1.3,
+              "shows": "level",
+              "style": "middle"
+            },
+            "moves": {},
+            "paint": null,
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "parts", "parts": ["grip"], "each": false },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block060",
+          "start": 240,
+          "end": 244,
+          "look": {
+            "kind": "paint",
+            "rev": 1,
+            "name": "My picture",
+            "preset": "my-picture",
+            "rate": { "per": "beats", "n": 4 },
+            "colors": { "stops": null, "by": "place", "drift": 0 },
+            "controls": {},
+            "moves": {},
+            "paint": [
+              [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]
+            ],
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block061",
+          "start": 244,
+          "end": 248,
+          "look": {
+            "kind": "paint",
+            "rev": 1,
+            "name": "Arrows",
+            "preset": "arrows",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": { "stops": null, "by": "place", "drift": 0 },
+            "controls": { "blend": 0.5 },
+            "moves": {},
+            "paint": [
+              ["#ff8000", null, null, null, null, null, null, "#ff8000", null, null, null, null, null, null, "#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000"],
+              ["#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", null, null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000", null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000"],
+              ["#ff8000", "#ff8000", "#ff8000", null, null, "#ff8000", "#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000"],
+              ["#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", null, null, null, null, "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000"],
+              ["#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000", "#ff8000"],
+              [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]
+            ],
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": "mirror",
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        },
+        {
+          "id": "block062",
+          "start": 248,
+          "end": 252,
+          "look": {
+            "kind": "paint",
+            "rev": 1,
+            "name": "Checkers",
+            "preset": "checkers",
+            "rate": { "per": "beats", "n": 2 },
+            "colors": { "stops": null, "by": "place", "drift": 0 },
+            "controls": { "blend": 0.15 },
+            "moves": {},
+            "paint": [
+              ["#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff"],
+              ["#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#ff00a0", "#00e0ff", "#00e0ff", "#00e0ff", "#00e0ff", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0", "#ff00a0"]
+            ],
+            "seed": 1
+          },
+          "lookRight": null,
+          "on": "both",
+          "link": null,
+          "target": { "kind": "all" },
+          "blend": "over",
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "snapped": true,
+          "auto": false
+        }
+      ]
+    }
+  ],
+  "screens": { "fpsCap": null, "tracks": [], "clips": [], "scenes": [], "images": [] },
+  "displays": [],
+  "media": [],
+  "posterAt": 0
+}

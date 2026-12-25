@@ -1,0 +1,14 @@
+[
+  {
+    "id": "touch_main", "name": "Main touchscreen", "width": 1920, "height": 1080, "refresh": 60, "refreshKnown": false,
+    "touch": true, "oled": false
+  },
+  {
+    "id": "touch_side", "name": "Side touchscreen", "width": 720, "height": 1920, "refresh": 60, "refreshKnown": false,
+    "touch": true, "oled": false
+  },
+  {
+    "id": "laptop", "name": "Laptop", "width": 1920, "height": 1200, "refresh": 60, "refreshKnown": false,
+    "touch": true, "oled": true
+  }
+]

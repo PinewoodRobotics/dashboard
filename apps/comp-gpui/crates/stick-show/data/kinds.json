@@ -1,0 +1,134 @@
+{
+  "paths": [
+    {"id": "around", "label": "Around"},
+    {"id": "across", "label": "Left to right"},
+    {"id": "away", "label": "Near to far"},
+    {"id": "up", "label": "Up the stick"},
+    {"id": "out", "label": "Outwards from the base"}
+  ],
+  "shared": [
+    {"id": "brightness", "label": "Brightness", "help": "How bright the pattern is", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 1, "pretty": [0.7, 1], "unit": "percent", "moves": true},
+    {"id": "smallest", "label": "Smallest light", "help": "What stays lit where the pattern is dark", "type": "range", "min": 0, "max": 0.5, "step": 0.01, "default": 0, "pretty": [0, 0.15], "unit": "percent", "moves": true},
+    {"id": "symmetry", "label": "Symmetry", "help": "How the right half of a stick follows its left half", "type": "choice", "options": [{"id": "off", "label": "Off"}, {"id": "mirror", "label": "Mirror halves"}, {"id": "opposite", "label": "Opposite halves"}], "default": "off"},
+    {"id": "hide", "label": "Hide what is below", "help": "Covers the layers below where the pattern is dark too", "type": "toggle", "default": false},
+    {"id": "startAt", "label": "Start at", "help": "Where in its cycle the pattern begins", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 1], "unit": "percent", "moves": false}
+  ],
+  "kinds": [
+    {
+      "kind": "glow", "rev": 1, "label": "Glow", "path": "up",
+      "controls": [
+        {"id": "depth", "label": "Depth", "help": "How far the light sinks between breaths", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.9, "pretty": [0.4, 1], "unit": "percent", "moves": true},
+        {"id": "shape", "label": "Shape", "help": "How the light comes and goes", "type": "choice", "options": [{"id": "soft", "label": "Soft"}, {"id": "heart", "label": "Heartbeat"}, {"id": "ramp", "label": "Falling"}], "default": "soft"},
+        {"id": "spread", "label": "Spread", "help": "How much later the far end follows", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 0.5], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "sweep", "rev": 1, "label": "Sweep", "path": "around",
+      "controls": [
+        {"id": "direction", "label": "Direction", "help": "Which way it runs", "type": "choice", "options": [{"id": "forward", "label": "Forward"}, {"id": "back", "label": "Back"}, {"id": "bounce", "label": "There and back"}], "default": "forward"},
+        {"id": "count", "label": "Count", "help": "How many run at the same time", "type": "range", "min": 1, "max": 4, "step": 1, "default": 1, "pretty": [1, 3], "unit": "count", "moves": false},
+        {"id": "width", "label": "Width", "help": "How wide the light is", "type": "range", "min": 0.05, "max": 1, "step": 0.01, "default": 0.12, "pretty": [0.08, 0.4], "unit": "percent", "moves": true},
+        {"id": "trail", "label": "Trail", "help": "How long the light lingers behind it", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.5, "pretty": [0.2, 0.9], "unit": "percent", "moves": true},
+        {"id": "softness", "label": "Softness", "help": "How gently the edges fade", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.3, "pretty": [0, 1], "unit": "percent", "moves": true},
+        {"id": "ease", "label": "Easing", "help": "Slower at the ends, faster in the middle", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 1], "unit": "percent", "moves": true},
+        {"id": "rest", "label": "Rest", "help": "Pause between two passes", "type": "range", "min": 0, "max": 0.8, "step": 0.01, "default": 0, "pretty": [0, 0.4], "unit": "percent", "moves": true},
+        {"id": "once", "label": "Once only", "help": "One pass, then dark", "type": "toggle", "default": false},
+        {"id": "counter", "label": "Opposite ways", "help": "Grip and ring turn against each other", "type": "toggle", "default": false}
+      ]
+    },
+    {
+      "kind": "ripple", "rev": 1, "label": "Ripple", "path": null,
+      "controls": [
+        {"id": "origin", "label": "Starts from", "help": "Where the rings start", "type": "choice", "options": [{"id": "ring", "label": "Ring"}, {"id": "grip", "label": "Top of the grip"}, {"id": "leftKeys", "label": "Left keys"}, {"id": "rightKeys", "label": "Right keys"}], "default": "ring"},
+        {"id": "starts", "label": "Starts", "help": "What sets off a ring", "type": "choice", "options": [{"id": "cycle", "label": "Every cycle"}, {"id": "block", "label": "Once"}, {"id": "bass", "label": "On bass hits"}, {"id": "mid", "label": "On hits in the mids"}, {"id": "treble", "label": "On hits in the highs"}], "default": "cycle"},
+        {"id": "direction", "label": "Direction", "help": "Outwards or inwards", "type": "choice", "options": [{"id": "forward", "label": "Outwards"}, {"id": "back", "label": "Inwards"}], "default": "forward"},
+        {"id": "width", "label": "Width", "help": "How wide the light is", "type": "range", "min": 0.05, "max": 1, "step": 0.01, "default": 0.15, "pretty": [0.08, 0.4], "unit": "percent", "moves": true},
+        {"id": "trail", "label": "Trail", "help": "How long the light lingers behind it", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.4, "pretty": [0.1, 0.9], "unit": "percent", "moves": true},
+        {"id": "cross", "label": "Travel time", "help": "Cycles a ring takes to cross the stick", "type": "range", "min": 0.1, "max": 3, "step": 0.05, "default": 1, "pretty": [0.5, 1.5], "unit": "count", "moves": true},
+        {"id": "ease", "label": "Easing", "help": "Fast at first, then slower", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.5, "pretty": [0, 1], "unit": "percent", "moves": true},
+        {"id": "fade", "label": "Fade with distance", "help": "How much weaker a ring gets on its way", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.2, "pretty": [0, 0.6], "unit": "percent", "moves": true},
+        {"id": "softness", "label": "Softness", "help": "How gently the edges fade", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.5, "pretty": [0, 1], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "wave", "rev": 1, "label": "Wave", "path": "around",
+      "controls": [
+        {"id": "direction", "label": "Direction", "help": "Which way the bands flow", "type": "choice", "options": [{"id": "forward", "label": "Forward"}, {"id": "back", "label": "Back"}], "default": "forward"},
+        {"id": "bands", "label": "Bands", "help": "How many bands fit on the stick", "type": "range", "min": 1, "max": 4, "step": 1, "default": 1, "pretty": [1, 3], "unit": "count", "moves": false},
+        {"id": "softness", "label": "Softness", "help": "How gently the edges fade", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 1, "pretty": [0.1, 1], "unit": "percent", "moves": true},
+        {"id": "depth", "label": "Depth", "help": "How dark it gets between the bands", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.7, "pretty": [0.3, 1], "unit": "percent", "moves": true},
+        {"id": "tilt", "label": "Tilt", "help": "How far the grip runs ahead of the base", "type": "range", "min": -1, "max": 1, "step": 0.01, "default": 0, "pretty": [-0.5, 0.5], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "fill", "rev": 1, "label": "Fill", "path": "up",
+      "controls": [
+        {"id": "way", "label": "Way", "help": "How the light builds", "type": "choice", "options": [{"id": "fill", "label": "Fill"}, {"id": "empty", "label": "Empty"}, {"id": "both", "label": "Fill and empty"}, {"id": "stack", "label": "Stack up"}], "default": "fill"},
+        {"id": "steps", "label": "Steps", "help": "Smooth, or one step after the other", "type": "choice", "options": [{"id": "smooth", "label": "Smooth"}, {"id": "lights", "label": "In steps"}], "default": "smooth"},
+        {"id": "tip", "label": "Tip glow", "help": "How much brighter the front is", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.4, "pretty": [0, 0.9], "unit": "percent", "moves": true},
+        {"id": "hold", "label": "Hold", "help": "Wait at the end of a cycle", "type": "range", "min": 0, "max": 0.8, "step": 0.01, "default": 0.1, "pretty": [0, 0.3], "unit": "percent", "moves": true},
+        {"id": "softness", "label": "Softness", "help": "How gently the edges fade", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.1, "pretty": [0, 0.8], "unit": "percent", "moves": true},
+        {"id": "once", "label": "Once only", "help": "One cycle, then it stays as it is", "type": "toggle", "default": false}
+      ]
+    },
+    {
+      "kind": "pulse", "rev": 1, "label": "Pulse", "path": "out",
+      "controls": [
+        {"id": "rhythm", "label": "Rhythm", "help": "Sixteen steps to a cycle", "type": "rhythm", "default": "x...x...x...x..."},
+        {"id": "starts", "label": "Starts", "help": "What sets off a pulse", "type": "choice", "options": [{"id": "rhythm", "label": "The rhythm"}, {"id": "bass", "label": "On bass hits"}, {"id": "mid", "label": "On hits in the mids"}, {"id": "treble", "label": "On hits in the highs"}], "default": "rhythm"},
+        {"id": "attack", "label": "Attack", "help": "Time to reach full light, in quarters of a cycle", "type": "range", "min": 0.01, "max": 1, "step": 0.01, "default": 0.04, "pretty": [0.02, 0.2], "unit": "beats", "moves": true},
+        {"id": "fade", "label": "Fade", "help": "Time to fade away, in quarters of a cycle", "type": "range", "min": 0.05, "max": 4, "step": 0.05, "default": 0.7, "pretty": [0.3, 1.5], "unit": "beats", "moves": true},
+        {"id": "spread", "label": "Spread", "help": "How much later the far end follows, in quarters of a cycle", "type": "range", "min": 0, "max": 1, "step": 0.05, "default": 0.15, "pretty": [0, 0.5], "unit": "beats", "moves": true},
+        {"id": "order", "label": "Order", "help": "Which part takes which pulse", "type": "choice", "options": [{"id": "together", "label": "All together"}, {"id": "round", "label": "Part after part"}, {"id": "sides", "label": "Left and right"}, {"id": "random", "label": "Any part"}], "default": "together"},
+        {"id": "accent", "label": "Accent", "help": "How much louder the first step is", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 0.7], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "sparkle", "rev": 1, "label": "Sparkle", "path": "up",
+      "controls": [
+        {"id": "density", "label": "Density", "help": "How many lights sparkle at once", "type": "range", "min": 0.02, "max": 1, "step": 0.01, "default": 0.4, "pretty": [0.15, 0.8], "unit": "percent", "moves": true},
+        {"id": "travel", "label": "Drift", "help": "Sparks fall or rise instead of standing still", "type": "range", "min": -1, "max": 1, "step": 0.01, "default": 0, "pretty": [-1, 1], "unit": "percent", "moves": false},
+        {"id": "variety", "label": "Colour variety", "help": "How far the sparks differ in colour", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 0.5], "unit": "percent", "moves": true},
+        {"id": "softness", "label": "Softness", "help": "How gently a spark appears", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.2, "pretty": [0, 1], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "flow", "rev": 1, "label": "Flow", "path": "up",
+      "controls": [
+        {"id": "scale", "label": "Scale", "help": "Size of the patches", "type": "range", "min": 0.2, "max": 2, "step": 0.05, "default": 0.8, "pretty": [0.4, 1.4], "unit": "count", "moves": true},
+        {"id": "roughness", "label": "Roughness", "help": "Fine flicker on top of the flow", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.3, "pretty": [0, 0.8], "unit": "percent", "moves": true},
+        {"id": "lift", "label": "Lift", "help": "How fast it moves along the stick", "type": "range", "min": -1, "max": 1, "step": 0.01, "default": 0.2, "pretty": [-0.3, 0.9], "unit": "percent", "moves": false},
+        {"id": "contrast", "label": "Contrast", "help": "How dark the dark places are", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.5, "pretty": [0.3, 0.9], "unit": "percent", "moves": true},
+        {"id": "heat", "label": "Heat", "help": "Brighter near the base, cooler above", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 0.6], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "turns", "rev": 1, "label": "Turns", "path": null,
+      "controls": [
+        {"id": "parts", "label": "Parts", "help": "What takes turns", "type": "choice", "options": [{"id": "halves", "label": "Left and right half"}, {"id": "quarters", "label": "Four parts"}, {"id": "gripBase", "label": "Base and grip"}, {"id": "rows", "label": "Rows, near to far"}, {"id": "pairs", "label": "Pairs of lights"}, {"id": "sticks", "label": "The two sticks"}], "default": "halves"},
+        {"id": "flashes", "label": "Flashes", "help": "Flashes in each turn", "type": "range", "min": 1, "max": 4, "step": 1, "default": 1, "pretty": [1, 2], "unit": "count", "moves": false},
+        {"id": "order", "label": "Order", "help": "Who comes next", "type": "choice", "options": [{"id": "round", "label": "Round"}, {"id": "there", "label": "There and back"}, {"id": "random", "label": "Any"}], "default": "round"},
+        {"id": "softness", "label": "Softness", "help": "How gently one hands over to the next", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.2, "pretty": [0, 1], "unit": "percent", "moves": true},
+        {"id": "overlap", "label": "Overlap", "help": "How long two are lit together", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 0.6], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "meter", "rev": 1, "label": "Meter", "path": "up",
+      "controls": [
+        {"id": "shows", "label": "Shows", "help": "What it listens to", "type": "choice", "options": [{"id": "bands", "label": "Each part its own band"}, {"id": "level", "label": "Loudness"}, {"id": "bass", "label": "Bass"}, {"id": "mid", "label": "Mids"}, {"id": "treble", "label": "Highs"}], "default": "level"},
+        {"id": "style", "label": "Style", "help": "How it shows the level", "type": "choice", "options": [{"id": "bar", "label": "Bar"}, {"id": "middle", "label": "From the middle"}, {"id": "brightness", "label": "Brightness"}], "default": "bar"},
+        {"id": "fall", "label": "Fall", "help": "How fast it drops, in full bars a second", "type": "range", "min": 0.2, "max": 4, "step": 0.1, "default": 1.5, "pretty": [0.6, 2.5], "unit": "count", "moves": true},
+        {"id": "sensitivity", "label": "Sensitivity", "help": "How little it takes to fill the bar", "type": "range", "min": 0.3, "max": 3, "step": 0.05, "default": 1, "pretty": [0.8, 1.5], "unit": "count", "moves": true},
+        {"id": "peak", "label": "Peak dot", "help": "The highest level hangs on for a moment", "type": "toggle", "default": false},
+        {"id": "glitter", "label": "Glitter", "help": "Sparks when the highs are loud", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0, "pretty": [0, 0.8], "unit": "percent", "moves": true}
+      ]
+    },
+    {
+      "kind": "paint", "rev": 1, "label": "Paint", "path": null,
+      "controls": [
+        {"id": "blend", "label": "Blend", "help": "How much of a step melts into the next picture", "type": "range", "min": 0, "max": 1, "step": 0.01, "default": 0.2, "pretty": [0, 1], "unit": "percent", "moves": true},
+        {"id": "order", "label": "Order", "help": "In which order the pictures play", "type": "choice", "options": [{"id": "round", "label": "Round"}, {"id": "back", "label": "Backwards"}, {"id": "there", "label": "There and back"}, {"id": "random", "label": "Any"}], "default": "round"}
+      ]
+    }
+  ]
+}

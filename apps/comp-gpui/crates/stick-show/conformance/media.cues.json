@@ -1,0 +1,11 @@
+{ "sticks": "both", "samples": [
+{ "t": -1, "left": null, "right": null, "displays": { "touch_main": null, "touch_side": null } },
+{ "t": 0, "left": ["clipten0", 2], "right": ["clipten0", 2], "displays": { "touch_main": null, "touch_side": { "media": "mediatal", "at": 0, "moving": true, "opacity": 1, "volume": 1 } } },
+{ "t": 2.5, "left": ["clipfour", 1], "right": ["clipten0", 2], "displays": { "touch_main": { "media": "mediavid", "at": 6.5, "moving": true, "opacity": 0.84375, "volume": 0.421875 }, "touch_side": { "media": "mediatal", "at": 2.5, "moving": true, "opacity": 1, "volume": 1 } } },
+{ "t": 3.35, "left": null, "right": ["clipten0", 5], "displays": { "touch_main": { "media": "mediavid", "at": 7.35, "moving": true, "opacity": 1, "volume": 0.5 }, "touch_side": { "media": "mediatal", "at": 3.35, "moving": true, "opacity": 1, "volume": 1 } } },
+{ "t": 4.5, "left": ["clipten0", 2], "right": ["clipten0", 2], "displays": { "touch_main": { "media": "mediavid", "at": 5.5, "moving": true, "opacity": 1, "volume": 0.5 }, "touch_side": null } },
+{ "t": 6.5, "left": null, "right": null, "displays": { "touch_main": { "media": "mediavid", "at": 7.5, "moving": true, "opacity": 1, "volume": 0.5 }, "touch_side": { "media": "mediatal", "at": 3.5, "moving": true, "opacity": 1, "volume": 1 } } },
+{ "t": 8.5, "left": ["clipten0", 9], "right": ["clipfour", 3], "displays": { "touch_main": { "media": "mediavid", "at": 6.5, "moving": true, "opacity": 1, "volume": 0.5 }, "touch_side": { "media": "mediatal", "at": 4, "moving": false, "opacity": 1, "volume": 0 } } },
+{ "t": 10.5, "left": null, "right": null, "displays": { "touch_main": { "media": "mediavid", "at": 5.5, "moving": true, "opacity": 0.15625, "volume": 0.078125 }, "touch_side": null } },
+{ "t": 12, "left": null, "right": null, "displays": { "touch_main": null, "touch_side": null } }
+] }

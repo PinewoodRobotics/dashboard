@@ -1,0 +1,26 @@
+[workspace]
+members = ["crates/*", "tools/app-icon", "tools/touch-inject", "vendor/gpui-pre-apple"]
+resolver = "3"
+exclude = ["crates/stick-show/wasm", "vendor/gpui-pre", "vendor/gpui-pre-macos", "vendor/gpui-pre-windows"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+gpui-kit = "0.9.1"
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", features = ["CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = "0.3.2"
+objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
+objc2-core-video = { version = "0.3.2", features = ["objc2-io-surface", "objc2-metal", "CVPixelBufferIOSurface"] }
+
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+
+[profile.test.package.stick-show]
+opt-level = 2

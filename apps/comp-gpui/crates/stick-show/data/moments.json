@@ -1,0 +1,56 @@
+[
+  {
+    "id": "build", "name": "Build", "length": 32,
+    "help": "Eight bars that wind up to a dark last beat",
+    "blocks": [
+      {"layer": "rhythm", "from": 0, "to": 31, "preset": "spool-up"},
+      {"layer": "accents", "from": 16, "to": 31, "preset": "glitter", "moves": {"brightness": {"by": "shape", "shape": "up", "from": 0, "to": 1, "points": null, "every": null}, "density": {"by": "shape", "shape": "up", "from": 0.1, "to": 1, "points": null, "every": null}}, "colors": ["#ffffff"], "blend": "add"},
+      {"layer": "accents", "from": 31, "to": 32, "preset": "solid", "controls": {"brightness": 0}, "blend": "shade"}
+    ]
+  },
+  {
+    "id": "drop", "name": "Drop", "length": 16,
+    "help": "A shock wave, a new base and a kick",
+    "blocks": [
+      {"layer": "base", "from": 0, "to": 16, "preset": "twin-comets"},
+      {"layer": "rhythm", "from": 0, "to": 16, "preset": "kick", "blend": "add"},
+      {"layer": "accents", "from": 0, "to": 2, "preset": "shockwave"}
+    ]
+  },
+  {
+    "id": "blackout", "name": "Blackout", "length": 1,
+    "help": "Everything dark for one beat",
+    "blocks": [
+      {"layer": "accents", "from": 0, "to": 1, "preset": "solid", "controls": {"brightness": 0}, "blend": "shade"}
+    ]
+  },
+  {
+    "id": "white-out", "name": "White out", "length": 4,
+    "help": "Full white that melts away",
+    "blocks": [
+      {"layer": "accents", "from": 0, "to": 4, "preset": "solid", "colors": ["#ffffff"], "blend": "over", "fadeOut": 3.8}
+    ]
+  },
+  {
+    "id": "finale", "name": "Finale", "length": 32,
+    "help": "Three layers over eight bars, then dark",
+    "blocks": [
+      {"layer": "base", "from": 0, "to": 30, "preset": "rainbow", "rate": "4b"},
+      {"layer": "rhythm", "from": 0, "to": 30, "preset": "counter-spin", "blend": "add", "colors": ["#ffffff"]},
+      {"layer": "accents", "from": 0, "to": 2, "preset": "shockwave"},
+      {"layer": "accents", "from": 8, "to": 24, "preset": "confetti", "blend": "add"},
+      {"layer": "accents", "from": 24, "to": 30, "preset": "solid", "colors": ["#ffffff"], "moves": {"brightness": {"by": "shape", "shape": "up", "from": 0, "to": 1, "points": null, "every": null}}, "blend": "add"},
+      {"layer": "accents", "from": 30, "to": 32, "preset": "solid", "controls": {"brightness": 0}, "blend": "shade"}
+    ]
+  },
+  {
+    "id": "call-and-answer", "name": "Call and answer", "length": 16,
+    "help": "The left stick asks, the right one replies",
+    "blocks": [
+      {"layer": "rhythm", "from": 0, "to": 4, "preset": "clave", "on": "left"},
+      {"layer": "rhythm", "from": 4, "to": 8, "preset": "clave", "on": "right"},
+      {"layer": "rhythm", "from": 8, "to": 12, "preset": "relay", "on": "left"},
+      {"layer": "rhythm", "from": 12, "to": 16, "preset": "relay", "on": "right"}
+    ]
+  }
+]
