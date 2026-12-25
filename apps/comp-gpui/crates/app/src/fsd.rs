@@ -1,7 +1,7 @@
 //! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for the HUD's tap-to-go and the
 //! stance, sent like `auto.select` to the live link or the mock robot.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dash_core::dash::DashModel;
 use dash_core::dash::command::{CmdSink, Commander};
@@ -12,6 +12,7 @@ use dash_core::field::frame;
 use gpui_kit::*;
 
 use crate::mock::MockData;
+use crate::wake::Signal;
 
 const TICK: Duration = Duration::from_millis(20);
 
@@ -67,11 +68,18 @@ pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
     });
     cx.set_global(Handle(svc.clone()));
     let weak = svc.downgrade();
+    let stirred = Signal::default();
+    let notify = stirred.clone();
+    cx.observe(&svc, move |_, _| notify.notify()).detach();
     cx.spawn(async move |cx| {
+        let mut resting = false;
         loop {
-            cx.background_executor().timer(TICK).await;
+            stirred.tick(TICK, resting, cx).await;
             let Some(svc) = weak.upgrade() else { break };
-            svc.update(cx, |s, cx| s.tick(cx));
+            resting = svc.update(cx, |s, cx| {
+                s.tick(cx);
+                s.data.read(cx).settled()
+            });
         }
     })
     .detach();
@@ -103,6 +111,7 @@ impl FsdService {
         let commands = &mut self.commands;
         let out = self.data.update(cx, |d, cx| {
             let now = d.now_us();
+            d.stirred = Instant::now();
             d.dash.step(now);
             let out = match d.nt_link.clone() {
                 Some(nt) => f(commands, &mut *nt.borrow_mut(), &d.dash, now),

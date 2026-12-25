@@ -891,6 +891,11 @@ impl DashModel {
         })
     }
 
+    /// The match clock keeps running down here without the robot, until it reaches zero.
+    pub fn counting_down(&self) -> bool {
+        self.clock_view().is_some_and(|c| c.estimated && c.left_s > 0.0)
+    }
+
     pub fn path(&self) -> Option<&Timed<Vec<[f32; 2]>>> {
         self.path.as_ref()
     }
@@ -2421,5 +2426,44 @@ mod tests {
         );
         r.refused(2, 6, 0, 20);
         assert_eq!(r.m.notices(), []);
+    }
+
+    #[test]
+    fn nothing_changes_by_time_alone_once_settled() {
+        let shown = |m: &DashModel| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                m.link(),
+                m.robot(),
+                m.clock_view(),
+                m.robots(),
+                m.path_shown(),
+                m.fsd(),
+                m.notices()
+            )
+        };
+        for (lost, running) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+            for drive in 0..=8 {
+                let mut r = Robot::connected(15);
+                r.drive(drive);
+                r.put(
+                    wire::CLOCK,
+                    "struct:DashClock",
+                    NtValue::Raw(vec![2, running, 0x87, 0]),
+                );
+                r.motion();
+                r.path(16);
+                r.m.set_connected(!lost);
+                r.later(3_000);
+                if running == 1 {
+                    assert!(r.m.counting_down());
+                    r.later(140_000);
+                }
+                assert!(!r.m.counting_down());
+                let settled = shown(&r.m);
+                r.later(3_600_000);
+                assert_eq!(shown(&r.m), settled, "drive {drive}, lost {lost}, running {running}");
+            }
+        }
     }
 }
