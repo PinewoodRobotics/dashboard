@@ -2422,4 +2422,38 @@ mod tests {
         r.refused(2, 6, 0, 20);
         assert_eq!(r.m.notices(), []);
     }
+
+    #[test]
+    fn nothing_changes_by_time_alone_once_settled() {
+        let shown = |m: &DashModel| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                m.link(),
+                m.robot(),
+                m.clock_view(),
+                m.robots(),
+                m.path_shown(),
+                m.fsd(),
+                m.notices()
+            )
+        };
+        for lost in [false, true] {
+            for drive in 0..=8 {
+                let mut r = Robot::connected(15);
+                r.drive(drive);
+                r.put(
+                    wire::CLOCK,
+                    "struct:DashClock",
+                    NtValue::Raw(vec![2, 1, 0x87, 0]),
+                );
+                r.motion();
+                r.path(16);
+                r.m.set_connected(!lost);
+                r.later(3_000);
+                let settled = shown(&r.m);
+                r.later(3_600_000);
+                assert_eq!(shown(&r.m), settled, "drive {drive}, lost {lost}");
+            }
+        }
+    }
 }

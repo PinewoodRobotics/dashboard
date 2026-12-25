@@ -16,6 +16,8 @@ pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 use crate::nt_source::NtLink;
 use crate::replay::ReplayState;
 
+/// Longer than every wait in `dash_core::dash`, the longest being `HELLO_WAIT_US`.
+const SETTLED_AFTER: Duration = Duration::from_secs(3);
 const ANSWER_AFTER: Duration = Duration::from_millis(250);
 const REMEMBERED_NONCES: usize = 16;
 
@@ -175,6 +177,8 @@ pub struct MockData {
     /// The live connection (`--nt-host` / `--nt-port`): commands go to the robot through it
     /// instead of to [`MockRobot`].
     pub nt_link: Option<NtLink>,
+    /// When the robot last sent something or was sent a command. See [`Self::settled`].
+    pub stirred: Instant,
     /// `--replay`: a recorded run in place of the robot, which takes no commands.
     pub replay: Option<ReplayState>,
 }
@@ -252,6 +256,7 @@ impl MockData {
             visual: VisualSettings::default(),
             nt: seed_diagnostics(),
             nt_link: None,
+            stirred: Instant::now(),
             replay: None,
         };
         data.apply(scenario);
@@ -260,6 +265,12 @@ impl MockData {
 
     pub fn now_us(&self) -> i64 {
         self.clock.now_us()
+    }
+
+    /// Nothing about the live robot changes by the passing of time alone until it is heard from
+    /// again: every wait, fade and timeout of the model and of the commands has run out.
+    pub fn settled(&self) -> bool {
+        self.nt_link.is_some() && self.stirred.elapsed() >= SETTLED_AFTER
     }
 
     pub fn put(&mut self, sample: Sample) {

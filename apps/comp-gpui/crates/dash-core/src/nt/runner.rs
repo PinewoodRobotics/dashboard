@@ -116,9 +116,10 @@ impl Driver {
 }
 
 /// Starts the client thread with the WebSocket transport. Nothing connects
-/// until `configure` and `start` are sent.
-pub fn spawn(clock: Clock) -> NtService {
-    spawn_with(clock, |clock, waker| {
+/// until `configure` and `start` are sent. `on_events` runs on the client
+/// thread each time there is something new to `pump`.
+pub fn spawn(clock: Clock, on_events: impl Fn() + Send + 'static) -> NtService {
+    spawn_with(clock, on_events, |clock, waker| {
         let clock = clock.clone();
         Box::new(move |timeout_s| {
             Box::new(WsTransport::new(
@@ -132,7 +133,7 @@ pub fn spawn(clock: Clock) -> NtService {
 
 /// `make_factory` runs on the client thread, so the transports it builds
 /// need not be `Send`. The waker it gets nudges the thread out of its sleep.
-pub fn spawn_with<F>(clock: Clock, make_factory: F) -> NtService
+pub fn spawn_with<F>(clock: Clock, on_events: impl Fn() + Send + 'static, make_factory: F) -> NtService
 where
     F: FnOnce(&Clock, Waker) -> TransportFactory + Send + 'static,
 {
@@ -146,13 +147,13 @@ where
         .name("nt-client".into())
         .spawn(move || {
             let factory = make_factory(&clock, waker);
-            run(Driver::new(Nt4Client::new(clock, factory)), cmd_rx, ev_tx);
+            run(Driver::new(Nt4Client::new(clock, factory)), cmd_rx, ev_tx, on_events);
         })
         .expect("spawn nt-client thread");
     NtService::new(cmd_tx, ev_rx)
 }
 
-fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>) {
+fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>, on_events: impl Fn()) {
     'outer: loop {
         let mut next = match cmd_rx.recv_timeout(TICK) {
             Ok(cmd) => Some(cmd),
@@ -171,9 +172,30 @@ fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>)
             };
         }
         let events = driver.step();
-        if !events.is_empty() && ev_tx.send(events).is_err() {
-            break;
+        if !events.is_empty() {
+            if ev_tx.send(events).is_err() {
+                break;
+            }
+            on_events();
         }
     }
     driver.client.stop();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_can_be_pumped_as_soon_as_they_are_announced() {
+        let (tx, rx) = mpsc::channel();
+        let mut nt = spawn(Clock::real(), move || {
+            let _ = tx.send(());
+        });
+        nt.configure("127.0.0.1", 1, 1.0);
+        nt.start();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        nt.pump(0);
+        assert_eq!(nt.diagnostics().host, "127.0.0.1");
+    }
 }

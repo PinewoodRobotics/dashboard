@@ -16,6 +16,7 @@ use dash_core::dash::{DashModel, DriveState, Sample};
 use gpui_kit::*;
 
 use crate::mock::{MockData, base_autos};
+use crate::wake::Signal;
 
 /// A recorded run takes no commands.
 struct NoRobot;
@@ -246,11 +247,18 @@ pub fn init(data: Entity<MockData>, fixture: Option<Fixture>, cx: &mut App) {
     let svc = cx.new(|cx| AutoService::new(data, fixture, cx));
     cx.set_global(ServiceHandle(svc.clone()));
     let weak = svc.downgrade();
+    let stirred = Signal::default();
+    let notify = stirred.clone();
+    cx.observe(&svc, move |_, _| notify.notify()).detach();
     cx.spawn(async move |cx| {
+        let mut resting = false;
         loop {
-            cx.background_executor().timer(TICK).await;
+            stirred.tick(TICK, resting, cx).await;
             let Some(svc) = weak.upgrade() else { break };
-            svc.update(cx, |s, cx| s.tick(cx));
+            resting = svc.update(cx, |s, cx| {
+                s.tick(cx);
+                !s.model.clock.active() && s.data.read(cx).settled()
+            });
         }
     })
     .detach();
@@ -332,6 +340,7 @@ impl AutoService {
         let select = &mut self.select;
         let sent = self.data.update(cx, |d, cx| {
             let now = d.now_us();
+            d.stirred = Instant::now();
             d.dash.step(now);
             let sent = match d.nt_link.clone() {
                 Some(nt) => select.select(&mut *nt.borrow_mut(), &d.dash, choice, now),

@@ -26,6 +26,7 @@ mod touch;
 mod touch_mapping;
 mod touch_test;
 mod updates;
+mod wake;
 mod widgets;
 mod windows;
 
@@ -260,21 +261,7 @@ fn run() -> anyhow::Result<()> {
             updates::install(cx);
             if args.live {
                 let (host, port) = (args.nt_host.clone(), args.nt_port);
-                let mut source = data.update(cx, |d, _| nt_source::NtSource::start(d, host, port));
-                let data = data.clone();
-                cx.spawn(async move |cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(16))
-                            .await;
-                        data.update(cx, |d, cx| {
-                            if source.tick(d) {
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
+                nt_source::install(&data, host, port, cx);
             } else if recorded.is_some() {
                 let data = data.clone();
                 cx.spawn(async move |cx| {

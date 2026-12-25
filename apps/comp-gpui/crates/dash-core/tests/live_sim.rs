@@ -21,7 +21,7 @@ struct Live {
 impl Live {
     fn connect() -> Self {
         let clock = Clock::real();
-        let nt = nt::spawn(clock.clone());
+        let nt = nt::spawn(clock.clone(), || {});
         nt.configure(HOST, PORT, 5.0);
         nt.set_subscriptions(topics::subscription_groups());
         nt.start();
