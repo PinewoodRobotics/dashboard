@@ -16,10 +16,6 @@ use super::service::NtService;
 use super::topics::SubscriptionGroup;
 use super::ws_transport::{Waker, WsTransport};
 
-/// Longest the client thread sleeps without a command or socket news;
-/// bounds the timing error of backoff, watchdogs and RTT probes.
-const TICK: Duration = Duration::from_millis(5);
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Configure { host: String, port: u16, timeout_s: f64 },
@@ -110,6 +106,12 @@ impl Driver {
         out
     }
 
+    /// How long `step` has nothing to do unless a command or socket news arrives.
+    pub fn idle_for(&self) -> Duration {
+        let due = self.client.next_due_us().map_or(self.next_diag_us, |t| t.min(self.next_diag_us));
+        Duration::from_micros((due - self.client.clock.now_us()).max(0) as u64)
+    }
+
     pub fn state(&self) -> State {
         self.client.state()
     }
@@ -154,7 +156,7 @@ where
 
 fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>) {
     'outer: loop {
-        let mut next = match cmd_rx.recv_timeout(TICK) {
+        let mut next = match cmd_rx.recv_timeout(driver.idle_for()) {
             Ok(cmd) => Some(cmd),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,

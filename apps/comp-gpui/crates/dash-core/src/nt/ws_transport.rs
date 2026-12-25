@@ -12,6 +12,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use polling::{Event, Events, Poller};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::handshake::HandshakeError;
 use tungstenite::protocol::CloseFrame;
@@ -22,7 +23,7 @@ use super::clock::Clock;
 use super::protocol;
 use super::transport::{Packet, Transport, TransportState};
 
-const IDLE_SLEEP: Duration = Duration::from_millis(1);
+const SOCKET: usize = 0;
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -48,6 +49,7 @@ pub struct WsTransport {
     connect_timeout: Duration,
     waker: Option<Waker>,
     shared: Option<Arc<Mutex<Shared>>>,
+    poller: Option<Arc<Poller>>,
     state_seen: TransportState,
     selected_seen: String,
     close_code_seen: i32,
@@ -64,6 +66,7 @@ impl WsTransport {
             connect_timeout,
             waker,
             shared: None,
+            poller: None,
             state_seen: TransportState::Closed,
             selected_seen: String::new(),
             close_code_seen: -1,
@@ -84,7 +87,14 @@ impl WsTransport {
         }
         let Some(shared) = &self.shared else { return false };
         shared.lock().unwrap().outbox.push(item);
+        self.wake_worker();
         true
+    }
+
+    fn wake_worker(&self) {
+        if let Some(poller) = &self.poller {
+            let _ = poller.notify();
+        }
     }
 }
 
@@ -98,6 +108,7 @@ fn host_port(url: &str) -> Option<(String, u16)> {
 impl Transport for WsTransport {
     fn open(&mut self, url: &str, protocols: &[String]) -> Result<(), String> {
         let (host, port) = host_port(url).ok_or_else(|| format!("bad url {url}"))?;
+        let poller = Arc::new(Poller::new().map_err(|e| format!("poller: {e}"))?);
         let shared = Arc::new(Mutex::new(Shared {
             running: true,
             close_request: 1000,
@@ -110,6 +121,7 @@ impl Transport for WsTransport {
         }));
         let worker = Worker {
             shared: shared.clone(),
+            poller: poller.clone(),
             clock: self.clock.clone(),
             waker: self.waker.clone(),
         };
@@ -121,6 +133,7 @@ impl Transport for WsTransport {
             .spawn(move || worker.run(&url, &host, port, &protocols, timeout))
             .map_err(|e| e.to_string())?;
         self.shared = Some(shared);
+        self.poller = Some(poller);
         self.state_seen = TransportState::Connecting;
         Ok(())
     }
@@ -164,6 +177,8 @@ impl Transport for WsTransport {
             s.close_request = code;
             s.outbox.clear();
         }
+        self.wake_worker();
+        self.poller = None;
         self.state_seen = TransportState::Closed;
     }
 
@@ -188,12 +203,21 @@ impl Drop for WsTransport {
 
 struct Worker {
     shared: Arc<Mutex<Shared>>,
+    poller: Arc<Poller>,
     clock: Clock,
     waker: Option<Waker>,
 }
 
 fn would_block(e: &tungstenite::Error) -> bool {
     matches!(e, tungstenite::Error::Io(io) if io.kind() == ErrorKind::WouldBlock)
+}
+
+/// Returns whether part of the write buffer is still waiting for the socket.
+fn flush(ws: &mut WebSocket<TcpStream>) -> tungstenite::Result<bool> {
+    match ws.flush() {
+        Err(e) if would_block(&e) => Ok(true),
+        r => r.map(|()| false),
+    }
 }
 
 impl Worker {
@@ -282,6 +306,16 @@ impl Worker {
             s.selected = selected;
         }
         self.wake();
+        // SAFETY: the socket is deleted from the poller below, before `ws` drops.
+        if let Err(e) = unsafe { self.poller.add(ws.get_ref(), Event::none(SOCKET)) } {
+            return self.finish(-1, format!("poller: {e}"));
+        }
+        self.serve(&mut ws);
+        let _ = self.poller.delete(ws.get_ref());
+    }
+
+    fn serve(&self, ws: &mut WebSocket<TcpStream>) {
+        let mut events = Events::new();
         loop {
             let (running, close_request, outgoing) = {
                 let mut s = self.shared.lock().unwrap();
@@ -298,7 +332,6 @@ impl Worker {
                 }
                 return;
             }
-            let sent_any = !outgoing.is_empty();
             for item in outgoing {
                 let msg = match item {
                     Out::Text(t) => Message::Text(t.into()),
@@ -311,9 +344,7 @@ impl Worker {
                     return self.finish(-1, format!("write: {e}"));
                 }
             }
-            if let Err(e) = ws.flush()
-                && !would_block(&e)
-            {
+            if let Err(e) = flush(ws) {
                 return self.finish(-1, format!("write: {e}"));
             }
             let mut packets = Vec::new();
@@ -337,8 +368,7 @@ impl Worker {
                     }
                 }
             }
-            let got_any = !packets.is_empty();
-            if got_any {
+            if !packets.is_empty() {
                 let rx_us = self.clock.now_us();
                 for p in &mut packets {
                     p.rx_us = Some(rx_us);
@@ -349,8 +379,18 @@ impl Worker {
             if let Some((code, reason)) = closed {
                 return self.finish(code, reason);
             }
-            if !got_any && !sent_any {
-                std::thread::sleep(IDLE_SLEEP);
+            // Reading may have queued a pong, so what is left to write is only known now.
+            let unsent = match flush(ws) {
+                Ok(unsent) => unsent,
+                Err(e) => return self.finish(-1, format!("write: {e}")),
+            };
+            events.clear();
+            let waited = self
+                .poller
+                .modify(ws.get_ref(), Event::new(SOCKET, true, unsent))
+                .and_then(|()| self.poller.wait(&mut events, None));
+            if let Err(e) = waited {
+                return self.finish(-1, format!("poll: {e}"));
             }
         }
     }
@@ -358,6 +398,8 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    use tungstenite::handshake::server::{Request, Response};
+
     use super::*;
 
     #[test]
@@ -386,6 +428,60 @@ mod tests {
         }
         assert_eq!(t.state(), TransportState::Closed);
         assert!(start.elapsed() < refusal_limit, "refused after {:?}", start.elapsed());
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn connected() -> (WsTransport, WebSocket<TcpStream>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut t = WsTransport::new(Clock::real(), Duration::from_secs(5), None);
+        t.open(&format!("ws://127.0.0.1:{port}/nt/test"), &[protocol::PROTOCOL_V40.into()])
+            .unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let server = tungstenite::accept_hdr(socket, |_: &Request, mut resp: Response| {
+            let selected = protocol::PROTOCOL_V40.parse().unwrap();
+            resp.headers_mut().insert("Sec-WebSocket-Protocol", selected);
+            Ok(resp)
+        })
+        .unwrap();
+        let start = Instant::now();
+        while t.state() != TransportState::Open && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+            t.poll();
+        }
+        assert_eq!(t.state(), TransportState::Open);
+        std::thread::sleep(Duration::from_millis(50));
+        (t, server)
+    }
+
+    #[test]
+    fn a_send_the_socket_cannot_take_at_once_still_goes_out() {
+        let (mut t, mut server) = connected();
+        let big = vec![7; 12 << 20];
+        assert!(t.send_binary(big.clone()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(server.read().unwrap() == Message::Binary(big.into()));
+        assert!(t.send_text("after".into()));
+        assert_eq!(server.read().unwrap(), Message::Text("after".into()));
+    }
+
+    #[test]
+    fn an_idle_socket_answers_pings_and_reports_both_ends_closing() {
+        let (mut t, mut server) = connected();
+        server.send(Message::Ping("p".into())).unwrap();
+        assert_eq!(server.read().unwrap(), Message::Pong("p".into()));
+        t.close(1000);
+        assert!(matches!(server.read().unwrap(), Message::Close(Some(f)) if f.code == CloseCode::Normal));
+
+        let (mut t, server) = connected();
+        drop(server);
+        let start = Instant::now();
+        while t.state() == TransportState::Open && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+            t.poll();
+        }
+        assert_eq!(t.state(), TransportState::Closed);
     }
 
     #[test]
