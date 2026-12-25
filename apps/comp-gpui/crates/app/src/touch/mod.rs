@@ -5,13 +5,17 @@ mod dnd;
 mod fade;
 mod howard_tab;
 mod layers;
+#[cfg(test)]
+mod redraw_tests;
 mod settings_tab;
+mod shown;
 mod state;
 mod tabs;
 mod updates_tab;
 mod visual_tab;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -21,6 +25,7 @@ pub use howard_tab::asset as howard_asset;
 pub use state::{LayoutState, SettingsPage, TabId};
 
 use self::layers::{CLOSED, Layer};
+use self::shown::Shown;
 use crate::anim::Tween;
 use crate::input::{self, Phase, Pointer, SwipeOutcome, SwipeRecognizer};
 use crate::mock::MockData;
@@ -29,6 +34,8 @@ use crate::theme::{self, BLACK, DOCK_TOP, MOTION_APP_S, MOTION_TRAY_S, TOUCH_DES
 const W: f32 = TOUCH_DESIGN.width;
 const H: f32 = TOUCH_DESIGN.height;
 const LAYOUT_FADE_S: f32 = 0.15;
+/// How often an app that says how old something is draws again.
+const AGES_EVERY: Duration = Duration::from_secs(30);
 
 /// Auto Select says so itself when the robot is gone, and its list needs the
 /// room the pill would cover.
@@ -56,6 +63,7 @@ pub struct TouchStart {
 /// or an app above a dock that never leaves.
 pub struct TouchScreen {
     pub data: Entity<MockData>,
+    shown: Shown,
     pub state: LayoutState,
     overlays: Vec<Layer>,
     /// Where this frame draws each overlay's top, bottom layer first.
@@ -77,14 +85,31 @@ pub struct TouchScreen {
     late_layout: Option<LayoutSettings>,
     icons: Tween,
     drawn: bool,
+    #[cfg(test)]
+    pub draws: usize,
 }
 
 impl TouchScreen {
     pub fn new(data: Entity<MockData>, start: TouchStart, cx: &mut Context<Self>) -> Self {
-        cx.observe(&data, |_, _, cx| cx.notify()).detach();
+        cx.observe(&data, Self::follow_robot).detach();
         crate::settings::observe(cx, Self::follow_layout).detach();
         crate::updates::observe(cx, |_, cx| cx.notify()).detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AGES_EVERY).await;
+                let drawn = this.update(cx, |this, cx| {
+                    if this.has_open(TabId::Settings) || this.has_open(TabId::Auto) {
+                        cx.notify();
+                    }
+                });
+                if drawn.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut this = Self {
+            shown: Shown::of(data.read(cx)),
             data,
             state: LayoutState::default(),
             overlays: Vec::new(),
@@ -103,6 +128,8 @@ impl TouchScreen {
             late_layout: None,
             icons: Tween::new(1.0),
             drawn: false,
+            #[cfg(test)]
+            draws: 0,
         };
         this.state.set_layout(&crate::settings::layout(cx));
         this.state.settings_page = start.settings_page;
@@ -121,6 +148,21 @@ impl TouchScreen {
         f(&mut self.state);
         self.sync();
         cx.notify();
+    }
+
+    fn has_open(&self, tab: TabId) -> bool {
+        self.overlays.iter().any(|o| o.id == tab)
+    }
+
+    fn follow_robot(&mut self, data: Entity<MockData>, cx: &mut Context<Self>) {
+        let shown = Shown::of(data.read(cx));
+        if shown == self.shown {
+            return;
+        }
+        if shown.connected != self.shown.connected || self.has_open(TabId::Settings) {
+            cx.notify();
+        }
+        self.shown = shown;
     }
 
     fn follow_layout(&mut self, cx: &mut Context<Self>) {
@@ -305,6 +347,10 @@ impl Render for TouchScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::screen::fit(window, TOUCH_DESIGN);
         self.drawn = true;
+        #[cfg(test)]
+        {
+            self.draws += 1;
+        }
         let moving = self.step();
         let dragging = self.dnd_step();
         if self.step_layout() || dragging || moving {
@@ -359,7 +405,7 @@ impl Render for TouchScreen {
             }
         });
 
-        let connected = self.data.read(cx).nt_connected();
+        let connected = self.shown.connected;
         let root = div()
             .relative()
             .w(u(W))
