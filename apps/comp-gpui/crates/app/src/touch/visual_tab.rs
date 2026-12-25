@@ -3,8 +3,8 @@ use dash_core::settings::{RENDER_SCALES, VisualSettings, WindowsSettings};
 use gpui_kit::*;
 
 use super::settings_tab::{Tone, header, info_box, page};
+use super::shown::Shown;
 use super::{SettingsPage, TabId, TouchScreen, TouchStart};
-use crate::mock::MockData;
 use crate::settings;
 use crate::theme::{ZINC_400, u};
 use crate::widgets::{Button, ButtonStyle, Selector, SelectorOption, Slider, SliderHint};
@@ -77,7 +77,7 @@ fn scale_text(s: f32) -> String {
 
 /// Renderer readout (visual_tab.gd's Diagnostics) with what GPUI can report:
 /// it draws on demand, so there is no steady frame rate or draw count.
-fn renderer_rows(data: &MockData, window: &Window, cx: &App) -> Vec<(&'static str, String)> {
+fn renderer_rows(shown: &Shown, window: &Window, cx: &App) -> Vec<(&'static str, String)> {
     let adapter = window.gpu_specs().map_or_else(
         || "not reported on this platform".to_owned(),
         |g| {
@@ -97,14 +97,6 @@ fn renderer_rows(data: &MockData, window: &Window, cx: &App) -> Vec<(&'static st
         Some(i) => format!("{} of {}", i + 1, displays.len()),
         None => format!("unknown of {}", displays.len()),
     };
-    let nt = if data.nt_connected() {
-        match data.nt.rtt_ms() {
-            Some(r) => format!("{} ({r:.1} ms)", data.nt.state.name()),
-            None => data.nt.state.name().to_owned(),
-        }
-    } else {
-        "DISCONNECTED".to_owned()
-    };
     vec![
         ("Driver", format!("{}, GPUI", renderer_name())),
         ("Adapter", adapter),
@@ -119,9 +111,9 @@ fn renderer_rows(data: &MockData, window: &Window, cx: &App) -> Vec<(&'static st
         ("Display", display),
         (
             "Effective quality",
-            format!("{} scale", scale_text(data.visual.render_scale)),
+            format!("{} scale", scale_text(shown.visual.render_scale)),
         ),
-        ("NetworkTables", nt),
+        ("NetworkTables", shown.link.clone()),
     ]
 }
 
@@ -149,7 +141,7 @@ fn screen_selector(
 
 fn saved(ts: &TouchScreen, cx: &App) -> Draft {
     Draft {
-        visual: ts.data.read(cx).visual.clone(),
+        visual: ts.shown.visual.clone(),
         windows: settings::windows(cx),
     }
 }
@@ -179,7 +171,6 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<TouchScreen>,
 ) -> Div {
-    let data = ts.data.read(cx).clone();
     let saved = saved(ts, cx);
     state.update(cx, |s, _| {
         let (d, b) = (&mut s.draft, &s.base);
@@ -363,12 +354,12 @@ pub(super) fn render(
         )
         .on_tap(|_, cx| crate::touch_test::open_all(cx))
         .into_any_element(),
-        info_box("Renderer", renderer_rows(&data, window, cx)).into_any_element(),
+        info_box("Renderer", renderer_rows(&ts.shown, window, cx)).into_any_element(),
     ];
 
     page(
         ("visual-page", key),
-        data.nt_connected(),
+        ts.shown.connected,
         header(
             Some(if has_changes {
                 (Tone::Warn, "Unsaved changes".into())

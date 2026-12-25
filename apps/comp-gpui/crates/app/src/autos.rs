@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dash_core::autos::{AutosModel, ExportSource, Freshness, LivePose};
-use dash_core::dash::auto_select::{self as sel, AutoSelect, NONE};
+use dash_core::dash::auto_select::{self as sel, AutoSelect, NONE, Status};
 use dash_core::dash::command::{Answer, CmdSink, Commander};
 use dash_core::dash::wire::{AckResult, DashClock, DashMotion, DashState, Drive, Period};
 use dash_core::dash::{DashModel, DriveState, Sample};
+use dash_core::playback::StartPoseLevel;
 use gpui_kit::*;
 
 use crate::mock::{MockData, base_autos};
@@ -219,10 +220,53 @@ pub struct TabStart {
     pub view: Option<String>,
 }
 
+/// The robot model as of the last change to what the selection shows of it. The Auto tab reads
+/// this copy because GPUI redraws a window for every notify of an entity it read, and `MockData`
+/// notifies for every robot value.
+struct Shown {
+    dash: DashModel,
+    now_us: i64,
+    status: Status,
+    active: String,
+    pending: Option<String>,
+}
+
+impl Shown {
+    fn new(select: &AutoSelect, m: &DashModel, now_us: i64) -> Self {
+        Self {
+            dash: m.clone(),
+            now_us,
+            status: select.status(m, now_us),
+            active: select.active_name(m),
+            pending: select.pending().map(str::to_owned),
+        }
+    }
+
+    fn is_current(&self, select: &AutoSelect, m: &DashModel, now_us: i64) -> bool {
+        let robot = |m: &DashModel| {
+            (
+                m.connected(),
+                m.is_live(),
+                m.auto_live(),
+                m.auto_selected_live(),
+                m.drive_state(),
+            )
+        };
+        robot(&self.dash) == robot(m)
+            && self.dash.auto_selected() == m.auto_selected()
+            && self.dash.auto_options() == m.auto_options()
+            && self.pending.as_deref() == select.pending()
+            && self.status == select.status(m, now_us)
+            && self.active == select.active_name(m)
+    }
+}
+
+/// Notifies only when something the Auto tab or the 3D view shows of it changed.
 pub struct AutoService {
     pub model: AutosModel,
     pub select: AutoSelect,
-    pub data: Entity<MockData>,
+    data: Entity<MockData>,
+    shown: Shown,
     epoch: Instant,
     tab_seen: Option<Instant>,
     pub tab_start: TabStart,
@@ -282,8 +326,21 @@ impl AutoService {
         let tab_start = TabStart {
             view: fixture.as_ref().and_then(|f| f.view_auto.clone()),
         };
-        cx.observe(&data, |_, _, cx| cx.notify()).detach();
+        cx.observe(&data, |this, data, cx| {
+            let d = data.read(cx);
+            let now = d.now_us();
+            if !this.shown.is_current(&this.select, &d.dash, now) {
+                this.shown = Shown::new(&this.select, &d.dash, now);
+                cx.notify();
+            }
+        })
+        .detach();
+        let shown = {
+            let d = data.read(cx);
+            Shown::new(&select, &d.dash, d.now_us())
+        };
         let mut this = Self {
+            shown,
             model,
             select,
             data,
@@ -297,7 +354,7 @@ impl AutoService {
             let view = f
                 .view_auto
                 .clone()
-                .unwrap_or_else(|| this.read(cx, |s, m, _| s.active_name(m)));
+                .unwrap_or_else(|| this.read(|s, m, _| s.active_name(m)));
             if (f.preview_t.is_some() || f.playing) && this.model.library.get_auto(&view).is_some()
             {
                 this.model.set_preview(&view);
@@ -322,14 +379,20 @@ impl AutoService {
         self.tab_seen = Some(Instant::now());
     }
 
-    /// Reads the selection against the robot model, with the model's time.
-    pub fn read<R>(&self, cx: &App, f: impl FnOnce(&AutoSelect, &DashModel, i64) -> R) -> R {
-        let d = self.data.read(cx);
-        f(&self.select, &d.dash, d.now_us())
+    /// Reads the selection against the robot model, with the model's time. Only what
+    /// [`Shown::is_current`] compares is up to date in that model.
+    pub fn read<R>(&self, f: impl FnOnce(&AutoSelect, &DashModel, i64) -> R) -> R {
+        f(&self.select, &self.shown.dash, self.shown.now_us)
+    }
+
+    fn start_shown(&self) -> Option<(StartPoseLevel, String)> {
+        let m = &self.model;
+        let check = m.inputs.pre_match.then(|| m.start_check(m.preview_name()));
+        check.flatten().map(|c| (c.level, c.text()))
     }
 
     pub fn select(&mut self, choice: &str, cx: &mut Context<Self>) -> bool {
-        let select = &mut self.select;
+        let (select, shown) = (&mut self.select, &mut self.shown);
         let sent = self.data.update(cx, |d, cx| {
             let now = d.now_us();
             d.dash.step(now);
@@ -338,6 +401,7 @@ impl AutoService {
                 None if d.replay.is_some() => select.select(&mut NoRobot, &d.dash, choice, now),
                 None => select.select(&mut d.robot, &d.dash, choice, now),
             };
+            *shown = Shown::new(select, &d.dash, now);
             cx.notify();
             sent
         });
@@ -358,8 +422,7 @@ impl AutoService {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = self.now_us();
         let mut changed = false;
-        let before = self.read(cx, |s, m, t| s.status(m, t));
-        let select = &mut self.select;
+        let (select, shown) = (&mut self.select, &mut self.shown);
         let inputs = self.data.update(cx, |d, cx| {
             let auto_before = d.dash.auto_selected().map(str::to_owned);
             let acks_before = d.dash.acks().count();
@@ -372,6 +435,10 @@ impl AutoService {
             let t = d.now_us();
             d.dash.step(t);
             select.update(&d.dash, t);
+            if !shown.is_current(select, &d.dash, t) {
+                *shown = Shown::new(select, &d.dash, t);
+                changed = true;
+            }
             let robot = d.dash.robot();
             let live = d.dash.is_live();
             let confirmed = select
@@ -393,15 +460,24 @@ impl AutoService {
                 }),
             }
         });
-        changed |= self.read(cx, |s, m, t| s.status(m, t)) != before;
         if self.model.inputs != inputs {
+            let start = self.start_shown();
+            let pose_only = self.model.inputs
+                == dash_core::autos::PreviewInputs {
+                    robot_pose: self.model.inputs.robot_pose,
+                    ..inputs.clone()
+                };
             self.model.inputs = inputs;
             self.model.refresh();
-            changed = true;
+            changed |= !pose_only || self.start_shown() != start;
         }
 
-        let hidden = self.tab_seen.is_some_and(|t| t.elapsed() > HIDDEN_AFTER);
-        if hidden && self.model.clock.active() {
+        let unseen = self.tab_seen.map_or(Duration::ZERO, |t| t.elapsed());
+        if self.model.clock.active() && unseen > HIDDEN_AFTER / 2 {
+            // A finger resting on the scrub bar changes nothing, so ask the tab whether it is there.
+            changed = true;
+        }
+        if unseen > HIDDEN_AFTER && self.model.clock.active() {
             self.model.clock.pause();
             self.model.clock.end_scrub();
             self.model.refresh();
