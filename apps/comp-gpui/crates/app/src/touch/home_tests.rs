@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use dash_core::dash::{DriveState, Sample};
 use dash_core::nt::runner::Command;
 use gpui_kit::*;
@@ -14,6 +16,11 @@ fn home(scenario: Scenario) -> Rig {
 }
 
 pub(super) fn touch(rig: &mut Rig, points: &[Point<f32>]) {
+    touch_after(rig, points, Duration::ZERO);
+}
+
+/// [`touch`] with every event reaching the app this long after it happened.
+pub(super) fn touch_after(rig: &mut Rig, points: &[Point<f32>], waited: Duration) {
     let last = points.len();
     for (i, p) in points.iter().chain(points.last()).enumerate() {
         let phase = match i {
@@ -29,7 +36,9 @@ pub(super) fn touch(rig: &mut Rig, points: &[Point<f32>]) {
             force: None,
         });
         let window = AnyWindowHandle::from(rig.touch);
-        window.update(&mut rig.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        with_input_age(Some(waited), || {
+            window.update(&mut rig.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        });
         rig.cx.run_until_parked();
     }
 }
@@ -80,7 +89,7 @@ fn blue_waits_for_the_robot_and_then_grows_from_the_tap() {
     touch(&mut rig, &[BUTTON]);
     assert_eq!(button(&mut rig).0, Reported::Off);
     assert_eq!(button(&mut rig).1, 0.0, "a tap alone is never blue");
-    std::thread::sleep(std::time::Duration::from_millis(270));
+    std::thread::sleep(Duration::from_millis(270));
     rig.ticks(3);
     assert_eq!(button(&mut rig), (Reported::On, 1.0, point(100.0, 30.0)));
     rig.change(|d| d.put_drive(DriveState::Human));

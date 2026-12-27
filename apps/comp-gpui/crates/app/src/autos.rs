@@ -23,7 +23,7 @@ use crate::wake::Signal;
 struct NoRobot;
 
 impl CmdSink for NoRobot {
-    fn send_cmd(&mut self, _: Vec<String>) -> bool {
+    fn send_cmd(&mut self, _: Vec<String>, _: Option<std::time::Instant>) -> bool {
         false
     }
 }

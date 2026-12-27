@@ -2634,7 +2634,7 @@ extern "C" fn direct_touch_recognizer_reset(this: &AnyObject, _: Sel) {
         }
         let window_state = get_window_state(&*view);
         let events = window_state.lock().direct_touches.cancel_all();
-        dispatch_touch_events(&window_state, events);
+        dispatch_touch_events(&window_state, events, None);
     }
 }
 
@@ -2683,18 +2683,30 @@ fn handle_direct_touches(this: &AnyObject, event: *mut AnyObject, phase: NSUInte
             let _: () = msg_send![this, setState: next];
         }
 
-        dispatch_touch_events(&window_state, events);
+        dispatch_touch_events(&window_state, events, event_age(event));
     });
 }
 
-fn dispatch_touch_events(window_state: &Rc<Mutex<MacWindowState>>, events: Vec<gpui::TouchEvent>) {
+/// The time an NSEvent has waited since it happened. Its timestamp counts from startup, as
+/// `systemUptime` does; an event made without one has 0.
+fn event_age(event: *mut AnyObject) -> Option<Duration> {
+    let happened: f64 = unsafe { msg_send![event, timestamp] };
+    let waited = NSProcessInfo::processInfo().systemUptime() - happened;
+    (happened > 0.0).then(|| Duration::try_from_secs_f64(waited).unwrap_or_default())
+}
+
+fn dispatch_touch_events(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    events: Vec<gpui::TouchEvent>,
+    age: Option<Duration>,
+) {
     for event in events {
         let mut lock = window_state.lock();
         let Some(mut callback) = lock.event_callback.take() else {
             return;
         };
         drop(lock);
-        callback(PlatformInput::Touch(event));
+        gpui::with_input_age(age, || callback(PlatformInput::Touch(event)));
         window_state.lock().event_callback = Some(callback);
     }
 }
@@ -3190,7 +3202,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
 
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
-            callback(event);
+            gpui::with_input_age(event_age(native_event), || callback(event));
             window_state.lock().event_callback = Some(callback);
         }
     }

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::model::DashModel;
 use super::wire::{self, AckResult};
@@ -14,9 +14,10 @@ pub const ACK_TIMEOUT_US: i64 = 1_500_000;
 const NONCE_MAX: i64 = i32::MAX as i64;
 
 /// Where command values go: the NT client's `/dash/cmd` publisher, or the fixtures' mock robot. Returns
-/// false when the value was not sent.
+/// false when the value was not sent. A value still waiting inside the dashboard after `send_by` is
+/// dropped.
 pub trait CmdSink {
-    fn send_cmd(&mut self, value: Vec<String>) -> bool;
+    fn send_cmd(&mut self, value: Vec<String>, send_by: Option<Instant>) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,13 +84,14 @@ impl Commander {
         name: &str,
         args: &[String],
         now_us: i64,
+        send_by: Option<Instant>,
     ) -> Result<Sent, NotSent> {
         if !model.is_live() {
             return Err(NotSent::NoLink);
         }
         let boot_id = model.hello().ok_or(NotSent::NoContract)?.boot_id;
         let nonce = self.take_nonce();
-        if !sink.send_cmd(wire::encode_cmd(boot_id, nonce, name, args)) {
+        if !sink.send_cmd(wire::encode_cmd(boot_id, nonce, name, args), send_by) {
             return Err(NotSent::Refused);
         }
         Ok(Sent {
@@ -127,7 +129,7 @@ mod tests {
     }
 
     impl CmdSink for Wire {
-        fn send_cmd(&mut self, value: Vec<String>) -> bool {
+        fn send_cmd(&mut self, value: Vec<String>, _: Option<Instant>) -> bool {
             if self.up {
                 self.sent.push(value);
             }
@@ -163,10 +165,10 @@ mod tests {
         let mut c = Commander::new(41);
         let args = ["Left".to_string()];
         let a = c
-            .send(&mut wire, &model, wire::AUTO_SELECT, &args, 0)
+            .send(&mut wire, &model, wire::AUTO_SELECT, &args, 0, None)
             .unwrap();
         let b = c
-            .send(&mut wire, &model, wire::AUTO_SELECT, &args, 10)
+            .send(&mut wire, &model, wire::AUTO_SELECT, &args, 10, None)
             .unwrap();
         assert_eq!((a.nonce, b.nonce), (42, 43));
         assert_eq!(wire.sent[0], ["77", "42", "auto.select", "Left"]);
@@ -206,15 +208,15 @@ mod tests {
         let mut c = Commander::new(0);
         let mut m = live(1);
         m.set_connected(false);
-        assert_eq!(c.send(&mut wire, &m, "x", &[], 0), Err(NotSent::NoLink));
+        assert_eq!(c.send(&mut wire, &m, "x", &[], 0, None), Err(NotSent::NoLink));
         let mut m = DashModel::new();
         m.set_connected(true);
         m.apply(Sample::Motion(DashMotion::default()), 0);
-        assert_eq!(c.send(&mut wire, &m, "x", &[], 0), Err(NotSent::NoLink));
+        assert_eq!(c.send(&mut wire, &m, "x", &[], 0, None), Err(NotSent::NoLink));
         assert!(wire.sent.is_empty(), "nothing queued");
         wire.up = false;
         assert_eq!(
-            c.send(&mut wire, &live(1), "x", &[], 0),
+            c.send(&mut wire, &live(1), "x", &[], 0, None),
             Err(NotSent::Refused)
         );
     }
@@ -228,7 +230,7 @@ mod tests {
         };
         let mut c = Commander::new(9);
         let sent = c
-            .send(&mut wire, &model, wire::AUTO_SELECT, &[], 0)
+            .send(&mut wire, &model, wire::AUTO_SELECT, &[], 0, None)
             .unwrap();
         assert_eq!(answer(&sent, &model, ACK_TIMEOUT_US - 1), Answer::Waiting);
         assert_eq!(answer(&sent, &model, ACK_TIMEOUT_US), Answer::NoAnswer);
@@ -257,7 +259,7 @@ mod tests {
         );
 
         let late = c
-            .send(&mut wire, &model, wire::AUTO_SELECT, &[], 0)
+            .send(&mut wire, &model, wire::AUTO_SELECT, &[], 0, None)
             .unwrap();
         model.set_connected(false);
         model.set_connected(true);

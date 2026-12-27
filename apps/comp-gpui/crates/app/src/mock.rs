@@ -203,7 +203,7 @@ impl MockRobot {
 }
 
 impl CmdSink for MockRobot {
-    fn send_cmd(&mut self, value: Vec<String>) -> bool {
+    fn send_cmd(&mut self, value: Vec<String>, _: Option<Instant>) -> bool {
         if self.last_cmd.as_ref() != Some(&value) {
             self.inbox.push((value.clone(), Instant::now()));
         }
@@ -480,7 +480,7 @@ mod tests {
         let mut data = MockData::new(Scenario::PreMatch);
         let boot = data.robot.boot_id.to_string();
         let send = |d: &mut MockData, nonce: &str, arg: &str| {
-            d.robot.send_cmd(vec![boot.clone(), nonce.into(), "auto.select".into(), arg.into()])
+            d.robot.send_cmd(vec![boot.clone(), nonce.into(), "auto.select".into(), arg.into()], None)
         };
         send(&mut data, "5", "Stay And Shoot");
         send(&mut data, "5", "Stay And Shoot");

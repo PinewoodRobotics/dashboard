@@ -4,6 +4,7 @@
 //! ([`DashModel::fsd`]), and a command's status only says whether the robot took it.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use super::command::{self, Answer, CmdSink, Commander, NotSent, Sent};
 use super::model::DashModel;
@@ -11,6 +12,10 @@ use super::wire::{self, AckResult, DriveState, HEADING_MRAD_MAX, OFFENSE_MAX};
 
 /// While dragging, the stance goes out at most at 5 Hz (section 11.4, rule 11).
 pub const STANCE_DRAG_INTERVAL_US: i64 = 200_000;
+/// A tap to start self-driving that waited longer than this inside the dashboard is not sent. The
+/// robot counts its 1.0 s for a late command (section 11.4, rule 14) from the sending, so it cannot
+/// see this wait.
+pub const ENGAGE_WITHIN: Duration = Duration::from_millis(500);
 const KEPT: usize = 16;
 const CM_MAX: f64 = 32767.0;
 
@@ -229,6 +234,8 @@ pub enum FsdSendError {
     BadArguments,
     /// A stance drag value within `STANCE_DRAG_INTERVAL_US` of the last one.
     TooSoon,
+    /// The tap waited longer than `ENGAGE_WITHIN`.
+    TooLate,
     NotSent(NotSent),
 }
 
@@ -271,14 +278,20 @@ impl FsdCommands {
         self.availability(m, FsdCommandKind::Goto) == FsdAvailability::Available
     }
 
-    /// Start FSD's own play. While FSD drives already the robot answers 0 and changes nothing.
+    /// Start FSD's own play, asked for at `tapped`. While FSD drives already the robot answers 0
+    /// and changes nothing.
     pub fn fsd_engage(
         &mut self,
         sink: &mut dyn CmdSink,
         m: &DashModel,
+        tapped: Instant,
         now_us: i64,
     ) -> Result<i64, FsdSendError> {
-        self.send(sink, m, FsdCommand::Engage, now_us)
+        let send_by = tapped + ENGAGE_WITHIN;
+        if Instant::now() > send_by {
+            return Err(FsdSendError::TooLate);
+        }
+        self.send(sink, m, FsdCommand::Engage, now_us, Some(send_by))
     }
 
     /// Go to a blue-origin point in metres, with an optional heading in radians. From HUMAN this
@@ -294,7 +307,7 @@ impl FsdCommands {
         now_us: i64,
     ) -> Result<i64, FsdSendError> {
         let cmd = FsdCommand::goto_m(x_m, y_m, heading_rad).ok_or(FsdSendError::BadArguments)?;
-        self.send(sink, m, cmd, now_us)
+        self.send(sink, m, cmd, now_us, None)
     }
 
     pub fn fsd_clear(
@@ -303,7 +316,7 @@ impl FsdCommands {
         m: &DashModel,
         now_us: i64,
     ) -> Result<i64, FsdSendError> {
-        self.send(sink, m, FsdCommand::Clear, now_us)
+        self.send(sink, m, FsdCommand::Clear, now_us, None)
     }
 
     /// A stance value while dragging: refused with `TooSoon` within `STANCE_DRAG_INTERVAL_US`
@@ -334,7 +347,7 @@ impl FsdCommands {
         if !(-OFFENSE_MAX..=OFFENSE_MAX).contains(&offense) {
             return Err(FsdSendError::BadArguments);
         }
-        let nonce = self.send(sink, m, FsdCommand::Stance { offense }, now_us)?;
+        let nonce = self.send(sink, m, FsdCommand::Stance { offense }, now_us, None)?;
         self.last_stance_us = Some(now_us);
         Ok(nonce)
     }
@@ -345,6 +358,7 @@ impl FsdCommands {
         m: &DashModel,
         cmd: FsdCommand,
         now_us: i64,
+        send_by: Option<Instant>,
     ) -> Result<i64, FsdSendError> {
         match self.availability(m, cmd.kind()) {
             FsdAvailability::Available => {}
@@ -356,7 +370,7 @@ impl FsdCommands {
             at_us,
         } = self
             .commander
-            .send(sink, m, cmd.name(), &cmd.args(), now_us)
+            .send(sink, m, cmd.name(), &cmd.args(), now_us, send_by)
             .map_err(FsdSendError::NotSent)?;
         self.sent.push_back(TrackedCommand {
             command: cmd,
@@ -425,7 +439,7 @@ mod tests {
     }
 
     impl CmdSink for Wire {
-        fn send_cmd(&mut self, value: Vec<String>) -> bool {
+        fn send_cmd(&mut self, value: Vec<String>, _: Option<Instant>) -> bool {
             self.sent.push(value);
             true
         }
@@ -687,8 +701,8 @@ mod tests {
         let m = robot(ENGAGE, DriveState::Human, true);
         let mut wire = Wire::default();
         let mut c = FsdCommands::new(Commander::new(87));
-        assert_eq!(c.fsd_engage(&mut wire, &m, 0), Ok(88));
-        assert_eq!(c.fsd_engage(&mut wire, &m, 0), Ok(89));
+        assert_eq!(c.fsd_engage(&mut wire, &m, Instant::now(), 0), Ok(88));
+        assert_eq!(c.fsd_engage(&mut wire, &m, Instant::now(), 0), Ok(89));
         assert_eq!(
             wire.sent,
             [
@@ -700,6 +714,20 @@ mod tests {
             c.update(&m, now);
         }
         assert_eq!(wire.sent.len(), 2, "never again by itself");
+    }
+
+    #[test]
+    fn an_engage_tapped_too_long_ago_is_not_sent() {
+        let m = robot(ENGAGE, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+        for ms in [600, 1100, 60_000] {
+            assert_eq!(c.fsd_engage(&mut wire, &m, ago(ms), 0), Err(FsdSendError::TooLate));
+        }
+        assert!(wire.sent.is_empty());
+        assert!(c.fsd_engage(&mut wire, &m, ago(200), 0).is_ok());
+        assert_eq!(wire.sent.len(), 1);
     }
 
     #[test]
@@ -723,7 +751,7 @@ mod tests {
         for caps in [0, 1, 31, 32, 33, 36] {
             let m = robot(caps, DriveState::Human, true);
             assert_eq!(
-                c.fsd_engage(&mut wire, &m, 0),
+                c.fsd_engage(&mut wire, &m, Instant::now(), 0),
                 Err(FsdSendError::Unavailable(A::NotSupported)),
                 "caps {caps}"
             );
@@ -735,7 +763,7 @@ mod tests {
         assert_eq!(engage(&m), A::NoLink);
         m.set_connected(true);
         assert_eq!(
-            c.fsd_engage(&mut wire, &m, 0),
+            c.fsd_engage(&mut wire, &m, Instant::now(), 0),
             Err(FsdSendError::Unavailable(A::NoLink))
         );
         m.apply(hello(731204, ENGAGE), 1_000_000);
@@ -750,7 +778,7 @@ mod tests {
         let mut wire = Wire::default();
         let mut c = FsdCommands::new(Commander::new(0));
         for code in 1..=7 {
-            let n = c.fsd_engage(&mut wire, &m, 0).unwrap();
+            let n = c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
             ack(&mut m, n, code);
             c.update(&m, 0);
             assert_eq!(c.status(n).unwrap().ack_code(), Some(code));
@@ -760,7 +788,7 @@ mod tests {
         ack(&mut m, clear, 3);
         c.update(&m, 0);
         assert!(!c.available(&m));
-        assert!(c.fsd_engage(&mut wire, &m, 0).is_ok());
+        assert!(c.fsd_engage(&mut wire, &m, Instant::now(), 0).is_ok());
     }
 
     #[test]
@@ -768,14 +796,14 @@ mod tests {
         let mut m = robot(ENGAGE, DriveState::Human, true);
         let mut wire = Wire::default();
         let mut c = FsdCommands::new(Commander::new(0));
-        let old = c.fsd_engage(&mut wire, &m, 0).unwrap();
+        let old = c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
         ack(&mut m, old, 0);
         c.update(&m, 0);
         m.set_connected(false);
         m.set_connected(true);
         m.apply(hello(731204, ENGAGE), 0);
         m.apply(Sample::Motion(DashMotion::default()), 0);
-        let new = c.fsd_engage(&mut wire, &m, 0).unwrap();
+        let new = c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
         ack(&mut m, old, 0);
         c.update(&m, 0);
         assert_eq!(c.status(new), Some(CommandStatus::Pending));

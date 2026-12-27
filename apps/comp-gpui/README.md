@@ -32,9 +32,10 @@ started again; if it or the models are missing, only the log says so and the res
   robot, its path and the other robots, and the button that starts self driving
   (`crates/app/src/touch/home.rs`). The button is blue only while the robot reports FSD. A tap
   sends one `fsd.engage` if the robot's `caps` have `FSD_ENGAGE` (bit 5) and the link is live,
-  otherwise nothing; what the robot answers is only logged (`FsdService::engage`). While the robot
-  drives itself a tap sends nothing. In a fixture the mock robot answers. The field picture is
-  made by `tools/field-top/bake.py`.
+  otherwise nothing; what the robot answers is only logged (`FsdService::engage`). A tap that waited
+  more than 0.5 s inside the dashboard, because the app hung, sends nothing either
+  (`ENGAGE_WITHIN`). While the robot drives itself a tap sends nothing. In a fixture the mock robot
+  answers. The field picture is made by `tools/field-top/bake.py`.
 - **Chimes**: two soft notes a whole tone up when an AI takes the robot (autonomous starts, FSD
   engages), and the same first note then a whole tone down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by
@@ -467,7 +468,9 @@ The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, near
 Platforms report touches as GPUI `TouchEvent`s (id, phase, position). The patched core hands
 every one to window listeners (`window.on_mouse_event(|e: &TouchEvent, ..|)`) before its own
 gesture recognizer, and a listener that calls `prevent_default()` on `Started` claims that touch,
-so GPUI synthesizes no taps, scrolls or long presses from it.
+so GPUI synthesizes no taps, scrolls or long presses from it. During the dispatch of a touch or a
+click, `input_time()` is when it happened by the platform's clock (`NSEvent.timestamp`,
+`GetMessageTime`), so a listener can tell how long it waited for a busy UI thread.
 
 - **macOS 27**: AppKit delivers direct touches (touch displays, Sidecar iPads on iPadOS 27) only
   to gesture recognizers; `NSResponder`'s `touches*WithEvent:` never see them. When

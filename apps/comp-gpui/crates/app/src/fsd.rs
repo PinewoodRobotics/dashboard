@@ -18,7 +18,7 @@ const TICK: Duration = Duration::from_millis(20);
 struct NoRobot;
 
 impl CmdSink for NoRobot {
-    fn send_cmd(&mut self, _: Vec<String>) -> bool {
+    fn send_cmd(&mut self, _: Vec<String>, _: Option<Instant>) -> bool {
         false
     }
 }
@@ -68,10 +68,10 @@ pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
 }
 
 impl FsdService {
-    /// Asks the robot once to drive itself, with the nonce of the command. Whether it does is only
-    /// ever read from its state.
-    pub fn engage(&mut self, cx: &mut Context<Self>) -> Result<i64, FsdSendError> {
-        let asked = self.send(cx, |c, sink, m, now| c.fsd_engage(sink, m, now));
+    /// Asks the robot once to drive itself, for a tap at `tapped`, with the nonce of the command.
+    /// Whether it does is only ever read from its state.
+    pub fn engage(&mut self, tapped: Instant, cx: &mut Context<Self>) -> Result<i64, FsdSendError> {
+        let asked = self.send(cx, |c, sink, m, now| c.fsd_engage(sink, m, tapped, now));
         if let Err(why) = asked {
             eprintln!("comp-gpui: fsd.engage: not sent, {why:?}");
         }

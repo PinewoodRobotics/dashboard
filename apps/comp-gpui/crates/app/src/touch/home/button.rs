@@ -166,14 +166,14 @@ impl EngageButton {
     }
 
     /// Tapping does nothing while the robot already drives itself.
-    fn tapped(&mut self, at: Point<f32>, cx: &mut Context<Self>) {
+    fn tapped(&mut self, at: Point<f32>, when: Instant, cx: &mut Context<Self>) {
         if self.reported == Reported::On {
             return;
         }
         let Some(fsd) = crate::fsd::try_service(cx) else {
             return;
         };
-        if let Ok(nonce) = fsd.update(cx, |fsd, cx| fsd.engage(cx)) {
+        if let Ok(nonce) = fsd.update(cx, |fsd, cx| fsd.engage(when, cx)) {
             self.asked.retain(|(_, _, sent)| sent.elapsed() < ANSWERED);
             self.asked.push((nonce, at, Instant::now()));
         }
@@ -248,7 +248,8 @@ impl Render for EngageButton {
         let start = press.clone();
         let tap = on_tap(move |_, cx| {
             let p = start.read(cx).start;
-            entity.update(cx, |this, cx| this.tapped(point(p.x - BUTTON_AT.x, p.y - BUTTON_AT.y), cx));
+            let when = input_time().unwrap_or_else(Instant::now);
+            entity.update(cx, |this, cx| this.tapped(point(p.x - BUTTON_AT.x, p.y - BUTTON_AT.y), when, cx));
         });
         let el = div()
             .id("start-self-driving")

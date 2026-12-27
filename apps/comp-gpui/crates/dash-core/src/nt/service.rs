@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::Instant;
 
 use super::client::{ClientEvent, Diagnostics, State, TopicValue};
 use super::protocol::{self, NtValue};
@@ -206,7 +207,13 @@ impl NtService {
 
     /// A value sent once, now, and never again: not after a reconnect either. False when
     /// read-only, not connected, or the value does not fit the type.
-    pub fn send_event(&mut self, topic: &str, type_str: &str, value: NtValue) -> bool {
+    pub fn send_event(
+        &mut self,
+        topic: &str,
+        type_str: &str,
+        value: NtValue,
+        send_by: Option<Instant>,
+    ) -> bool {
         if self.read_only || !self.ready || !protocol::is_publishable(&value, type_str) {
             return false;
         }
@@ -214,6 +221,7 @@ impl NtService {
             topic: topic.into(),
             type_str: type_str.into(),
             value,
+            send_by,
         });
         true
     }
@@ -231,8 +239,8 @@ impl Drop for NtService {
 }
 
 impl CmdSink for NtService {
-    fn send_cmd(&mut self, value: Vec<String>) -> bool {
-        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value))
+    fn send_cmd(&mut self, value: Vec<String>, send_by: Option<Instant>) -> bool {
+        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), send_by)
     }
 }
 
@@ -241,6 +249,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -463,7 +472,7 @@ mod tests {
                 "2".into(),
                 "auto.select".into(),
                 "A".into()
-            ]),
+            ], None),
             "not connected"
         );
         h.connect();
@@ -472,7 +481,7 @@ mod tests {
             "3".into(),
             "auto.select".into(),
             "A".into()
-        ]));
+        ], None));
         h.poll();
         let publishes: Vec<_> = h
             .t()
@@ -523,7 +532,7 @@ mod tests {
         h.connect();
         let mut stamp = |after_us: i64, nonce: &str| {
             h.clock.advance_us(after_us);
-            assert!(h.nt.send_cmd(vec!["1".into(), nonce.into(), "fsd.engage".into()]));
+            assert!(h.nt.send_cmd(vec!["1".into(), nonce.into(), "fsd.engage".into()], None));
             h.poll();
             let frames = h.t().sent_frames();
             let last = frames.iter().rfind(|fr| fr[0] != M::Int(-1)).unwrap();
@@ -544,7 +553,7 @@ mod tests {
         h.t().push_values(&[f(-1, 40_000, 2, probe[3].clone())]);
         h.poll();
         h.clock.advance_us(300_000);
-        assert!(h.nt.send_cmd(vec!["1".into(), "4".into(), "fsd.engage".into()]));
+        assert!(h.nt.send_cmd(vec!["1".into(), "4".into(), "fsd.engage".into()], None));
         h.poll();
         let sent: Vec<_> = h.t().sent_frames().into_iter().filter(|fr| fr[0] != M::Int(-1)).collect();
         assert_eq!(sent.len(), 1);
@@ -552,10 +561,24 @@ mod tests {
     }
 
     #[test]
+    fn a_command_past_its_time_is_dropped_before_it_is_stamped() {
+        let mut h = H::new();
+        h.connect();
+        let mut engage = |nonce: &str, send_by| {
+            assert!(h.nt.send_cmd(vec!["1".into(), nonce.into(), "fsd.engage".into()], Some(send_by)));
+            std::thread::sleep(Duration::from_millis(5));
+            h.poll();
+            h.t().sent_frames().iter().filter(|fr| fr[0] != M::Int(-1)).count()
+        };
+        assert_eq!(engage("2", Instant::now()), 0);
+        assert_eq!(engage("3", Instant::now() + Duration::from_secs(60)), 1);
+    }
+
+    #[test]
     fn read_only_refuses_commands() {
         let mut h = H::new();
         h.connect();
         h.nt.read_only = true;
-        assert!(!h.nt.send_cmd(vec!["1".into()]));
+        assert!(!h.nt.send_cmd(vec!["1".into()], None));
     }
 }

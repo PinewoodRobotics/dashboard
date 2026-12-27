@@ -7,7 +7,7 @@ use dash_core::nt::runner::Command;
 use gpui_kit::*;
 
 use super::home::button::Reported;
-use super::home_tests::{BUTTON, button, driving_live, touch};
+use super::home_tests::{BUTTON, button, driving_live, touch, touch_after};
 use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
 use crate::mock::Scenario;
@@ -62,6 +62,24 @@ fn each_tap_sends_one_engage_whatever_state_the_robot_is_in() {
         assert_eq!((&first[0][0], &first[0][2], first[0].len()), (&boot, &"fsd.engage".to_string(), 3));
         let nonce: i64 = first[0][1].parse().unwrap();
         assert_eq!(tap(&mut live), nonce + 1);
+    }
+}
+
+#[std::prelude::v1::test]
+fn a_tap_that_waited_out_a_hang_sends_nothing() {
+    for (ms, count) in [(50, 1), (300, 1), (600, 0), (1200, 0), (30_000, 0)] {
+        let mut live = driving_live(DriveState::Human);
+        touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(ms));
+        live.rig.ticks(20);
+        assert_eq!(sent(&live).len(), count, "{ms} ms");
+        if count == 0 {
+            reconnect(&mut live, None);
+            assert_eq!(sent(&live), [[""; 0]; 0]);
+            live.rig.change(|d| d.put_drive(DriveState::Fsd));
+            assert_eq!(button(&mut live.rig), (Reported::On, 1.0, CENTER), "the tap was not sent");
+            live.rig.change(|d| d.put_drive(DriveState::Human));
+        }
+        tap(&mut live);
     }
 }
 

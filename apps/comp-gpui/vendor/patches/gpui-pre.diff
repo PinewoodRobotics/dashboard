@@ -58,7 +58,7 @@ index acd2932..2f701ab 100644
              _ => {}
          }
 diff --git a/gpui-pre/src/interactive.rs b/gpui-pre/src/interactive.rs
-index cfb1410..4076319 100644
+index cfb1410..5eff1da 100644
 --- a/gpui-pre/src/interactive.rs
 +++ b/gpui-pre/src/interactive.rs
 @@ -110,11 +110,14 @@ pub struct TouchId(pub u64);
@@ -81,11 +81,31 @@ index cfb1410..4076319 100644
  #[derive(Clone, Debug, Default)]
  pub struct TouchEvent {
      /// Which touch this event belongs to.
-@@ -142,6 +145,7 @@ impl InputEvent for TouchEvent {
+@@ -142,6 +145,27 @@ impl InputEvent for TouchEvent {
          PlatformInput::Touch(self)
      }
  }
 +impl MouseEvent for TouchEvent {}
++
++thread_local! {
++    static INPUT_TIME: std::cell::Cell<Option<std::time::Instant>> =
++        const { std::cell::Cell::new(None) };
++}
++
++/// When the input event being dispatched happened, by the platform's clock, however long it then
++/// waited for this thread. `None` when the platform does not say, and outside input dispatch.
++pub fn input_time() -> Option<std::time::Instant> {
++    INPUT_TIME.get()
++}
++
++/// Platforms dispatch each input event through this, with the time since it happened.
++pub fn with_input_age<R>(age: Option<std::time::Duration>, dispatch: impl FnOnce() -> R) -> R {
++    let time = age.and_then(|age| std::time::Instant::now().checked_sub(age));
++    let outer = INPUT_TIME.replace(time);
++    let result = dispatch();
++    INPUT_TIME.set(outer);
++    result
++}
  
  /// A mouse down event from the platform
  #[derive(Clone, Debug, Default)]
