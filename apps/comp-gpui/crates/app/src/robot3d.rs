@@ -11,7 +11,7 @@ use dash_core::path_ahead::RouteAhead;
 use dash_core::playback::Alliance;
 use gpui_kit::*;
 use host::bridge3d::{Bridge3d, Launched};
-use host::godot::GodotConfig;
+use host::renderer::RendererConfig;
 use host::view3d::View3d;
 use protocol::{
     Bumpers, DriveMode, FieldPose, OtherRobot, ROBOTS_VERSION, RobotContact, Robots, Scene,
@@ -38,7 +38,7 @@ pub struct Renderer {
 
 /// Starts the renderer. It needs no GPUI, so it can load while the app does.
 pub fn launch() -> Option<Renderer> {
-    let config = GodotConfig::heads_up_from_env();
+    let config = RendererConfig::from_env();
     let (robot, field) = (config.robot_glb.display(), config.field_glb.display());
     eprintln!("comp-gpui: 3D models {robot} and {field}");
     let mut has_models = true;

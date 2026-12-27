@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::{HSTRING, Interface};
 
 /// A host-written texture shared by name, so --test-pattern exercises the same
-/// OpenSharedResourceByName path in GPUI that Godot's frames take.
+/// OpenSharedResourceByName path in GPUI that the renderer's frames take.
 pub struct TestPattern {
     context: ID3D11DeviceContext,
     texture: ID3D11Texture2D,
@@ -118,7 +118,7 @@ impl TestPattern {
             };
         }
         // GPUI samples this from its own device without a keyed mutex, so a frame can tear. That
-        // is acceptable for a test pattern; Godot's frames are fenced before the host sees them.
+        // is acceptable for a test pattern; the renderer's frames are fenced before the host sees them.
         unsafe {
             self.context.UpdateSubresource(
                 &self.texture,

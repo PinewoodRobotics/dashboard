@@ -56,8 +56,6 @@ impl Options {
                 "--log-camera" => options.log_camera = true,
                 "--debug-layer" => options.debug_layer = true,
                 "--step-hz" => options.step_hz = Some(value()?.parse()?),
-                // For Godot's robot camera. The one here takes no input.
-                "--no-idle-return" => {}
                 other => bail!("unknown argument {other}"),
             }
         }
@@ -87,7 +85,6 @@ mod tests {
             "/models/robot far.glb",
             "--field",
             "/models/field.glb",
-            "--no-idle-return",
             "--debug-layer",
         ])
         .unwrap();

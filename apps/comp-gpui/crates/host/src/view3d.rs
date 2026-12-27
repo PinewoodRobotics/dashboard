@@ -10,15 +10,15 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 use protocol::{Pointer, PointerKind, PointerPhase, Scene, ToHost, ToProducer};
 
-use crate::godot::ProducerLink;
 #[cfg(target_os = "macos")]
 use crate::iosurface;
 use crate::present;
 #[cfg(target_os = "macos")]
 use crate::present::Painted;
+use crate::renderer::ProducerLink;
 use crate::stats::{FpsCounter, Smoothed, fmt_ms};
 
-/// How long the element's size must hold still before Godot builds surfaces at the new size.
+/// How long the element's size must hold still before the renderer builds surfaces at the new size.
 /// Until then the previous generation is drawn cropped to cover the element.
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Chromium's WheelEvent delta per Cocoa line.
@@ -78,7 +78,7 @@ struct Shown {
     seq: u64,
 }
 
-/// One 3D view rendered by the shared Godot process: owns the surfaces of its current
+/// One 3D view rendered by the shared renderer process: owns the surfaces of its current
 /// generation, the frame on screen, and the pointer capture over its element.
 pub struct View3d {
     id: u32,
@@ -166,7 +166,7 @@ impl View3d {
         self.active
     }
 
-    /// Hidden views stop rendering in Godot and keep their last frame here.
+    /// Hidden views stop rendering and keep their last frame here.
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
@@ -188,7 +188,7 @@ impl View3d {
         self.opened = false;
     }
 
-    /// A new Godot process is up: it knows nothing of this view, so open it again at the
+    /// A new renderer process is up: it knows nothing of this view, so open it again at the
     /// current size. The last frame stays on screen until the new process sends one.
     pub fn on_connected(&mut self, pid: u32) {
         self.producer_pid = Some(pid);
@@ -372,7 +372,7 @@ impl View3d {
             .collect()
     }
 
-    /// Godot names each slot after its pid, this view, the generation and the slot
+    /// The renderer names each slot after its pid, this view, the generation and the slot
     /// index, which is what `ids` carries on Windows.
     #[cfg(windows)]
     fn slot_buffers(
@@ -385,7 +385,7 @@ impl View3d {
         use anyhow::Context as _;
         let pid = self
             .producer_pid
-            .context("surfaces arrived before Godot connected")?;
+            .context("surfaces arrived before the renderer connected")?;
         Ok(ids
             .iter()
             .map(|&slot| SharedTexture {
@@ -498,7 +498,7 @@ impl View3d {
                 }
             ),
             format!(
-                "godot cpu ms {}  tick wall ms {}",
+                "renderer cpu ms {}  tick wall ms {}",
                 fmt_ms(self.cpu_ms.get()),
                 fmt_ms(self.tick_ms.get())
             ),
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn a_buffer_is_tracked_until_neither_its_ring_nor_the_screen_holds_it() {
         use super::{FrameInfo, Ring, View3d};
-        use crate::{godot::ProducerLink, iosurface, present};
+        use crate::{iosurface, present, renderer::ProducerLink};
 
         let mut view = View3d::new(902, protocol::Scene::Cube, 60, ProducerLink::default());
         let surfaces = [(); 2].map(|_| iosurface::create_bgra_surface(4, 4).unwrap());
