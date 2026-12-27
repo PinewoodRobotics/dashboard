@@ -516,6 +516,7 @@ click, `input_time()` is when it happened by the platform's clock (`NSEvent.time
 
 ```sh
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
+cargo test -p gpui-pre-macos --lib events_age     # how long an NSEvent waited
 cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coordinates, any platform
 cargo test -p app --bin comp-gpui input::         # primary-touch routing, both windows, finger areas
 target/debug/comp-gpui --fixture=teleop --screen=touch --windowed --design-size \

@@ -717,3 +717,39 @@ diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
              window_state.lock().event_callback = Some(callback);
          }
      }
+@@ -4101,6 +4301,35 @@
+ mod tests {
+     use super::*;
+ 
++    fn event_stamped(timestamp: f64) -> Retained<AnyObject> {
++        unsafe {
++            msg_send![
++                class!(NSEvent),
++                mouseEventWithType: NSEventType::LeftMouseUp,
++                location: NSPoint::new(0.0, 0.0),
++                modifierFlags: 0 as NSUInteger,
++                timestamp: timestamp,
++                windowNumber: 0 as NSInteger,
++                context: ptr::null_mut::<AnyObject>(),
++                eventNumber: 0 as NSInteger,
++                clickCount: 1 as NSInteger,
++                pressure: 1.0f32
++            ]
++        }
++    }
++
++    #[test]
++    fn an_events_age_is_the_time_it_waited() {
++        autoreleasepool(|_| {
++            let now = NSProcessInfo::processInfo().systemUptime();
++            let age = |timestamp| event_age(Retained::as_ptr(&event_stamped(timestamp)).cast_mut());
++            let waited = age(now - 1.2).unwrap().as_secs_f64();
++            assert!((1.2..1.7).contains(&waited), "{waited}");
++            assert_eq!(age(now + 60.0), Some(Duration::ZERO));
++            assert_eq!(age(0.0), None);
++        });
++    }
++
+     #[test]
+     fn display_id_for_screen_handles_missing_metadata() {
+         assert_eq!(display_id_for_screen(ptr::null_mut::<AnyObject>()), None);
