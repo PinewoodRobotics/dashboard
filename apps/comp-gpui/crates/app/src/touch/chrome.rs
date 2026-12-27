@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use dash_core::dnd::{Zone, slot_center};
 
-use super::{LayoutState, TabId, TouchScreen, dnd, fade};
+use super::{LayoutState, TabId, TouchScreen, dnd};
 use crate::theme::{
     ACCENT, BORDER, DOCK_H, DOCK_TOP, ICON, ORANGE, TOUCH_DESIGN, TRAY_BG, WHITE, ZINC_400, u,
 };
@@ -98,7 +98,7 @@ pub fn dock(
             "dock-home",
             0.0,
             "dock/logo.svg",
-            fade::logo_color(&ts.app_tops),
+            WHITE,
             window,
             cx,
             LayoutState::go_home,
