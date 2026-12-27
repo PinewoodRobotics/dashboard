@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use dash_core::dash::command::CmdSink;
 use dash_core::dash::wire::{
-    self, Ack, AckResult, CAP_FSD, CAP_FSD_CMD, CAP_FSD_ENGAGE, Cmd, DashClock, DashFsd,
-    DashMotion, DashState, Drive, EndReason, FsdStatus, Hello, Period,
+    self, Ack, AckResult, CAP_FSD, CAP_FSD_CANCEL, CAP_FSD_CMD, CAP_FSD_ENGAGE, Cmd, DashClock,
+    DashFsd, DashMotion, DashState, Drive, EndReason, FsdStatus, Hello, Period,
 };
 use dash_core::dash::{Clock, DashModel, DriveState, Link, RobotView, Sample};
 use dash_core::nt;
@@ -80,9 +80,11 @@ pub struct MockRobot {
     pub options: Vec<String>,
     pub selected: String,
     pub answers: Answers,
-    inbox: Vec<(Vec<String>, Instant)>,
+    /// Each with its NT timestamp and when it arrived.
+    inbox: Vec<(Vec<String>, i64, Instant)>,
     seen: VecDeque<i64>,
     fsd: DashFsd,
+    fsd_since_us: i64,
     reports: i64,
     pub last_cmd: Option<Vec<String>>,
 }
@@ -91,13 +93,14 @@ impl MockRobot {
     fn new() -> Self {
         Self {
             boot_id: 123_456_789,
-            caps: CAP_FSD | CAP_FSD_CMD | CAP_FSD_ENGAGE,
+            caps: CAP_FSD | CAP_FSD_CMD | CAP_FSD_ENGAGE | CAP_FSD_CANCEL,
             options: base_autos(),
             selected: "Ball Shooter Left".into(),
             answers: Answers::Robot,
             inbox: Vec::new(),
             seen: VecDeque::new(),
             fsd: DashFsd::START,
+            fsd_since_us: 0,
             reports: 0,
             last_cmd: None,
         }
@@ -125,6 +128,9 @@ impl MockRobot {
         self.reports += 1;
         let stamp = at_us + self.reports;
         let was_fsd = self.fsd.status == FsdStatus::Driving;
+        if !was_fsd {
+            self.fsd_since_us = nt::Clock::real().now_us();
+        }
         self.fsd = match state.drive {
             Drive::Known(DriveState::Fsd) => DashFsd { status: FsdStatus::Driving, ..DashFsd::START },
             Drive::Known(DriveState::Human) if was_fsd => {
@@ -139,7 +145,7 @@ impl MockRobot {
         }
     }
 
-    fn result(&mut self, cmd: &Cmd, m: &mut DashModel, at_us: i64) -> AckResult {
+    fn result(&mut self, cmd: &Cmd, sent_us: i64, m: &mut DashModel, at_us: i64) -> AckResult {
         if cmd.boot_id != self.boot_id {
             return AckResult::WrongBootId;
         }
@@ -153,6 +159,7 @@ impl MockRobot {
         match cmd.name.as_str() {
             wire::AUTO_SELECT => self.select(&cmd.args, m.drive_state()),
             wire::FSD_ENGAGE if self.hello().caps().fsd_engage => self.engage(&cmd.args, m, at_us),
+            wire::FSD_CANCEL if self.hello().caps().fsd_cancel => self.cancel(&cmd.args, sent_us, m, at_us),
             _ => AckResult::UnknownCommand,
         }
     }
@@ -185,21 +192,35 @@ impl MockRobot {
         }
     }
 
+    fn cancel(&mut self, args: &[String], sent_us: i64, m: &mut DashModel, at_us: i64) -> AckResult {
+        if !args.is_empty() {
+            return AckResult::BadArguments;
+        }
+        if m.drive_state() == Some(DriveState::Fsd) {
+            if sent_us < self.fsd_since_us {
+                return AckResult::NotAllowed;
+            }
+            let is_red = m.robot().is_red;
+            self.report_drive(m, DashState { drive: Drive::Known(DriveState::Human), is_red }, at_us);
+        }
+        AckResult::Applied
+    }
+
     fn run(&mut self, m: &mut DashModel, at_us: i64) {
         if self.answers == Answers::Nothing {
             return;
         }
         let (due, waiting) = std::mem::take(&mut self.inbox)
             .into_iter()
-            .partition(|(_, at)| at.elapsed() >= ANSWER_AFTER);
+            .partition(|(_, _, at)| at.elapsed() >= ANSWER_AFTER);
         self.inbox = waiting;
-        for (value, _) in due {
+        for (value, sent_us, _) in due {
             let Some(cmd) = Cmd::decode(&value) else {
                 continue;
             };
             let result = match self.answers {
                 Answers::Always(code) => AckResult::from_wire(code),
-                _ => self.result(&cmd, m, at_us),
+                _ => self.result(&cmd, sent_us, m, at_us),
             };
             m.apply(Sample::AutoSelected(self.selected.clone()), at_us);
             m.apply(
@@ -215,8 +236,12 @@ impl MockRobot {
 
 impl CmdSink for MockRobot {
     fn send_cmd(&mut self, value: Vec<String>, _: Option<Instant>) -> bool {
+        self.send_cmd_as_of(value, i64::MAX)
+    }
+
+    fn send_cmd_as_of(&mut self, value: Vec<String>, stamp_us: i64) -> bool {
         if self.last_cmd.as_ref() != Some(&value) {
-            self.inbox.push((value.clone(), Instant::now()));
+            self.inbox.push((value.clone(), stamp_us, Instant::now()));
         }
         self.last_cmd = Some(value);
         true
@@ -327,6 +352,14 @@ impl MockData {
 
     pub fn now_us(&self) -> i64 {
         self.clock.now_us()
+    }
+
+    /// The robot's clock at `at`, on which its values and commands are stamped.
+    pub fn robot_us_at(&self, at: Instant) -> Option<i64> {
+        match &self.nt_link {
+            Some(nt) => nt.borrow().server_us_at(at),
+            None => Some(nt::Clock::real().us_at(at)),
+        }
     }
 
     /// Nothing about the live robot changes by the passing of time alone until it is heard from

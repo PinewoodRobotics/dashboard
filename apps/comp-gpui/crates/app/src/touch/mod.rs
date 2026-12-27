@@ -14,6 +14,8 @@ mod layers;
 mod press_tests;
 #[cfg(test)]
 mod redraw_tests;
+#[cfg(test)]
+mod stop_tests;
 mod settings_tab;
 mod shown;
 mod state;

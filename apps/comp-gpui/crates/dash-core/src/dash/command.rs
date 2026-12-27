@@ -1,6 +1,6 @@
 //! Dashboard to robot (section 11): every command is one `/dash/cmd` value with a nonce never used
-//! before in this run, published only while the link is live, never queued and never resent. A
-//! retry is a new command. ntcore drops a value equal to its topic's last one, so an identical
+//! before in this run, published only while the link is live, never queued and never resent, but
+//! for one `fsd.cancel` ([`super::fsd`]). A retry is a new command. ntcore drops a value equal to its topic's last one, so an identical
 //! resend would never reach the robot.
 
 use std::sync::Arc;
@@ -18,6 +18,11 @@ const NONCE_MAX: i64 = i32::MAX as i64;
 /// dropped.
 pub trait CmdSink {
     fn send_cmd(&mut self, value: Vec<String>, send_by: Option<Instant>) -> bool;
+
+    /// Sends the value with this NT server timestamp instead of the time it is sent.
+    fn send_cmd_as_of(&mut self, _value: Vec<String>, _stamp_us: i64) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +94,36 @@ impl Commander {
         if !model.is_live() {
             return Err(NotSent::NoLink);
         }
+        self.publish(model, name, args, now_us, |value| sink.send_cmd(value, send_by))
+    }
+
+    /// A command that counts as sent at `stamp_us` on the robot's clock. The link need not be
+    /// live, only connected: after a hang the robot's values may still wait inside the dashboard.
+    pub fn send_as_of(
+        &mut self,
+        sink: &mut dyn CmdSink,
+        model: &DashModel,
+        name: &str,
+        now_us: i64,
+        stamp_us: i64,
+    ) -> Result<Sent, NotSent> {
+        if !model.connected() {
+            return Err(NotSent::NoLink);
+        }
+        self.publish(model, name, &[], now_us, |value| sink.send_cmd_as_of(value, stamp_us))
+    }
+
+    fn publish(
+        &mut self,
+        model: &DashModel,
+        name: &str,
+        args: &[String],
+        now_us: i64,
+        put: impl FnOnce(Vec<String>) -> bool,
+    ) -> Result<Sent, NotSent> {
         let boot_id = model.hello().ok_or(NotSent::NoContract)?.boot_id;
         let nonce = self.take_nonce();
-        if !sink.send_cmd(wire::encode_cmd(boot_id, nonce, name, args), send_by) {
+        if !put(wire::encode_cmd(boot_id, nonce, name, args)) {
             return Err(NotSent::Refused);
         }
         Ok(Sent {

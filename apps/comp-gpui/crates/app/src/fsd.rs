@@ -91,6 +91,19 @@ impl FsdService {
         asked
     }
 
+    /// Asks the robot to stop driving itself, for a finger that went down at `pressed`, with the
+    /// nonce of the command.
+    pub fn cancel(&mut self, pressed: Instant, cx: &mut Context<Self>) -> Result<i64, FsdSendError> {
+        let asked = match self.data.read(cx).robot_us_at(pressed) {
+            Some(at) => self.put(cx, |c, sink, m, now| c.fsd_cancel(sink, m, at, now)),
+            None => Err(FsdSendError::NotSent(NotSent::NoLink)),
+        };
+        if let Err(why) = asked {
+            log(format_args!("fsd.cancel: not sent, {why:?}"));
+        }
+        asked
+    }
+
     /// Whether the robot took the command or has yet to answer it, as of the values received.
     pub fn not_refused(&mut self, nonce: i64, cx: &mut Context<Self>) -> bool {
         self.tick(cx);
@@ -116,6 +129,18 @@ impl FsdService {
             CommandStatus::RobotRestarted => "Robot restarted, tap again".into(),
             CommandStatus::Pending | CommandStatus::Applied => "Robot did not start".into(),
         }
+    }
+
+    /// Why the robot still drives itself after an `fsd.cancel`.
+    pub fn why_not_stopped(&self, status: CommandStatus) -> SharedString {
+        match status {
+            CommandStatus::Pending | CommandStatus::NoAnswer => "No answer, use trim wheel",
+            CommandStatus::RobotRestarted | CommandStatus::Refused(AckResult::WrongBootId) => {
+                "Robot restarted, tap again"
+            }
+            CommandStatus::Applied | CommandStatus::Refused(_) => "Not stopped, use trim wheel",
+        }
+        .into()
     }
 
     /// `None` when the button says "Not connected" already.
@@ -146,9 +171,25 @@ impl FsdService {
         if settled {
             cx.notify();
         }
+        let d = self.data.read(cx);
+        if self.commands.cancel_overdue(&d.dash, d.now_us()) {
+            let resent = self.put(cx, |c, sink, m, now| c.resend_cancel(sink, m, now));
+            log(format_args!("fsd.cancel: no answer yet, sent again: {}", resent.is_some()));
+        }
     }
 
     fn send<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut FsdCommands, &mut dyn CmdSink, &DashModel, i64) -> R,
+    ) -> R {
+        self.data.update(cx, |d, _| d.dash.step(d.now_us()));
+        self.put(cx, f)
+    }
+
+    /// [`Self::send`] by what the last values received said, however old they are by now: the
+    /// newer ones may still wait behind the tap that asks for this.
+    fn put<R>(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut FsdCommands, &mut dyn CmdSink, &DashModel, i64) -> R,
@@ -157,7 +198,6 @@ impl FsdService {
         let out = self.data.update(cx, |d, cx| {
             let now = d.now_us();
             d.stirred = Instant::now();
-            d.dash.step(now);
             let out = match d.nt_link.clone() {
                 Some(nt) => f(commands, &mut *nt.borrow_mut(), &d.dash, now),
                 None if d.replay.is_some() => f(commands, &mut NoRobot, &d.dash, now),

@@ -11,6 +11,7 @@ const TEXT: f32 = 40.0;
 const WEIGHT: u16 = 500;
 const LEAD: &str = "Start ";
 const DRIVING: &str = "Self Driving";
+const STOP: &str = "Stop Self Driving";
 const NOT_CONNECTED: &str = "Not connected";
 const LEAD_S: f32 = 0.3;
 const OUT_S: f32 = 0.09;
@@ -20,6 +21,7 @@ const IN_S: f32 = 0.16;
 pub enum Text {
     Start,
     Driving,
+    Stop,
     NotConnected,
     Reason(SharedString),
 }
@@ -28,6 +30,7 @@ impl Text {
     fn body(&self) -> SharedString {
         match self {
             Self::Start | Self::Driving => DRIVING.into(),
+            Self::Stop => STOP.into(),
             Self::NotConnected => NOT_CONNECTED.into(),
             Self::Reason(why) => why.clone(),
         }

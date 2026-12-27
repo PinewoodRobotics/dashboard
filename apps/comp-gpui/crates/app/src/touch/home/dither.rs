@@ -9,11 +9,14 @@ pub const CELL: f32 = 4.0;
 
 const GRAY: [Rgba; 6] =
     [hex(0x25272c), hex(0x2e3137), hex(0x383b42), hex(0x43474f), hex(0x555963), hex(0x6a6f7a)];
-const BLUE: [Rgba; 4] = [hex(0x1260e6), hex(0x1a73ff), hex(0x2f80ff), hex(0x458dff)];
-/// The drifting gradient runs through this many shades. The grays above them are for presses.
-const SHADES: usize = BLUE.len();
+const BLUE: [Rgba; 5] = [hex(0x0c48b4), hex(0x1260e6), hex(0x1a73ff), hex(0x2f80ff), hex(0x458dff)];
+/// The drifting gradient runs through this many shades. The grays above them and the blue below
+/// them are for presses.
+const SHADES: usize = 4;
+const DEEP: usize = BLUE.len() - SHADES;
 const COLORS: [Rgba; GRAY.len() + BLUE.len()] = [
     GRAY[0], GRAY[1], GRAY[2], GRAY[3], GRAY[4], GRAY[5], BLUE[0], BLUE[1], BLUE[2], BLUE[3],
+    BLUE[4],
 ];
 
 /// How wide the edge of the growing blue is dithered, and its bright rim, in blocks.
@@ -77,16 +80,18 @@ impl Grid {
     }
 }
 
-/// A finger's mark on the gray, which spreads like the blue does.
+/// A finger's mark on the gray or on the blue, which spreads like the blue does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Press {
     /// In design pixels of the button, as `Look::from`.
     pub from: Point<f32>,
     /// How far the edge is out, in blocks.
     pub front: f32,
-    /// In shades of gray.
+    /// In shades, lighter on the gray and darker on the blue.
     pub lift: f32,
+    /// Lighter on both.
     pub ring: f32,
+    pub on_blue: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +102,8 @@ pub struct Look {
     /// How far the blue has grown, 0 to 1, from this point of the button in design pixels.
     pub grown: f32,
     pub from: Point<f32>,
+    /// The blue goes as the gray spreads from that point.
+    pub receding: bool,
     pub presses: Vec<Press>,
     /// How far the gray has gone dark for want of a robot, 0 to 1.
     pub dim: f32,
@@ -151,7 +158,9 @@ impl Press {
         let behind = self.front - away - (1.0 - threshold) * PRESS_EDGE;
         match behind {
             ..0.0 => 0.0,
+            ..RIM if self.on_blue => 2.0 * self.ring,
             ..RIM => self.lift + self.ring,
+            _ if self.on_blue => -self.lift,
             _ => self.lift,
         }
     }
@@ -160,7 +169,8 @@ impl Press {
 /// The color of every block, row by row, as indices into `COLORS`.
 pub fn picture(look: &Look, grid: &Grid) -> Vec<u8> {
     let center = blocks(look.from);
-    let front = (look.grown * (grid.reach(center) + EDGE + QUIET) - QUIET).max(0.0);
+    let spread = if look.receding { 1.0 - look.grown } else { look.grown };
+    let front = (spread * (grid.reach(center) + EDGE + QUIET) - QUIET).max(0.0);
     let ahead = front + (front * 0.4).min(AHEAD);
     let presses: Vec<(Point<f32>, Press)> = look.presses.iter().map(|p| (blocks(p.from), *p)).collect();
     let (gray, blue) = (Wave::new(grid, look.gray_at), Wave::new(grid, look.blue_at));
@@ -169,14 +179,30 @@ pub fn picture(look: &Look, grid: &Grid) -> Vec<u8> {
         let threshold = 0.06 + 0.88 * (f32::from(BAYER[row % 8][col % 8]) + 0.5) / 64.0;
         let from = |p: Point<f32>| (grid.middle(col) - p.x).hypot(grid.middle(row) - p.y);
         let shade = |value: f32, shades: usize| ((value + threshold).max(0.0) as usize).min(shades - 1);
-        let blue_shade = || GRAY.len() + shade(blue.at(col, row) * (SHADES - 1) as f32, SHADES);
+        let pressed = |on_blue: bool| {
+            let marks = presses.iter().filter(|(_, press)| press.on_blue == on_blue);
+            let marks = marks.map(|(at, press)| press.at(from(*at), threshold));
+            marks.fold(0.0, |most: f32, mark| if mark.abs() > most.abs() { mark } else { most })
+        };
+        let blue_shade = || {
+            let value = DEEP as f32 + blue.at(col, row) * (SHADES - 1) as f32 + pressed(true);
+            GRAY.len() + shade(value, BLUE.len())
+        };
         if look.grown >= 1.0 {
             return blue_shade();
         }
-        let mut lift = presses.iter().map(|(at, press)| press.at(from(*at), threshold)).fold(0.0, f32::max);
-        if look.grown > 0.0 {
-            let away = from(center);
-            let behind = front - away - threshold * EDGE;
+        let mut lift = pressed(false);
+        let away = from(center);
+        let behind = front - away - threshold * EDGE;
+        if look.receding && look.grown > 0.0 {
+            if behind < -RIM.min(front) {
+                return blue_shade();
+            }
+            if behind < 0.0 {
+                return COLORS.len() - 1;
+            }
+            lift = lift.max(AHEAD_LIFT * (1.0 - smooth(behind / AHEAD_EDGE)));
+        } else if look.grown > 0.0 {
             if behind >= RIM {
                 return blue_shade();
             }
@@ -228,11 +254,11 @@ mod tests {
     }
 
     fn look(grown: f32, from: Point<f32>) -> Look {
-        Look { gray_at: 3.0, blue_at: 5.0, grown, from, presses: Vec::new(), dim: 0.0 }
+        Look { gray_at: 3.0, blue_at: 5.0, grown, from, receding: false, presses: Vec::new(), dim: 0.0 }
     }
 
     fn pressed(grown: f32, front: f32) -> Look {
-        let press = Press { from: FINGER, front, lift: 1.5, ring: 1.0 };
+        let press = Press { from: FINGER, front, lift: 1.5, ring: 1.0, on_blue: false };
         Look { presses: vec![press], ..look(grown, FINGER) }
     }
 
@@ -279,6 +305,34 @@ mod tests {
         let away = |i: usize| ((i % 160) as f32 + 0.5 - 25.0).hypot((i / 160) as f32 + 0.5 - 7.5);
         assert!(lit.clone().count() > 700);
         assert!(lit.clone().all(|(i, (a, b))| a > b && away(i) < 38.0));
+    }
+
+    #[test]
+    fn the_gray_spreads_from_the_finger_until_no_blue_is_left() {
+        let receding = |grown: f32| picture(&Look { receding: true, ..look(grown, FINGER) }, &grid());
+        assert_eq!(receding(1.0), picture(&look(1.0, FINGER), &grid()));
+        assert_eq!(receding(0.0), picture(&look(0.0, FINGER), &grid()));
+        let mut before = blue(&receding(1.0));
+        for step in (0..20).rev() {
+            let cells = blue(&receding(step as f32 / 20.0));
+            assert!(cells.iter().all(|c| before.contains(c)), "at {step}");
+            before = cells;
+        }
+        let half = blue(&receding(0.5));
+        assert!(half.contains(&(150, 13)) && !half.contains(&(25, 7)));
+    }
+
+    #[test]
+    fn a_press_on_the_blue_stays_blue_and_marks_only_around_the_finger() {
+        let press = Press { from: FINGER, front: 38.0, lift: 1.5, ring: 1.0, on_blue: true };
+        let marked = |grown| picture(&Look { presses: vec![press], ..look(grown, FINGER) }, &grid());
+        assert_eq!(marked(0.0), picture(&look(0.0, FINGER), &grid()));
+        let (still, pressed) = (picture(&look(1.0, FINGER), &grid()), marked(1.0));
+        assert_eq!(blue(&pressed).len(), 160 * 26);
+        let changed = pressed.iter().zip(&still).enumerate().filter(|(_, (a, b))| a != b);
+        let away = |i: usize| ((i % 160) as f32 + 0.5 - 25.0).hypot((i / 160) as f32 + 0.5 - 7.5);
+        assert!(changed.clone().count() > 700);
+        assert!(changed.clone().all(|(i, _)| away(i) < 38.0));
     }
 
     #[test]

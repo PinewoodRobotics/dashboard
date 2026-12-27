@@ -12,10 +12,10 @@ use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
 use crate::mock::Scenario;
 
-const TAPPED: Point<f32> = Point { x: 100.0, y: 30.0 };
-const CENTER: Point<f32> = Point { x: 320.0, y: 52.0 };
+pub(super) const TAPPED: Point<f32> = Point { x: 100.0, y: 30.0 };
+pub(super) const CENTER: Point<f32> = Point { x: 320.0, y: 52.0 };
 
-fn sent(live: &Live) -> Vec<Vec<String>> {
+pub(super) fn sent(live: &Live) -> Vec<Vec<String>> {
     live.cmds
         .try_iter()
         .filter_map(|c| match c {
@@ -26,7 +26,7 @@ fn sent(live: &Live) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn tap(live: &mut Live) -> i64 {
+pub(super) fn tap(live: &mut Live) -> i64 {
     touch(&mut live.rig, &[BUTTON]);
     match &sent(live)[..] {
         [cmd] => cmd[1].parse().unwrap(),
@@ -34,11 +34,11 @@ fn tap(live: &mut Live) -> i64 {
     }
 }
 
-fn ack(live: &mut Live, nonce: i64, result: AckResult) {
+pub(super) fn ack(live: &mut Live, nonce: i64, result: AckResult) {
     live.rig.change(|d| d.put(Sample::Ack(Ack { nonce, result })));
 }
 
-fn reconnect(live: &mut Live, repeated: Option<Ack>) {
+pub(super) fn reconnect(live: &mut Live, repeated: Option<Ack>) {
     live.rig.change(|d| d.dash.set_connected(false));
     live.rig.ticks(5);
     live.rig.change(|d| {
@@ -84,8 +84,12 @@ fn a_tap_that_waited_out_a_hang_sends_nothing() {
 }
 
 #[std::prelude::v1::test]
-fn a_tap_while_it_drives_itself_sends_nothing() {
+fn a_tap_while_it_drives_itself_sends_nothing_to_a_robot_that_takes_no_stop() {
     let mut live = driving_live(DriveState::Fsd);
+    live.rig.change(|d| {
+        d.robot.caps = 63;
+        d.put(Sample::Hello(d.robot.hello()));
+    });
     touch(&mut live.rig, &[BUTTON]);
     assert_eq!(sent(&live), [[""; 0]; 0]);
 }

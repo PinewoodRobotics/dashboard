@@ -35,6 +35,11 @@ impl Clock {
         }
     }
 
+    /// What it read at `at`.
+    pub fn us_at(&self, at: Instant) -> i64 {
+        self.now_us() - at.elapsed().as_micros() as i64
+    }
+
     pub fn advance_us(&self, us: i64) {
         self.manual
             .as_ref()
