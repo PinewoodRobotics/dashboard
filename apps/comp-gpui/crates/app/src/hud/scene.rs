@@ -183,6 +183,9 @@ fn pointer_phase(phase: Phase) -> PointerPhase {
 #[cfg(test)]
 mod tests {
     use dash_core::dash::command::Commander;
+    use dash_core::dash::fsd::{FsdAvailability, FsdCommandKind, availability};
+    use dash_core::dash::model::Sample;
+    use dash_core::dash::wire::{CAP_FSD, CAP_FSD_CMD, DashFsd};
     use gpui_kit::{
         AppContext, MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, TouchEvent,
         TouchId, TouchPhase, point, px,
@@ -219,7 +222,17 @@ mod tests {
         let data = cx.update(|cx| {
             gpui_kit::base::init(cx);
             crate::input::init(cx);
-            let data = cx.new(|_| MockData::new(Scenario::Fsd));
+            let data = cx.new(|_| {
+                let mut data = MockData::new(Scenario::Fsd);
+                data.robot.caps = CAP_FSD | CAP_FSD_CMD;
+                data.put(Sample::Hello(data.robot.hello()));
+                data.put(Sample::Fsd(DashFsd::START));
+                assert_eq!(
+                    availability(&data.dash, FsdCommandKind::Goto),
+                    FsdAvailability::Available
+                );
+                data
+            });
             crate::fsd::init(data.clone(), Commander::from_time(), cx);
             data
         });
