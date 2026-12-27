@@ -58,6 +58,23 @@ pub fn launch() -> Option<Renderer> {
     })
 }
 
+#[cfg(test)]
+impl Renderer {
+    pub fn that_never_starts() -> Self {
+        let config = RendererConfig {
+            binary: "no-such-renderer".into(),
+            robot_glb: Default::default(),
+            robot_far_glb: None,
+            field_glb: Default::default(),
+            extra_args: Vec::new(),
+        };
+        Self {
+            launched: Launched::start(config).unwrap(),
+            has_models: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 enum PathSource {
     #[default]

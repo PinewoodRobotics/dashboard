@@ -73,7 +73,7 @@ pub struct MockRobot {
     pub answers: bool,
     inbox: Vec<(Vec<String>, Instant)>,
     applied: VecDeque<i64>,
-    last_cmd: Option<Vec<String>>,
+    pub last_cmd: Option<Vec<String>>,
 }
 
 impl MockRobot {
