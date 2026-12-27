@@ -484,6 +484,37 @@ mod tests {
         assert_eq!(t.state(), TransportState::Closed);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn closing_from_our_side_keeps_no_handles() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessHandleCount(process: *mut std::ffi::c_void, count: *mut u32) -> i32;
+        }
+        let handles = || {
+            let mut n = 0;
+            assert_ne!(unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) }, 0);
+            i64::from(n)
+        };
+        let reconnect = || {
+            let (mut t, mut server) = connected();
+            t.close(1000);
+            assert!(matches!(server.read().unwrap(), Message::Close(_)));
+        };
+        reconnect();
+        let before = handles();
+        for _ in 0..60 {
+            reconnect();
+        }
+        let start = Instant::now();
+        while handles() - before >= 30 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let kept = handles() - before;
+        assert!(kept < 30, "{kept} more handles after 60 connections");
+    }
+
     #[test]
     fn close_does_not_wait_for_a_hung_connect() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
