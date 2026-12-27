@@ -153,13 +153,49 @@ fn a_lost_or_stale_robot_is_never_blue() {
 fn the_home_screen_follows_the_robot_and_rests_under_an_app() {
     let mut rig = home(Scenario::Teleop);
     let before = rig.draws();
-    rig.drive_around(10);
-    assert!(rig.draws() >= before + 10);
+    for i in 0..10 {
+        rig.change(|d| d.put(Sample::Motion(at(2.0 + 0.05 * i as f32, 3.0))));
+        display_frame(&mut rig);
+    }
+    assert!(rig.draws() >= before + 9);
 
     let mut rig = Rig::new(Scenario::Fsd, Some(TabId::Howard), SettingsPage::Connection);
     let before = rig.draws();
     rig.drive_around(60);
     assert_eq!(rig.draws(), before, "neither the field nor the button moves under an app");
+}
+
+/// Runs what waits for the display's next frame, 1/60 s after the last, and counts it.
+fn display_frame(rig: &mut Rig) -> usize {
+    std::thread::sleep(std::time::Duration::from_millis(13));
+    let ran = rig.touch.update(&mut rig.cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap();
+    rig.cx.run_until_parked();
+    ran
+}
+
+#[std::prelude::v1::test]
+fn while_the_robot_moves_only_the_display_draws_it_and_once_a_frame() {
+    let mut rig = home(Scenario::Teleop);
+    let mut x = 2.0;
+    let mut drive = |rig: &mut Rig| {
+        x += 0.02;
+        rig.change(|d| d.put(Sample::Motion(at(x, 3.0))));
+    };
+    drive(&mut rig);
+    for _ in 0..30 {
+        let before = rig.draws();
+        drive(&mut rig);
+        drive(&mut rig);
+        assert_eq!(rig.draws(), before, "robot values alone");
+        assert_eq!(display_frame(&mut rig), 1, "frames asked for add up");
+        assert_eq!(rig.draws(), before + 1);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    display_frame(&mut rig);
+    assert_eq!(display_frame(&mut rig), 0, "a resting robot asks for no frames");
+    let before = rig.draws();
+    drive(&mut rig);
+    assert_eq!(rig.draws(), before + 1, "the first move after a rest is drawn at once");
 }
 
 #[std::prelude::v1::test]

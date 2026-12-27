@@ -1,7 +1,9 @@
 //! The field from above with the blue wall at the top, and what the robot reports on it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -10,7 +12,7 @@ use dash_core::dash::{DriveState, PathShown, TrackedRobot};
 use dash_core::field::frame::{FIELD_LENGTH_M, FIELD_WIDTH_M};
 use gpui_kit::*;
 
-use super::PANEL;
+use super::{PANEL, picture};
 use crate::mock::MockData;
 use crate::theme::{ACCENT, WHITE, alpha, hex};
 use crate::widgets::dpx;
@@ -45,19 +47,6 @@ const LEAST_FRAME: Duration = Duration::from_millis(12);
 /// Smaller moves are not worth a frame.
 const STEP_PX: f32 = 0.25;
 const STEP_RAD: f32 = 0.005;
-
-static PICTURE: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
-    let bytes = include_bytes!("../../../assets/field/top.png");
-    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
-    for pixel in picture.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
-});
-
-pub fn prepare() {
-    std::thread::spawn(|| PICTURE.is_some());
-}
 
 /// Field meters, blue origin, to design pixels in the panel. Looking down with the blue wall at
 /// the top, x runs down the screen and y to the right.
@@ -184,14 +173,51 @@ pub struct FieldView {
     pub shown: Shown,
     visible: bool,
     moved: Option<Instant>,
+    frame_asked: bool,
+    picture: Rc<RefCell<Picture>>,
+}
+
+#[derive(Default)]
+struct Picture {
+    drawn: Option<Arc<RenderImage>>,
+    resizing: Option<Task<()>>,
+}
+
+impl Picture {
+    fn paint(this: &Rc<RefCell<Self>>, panel: Bounds<Pixels>, view: EntityId, window: &mut Window, cx: &mut App) {
+        let scale = window.scale_factor();
+        let pixel = |v: Pixels| (f32::from(v) * scale - 0.5).ceil();
+        let width = (pixel(panel.right()) - pixel(panel.left())) as u32;
+        let size = picture::size_for(width, (pixel(panel.bottom()) - pixel(panel.top())) as u32);
+        let Some(picture) = picture::drawn(size) else { return };
+        let mut held = this.borrow_mut();
+        if picture::size_of(&picture) != size && held.resizing.is_none() {
+            let resized = cx.background_spawn(async move { picture::resize(size) });
+            let this = this.clone();
+            held.resizing = Some(cx.spawn(async move |cx| {
+                resized.await;
+                this.borrow_mut().resizing = None;
+                cx.update(|cx| cx.notify(view));
+            }));
+        }
+        let _ = window.paint_image(panel, panel, Corners::default(), picture.clone(), 0, false);
+        if let Some(old) = held.drawn.replace(picture.clone()).filter(|old| old.id != picture.id) {
+            let _ = window.drop_image(old);
+        }
+    }
 }
 
 impl FieldView {
     pub fn new(data: Entity<MockData>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&data, |this, _, cx| this.follow(cx)).detach();
+        cx.observe(&data, |this, _, cx| {
+            if !this.moving() {
+                this.follow(cx);
+            }
+        })
+        .detach();
         let mut placed = Placed::default();
         let shown = Shown::of(data.read(cx), &mut placed);
-        Self { data, placed, shown, visible: true, moved: None }
+        Self { data, placed, shown, visible: true, moved: None, frame_asked: false, picture: Rc::default() }
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -211,23 +237,27 @@ impl FieldView {
         }
     }
 
+    /// The display's frames move the field now, not the robot's values.
+    pub fn moving(&self) -> bool {
+        self.visible && self.frame_asked && self.moved.is_some_and(|at| at.elapsed() <= RESTING_AFTER)
+    }
+
     /// Robot values come at 50 Hz. While something moves, every frame of the display shows where
     /// it is by then.
-    fn follow_frames(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.visible || self.moved.is_none_or(|at| at.elapsed() > RESTING_AFTER) {
+    fn follow_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = self.moved.is_some_and(|at| at.elapsed() <= RESTING_AFTER);
+        if self.frame_asked || !self.visible || !moved {
             return;
         }
+        self.frame_asked = true;
         cx.on_next_frame(window, |this, window, cx| {
+            this.frame_asked = false;
             if this.moved.is_some_and(|at| at.elapsed() >= LEAST_FRAME) {
                 this.data.update(cx, |d, _| {
                     let now = d.now_us();
                     d.dash.step(now);
                 });
-                let before = this.moved;
                 this.follow(cx);
-                if this.moved != before {
-                    return;
-                }
             }
             this.follow_frames(window, cx);
         });
@@ -237,8 +267,12 @@ impl FieldView {
 impl Render for FieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_frames(window, cx);
-        let shown = self.shown.clone();
-        canvas(|_, _, _| {}, move |panel, _, window, _| paint(&shown, panel, window)).size_full()
+        let (shown, picture, view) = (self.shown.clone(), self.picture.clone(), cx.entity_id());
+        let paint = move |panel, _, window: &mut Window, cx: &mut App| {
+            Picture::paint(&picture, panel, view, window, cx);
+            paint(&shown, panel, window, cx);
+        };
+        canvas(|_, _, _| {}, paint).size_full()
     }
 }
 
@@ -254,16 +288,23 @@ impl Pen {
         self.origin + point(self.scale * p.x, self.scale * p.y)
     }
 
-    fn fill(&self, outline: &[Point<f32>], color: Rgba, window: &mut Window) {
-        let mut path = PathBuilder::fill();
-        path.add_polygon(&outline.iter().map(|p| self.at(*p)).collect::<Vec<_>>(), true);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
+    fn turned(&self, shape: &Shape, at: Point<f32>, heading: f32, color: Rgba, window: &mut Window, cx: &App) {
+        let device = window.scale_factor();
+        let side = 2.0 * shape.reach * f32::from(self.scale) * device;
+        let pixels = side.ceil().max(1.0);
+        let center = self.at(at).map(|v| f32::from(v) * device);
+        let corner = center.map(|v| (v - pixels * 0.5).round());
+        let turned = TransformationMatrix::unit()
+            .translate(center.map(ScaledPixels::from))
+            .rotate(radians(-heading))
+            .scale(size(side / pixels, side / pixels))
+            .translate(corner.map(|v| ScaledPixels::from(-(v + pixels * 0.5))));
+        let bounds = Bounds::new(corner, size(pixels, pixels)).map(|v| px(v / device));
+        let _ = window.paint_svg(bounds, shape.name.clone(), Some(shape.svg.as_bytes()), turned, color.into(), cx);
     }
 
     /// A smooth line through every point.
-    fn stroke(&self, line: &[Point<f32>], color: Background, width: f32, window: &mut Window) {
+    fn stroke(&self, line: &[Point<f32>], color: Background, width: f32, panel: Bounds<Pixels>, window: &mut Window) {
         let mut path = PathBuilder::stroke(self.scale * width);
         path.move_to(self.at(line[0]));
         let last = line.len() - 1;
@@ -276,36 +317,73 @@ impl Pen {
             let arriving = toward(to, from, line[(i + 2).min(last)], -1.0 / 6.0);
             path.cubic_bezier_to(self.at(to), leaving, arriving);
         }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
+        let Ok(path) = path.build() else { return };
+        // Paths whose draw orders have anything else between them each redraw the whole window
+        // into another texture. A layer over all of the window takes an order of its own.
+        let all = Bounds::new(Point::default(), window.viewport_size());
+        window.paint_layer(all, |window| {
+            window.with_content_mask(Some(ContentMask { bounds: panel }), |window| window.paint_path(path, color));
+        });
+    }
+}
+
+/// A shape in design pixels around its center, drawn facing down. Turning a sprite of it costs
+/// far less than a path, which redraws the whole window into another texture.
+struct Shape {
+    name: SharedString,
+    svg: String,
+    reach: f32,
+}
+
+impl Shape {
+    fn new(name: &'static str, reach: f32, inside: &str) -> Self {
+        // 64 because the renderer divides by it and multiplies again: a number that is no power of
+        // two can fall just short and lose a pixel, which moves and shrinks the sprite.
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="{1} {1} {0} {0}">{inside}</svg>"#,
+            2.0 * reach,
+            -reach,
+        );
+        Self { name: name.into(), svg, reach }
+    }
+
+    fn square(name: &'static str, half: f32, corner: f32) -> Self {
+        let inside = format!(r#"<rect x="{0}" y="{0}" width="{1}" height="{1}" rx="{corner}"/>"#, -half, 2.0 * half);
+        Self::new(name, half * SQRT_2, &inside)
+    }
+
+    fn wedge(name: &'static str, half: f32) -> Self {
+        let tip = |turn: f32, reach: f32| {
+            let d = direction(turn);
+            format!("{},{}", d.x * half * reach, d.y * half * reach)
+        };
+        let back = PI - FRAC_PI_4;
+        let points = [tip(0.0, 0.62), tip(back, 0.5), tip(-back, 0.5)].join(" ");
+        Self::new(name, half, &format!(r#"<polygon points="{points}"/>"#))
+    }
+}
+
+struct RobotShapes {
+    bumper: Shape,
+    body: Shape,
+    wedge: Shape,
+}
+
+impl RobotShapes {
+    fn new(names: [&'static str; 3], half_m: f32) -> Self {
+        let (half, corner) = (half_m * PX_PER_M as f32, CORNER_M * PX_PER_M as f32);
+        Self {
+            bumper: Shape::square(names[0], half, corner),
+            body: Shape::square(names[1], half - BUMPER_PX, corner - 2.0),
+            wedge: Shape::wedge(names[2], half),
         }
     }
 }
 
-/// A square with rounded corners, turned to a field heading.
-fn square(at: Point<f32>, half: f32, corner: f32, heading: f32) -> Vec<Point<f32>> {
-    const AROUND: usize = 6;
-    let (ahead, inner) = (direction(heading), half - corner);
-    let turned = |x: f32, y: f32| point(at.x + ahead.x * x + ahead.y * y, at.y + ahead.y * x - ahead.x * y);
-    let corners = [(inner, inner), (-inner, inner), (-inner, -inner), (inner, -inner)];
-    let mut outline = Vec::with_capacity(4 * (AROUND + 1));
-    for (i, (x, y)) in corners.into_iter().enumerate() {
-        for step in 0..=AROUND {
-            let a = FRAC_PI_2 * (i as f32 + step as f32 / AROUND as f32);
-            outline.push(turned(x + corner * a.cos(), y + corner * a.sin()));
-        }
-    }
-    outline
-}
-
-fn wedge(at: Point<f32>, half: f32, heading: f32) -> [Point<f32>; 3] {
-    let tip = |turn: f32, reach: f32| {
-        let d = direction(heading + turn);
-        point(at.x + d.x * half * reach, at.y + d.y * half * reach)
-    };
-    let back = PI - FRAC_PI_4;
-    [tip(0.0, 0.62), tip(back, 0.5), tip(-back, 0.5)]
-}
+static US: LazyLock<RobotShapes> =
+    LazyLock::new(|| RobotShapes::new(["field/us-bumper", "field/us-body", "field/us-wedge"], ROBOT_HALF_M));
+static OTHER: LazyLock<RobotShapes> =
+    LazyLock::new(|| RobotShapes::new(["field/other-bumper", "field/other-body", "field/other-wedge"], OTHER_HALF_M));
 
 /// Where the path starts to fade out: its solid points and its fading ones, which share one.
 fn split_path(path: &[Point<f32>]) -> (Vec<Point<f32>>, Vec<Point<f32>>) {
@@ -329,9 +407,16 @@ fn split_path(path: &[Point<f32>]) -> (Vec<Point<f32>>, Vec<Point<f32>>) {
     (path.to_vec(), Vec::new())
 }
 
-fn paint_path(path: &[Point<f32>], color: Rgba, width: f32, pen: Pen, window: &mut Window) {
+fn paint_path(
+    path: &[Point<f32>],
+    color: Rgba,
+    width: f32,
+    pen: Pen,
+    panel: Bounds<Pixels>,
+    window: &mut Window,
+) {
     let (near, far) = split_path(path);
-    pen.stroke(&near, color.into(), width, window);
+    pen.stroke(&near, color.into(), width, panel, window);
     let (Some(a), Some(b)) = (far.first(), far.last()) else {
         return;
     };
@@ -341,10 +426,10 @@ fn paint_path(path: &[Point<f32>], color: Rgba, width: f32, pen: Pen, window: &m
         linear_color_stop(color, 0.0),
         linear_color_stop(alpha(color, 0.0), 1.0),
     );
-    pen.stroke(&far, fade, width, window);
+    pen.stroke(&far, fade, width, panel, window);
 }
 
-fn paint_other(o: &Other, pen: Pen, window: &mut Window) {
+fn paint_other(o: &Other, pen: Pen, window: &mut Window, cx: &App) {
     let half = OTHER_HALF_M * PX_PER_M as f32;
     let around = |reach: f32| {
         Bounds::centered_at(pen.at(o.at), size(pen.scale * (2.0 * reach), pen.scale * (2.0 * reach)))
@@ -369,44 +454,37 @@ fn paint_other(o: &Other, pen: Pen, window: &mut Window) {
             BorderStyle::Solid,
         )),
         Some(heading) => {
-            let corner = CORNER_M * PX_PER_M as f32;
-            pen.fill(&square(o.at, half, corner, heading), rim, window);
-            pen.fill(&square(o.at, half - BUMPER_PX, corner - 2.0, heading), body, window);
-            pen.fill(&wedge(o.at, half, heading), rim, window);
+            pen.turned(&OTHER.bumper, o.at, heading, rim, window, cx);
+            pen.turned(&OTHER.body, o.at, heading, body, window, cx);
+            pen.turned(&OTHER.wedge, o.at, heading, rim, window, cx);
         }
     }
 }
 
-fn paint_us(us: &Us, pen: Pen, window: &mut Window) {
-    let half = ROBOT_HALF_M * PX_PER_M as f32;
-    let corner = CORNER_M * PX_PER_M as f32;
+fn paint_us(us: &Us, pen: Pen, window: &mut Window, cx: &App) {
     let (bumper, front) = if us.live {
         (ACCENT, WHITE)
     } else {
         (alpha(GRAY, 0.55), alpha(GRAY, 0.55))
     };
-    let inner = square(us.at, half - BUMPER_PX, corner - 2.0, us.heading);
-    pen.fill(&square(us.at, half, corner, us.heading), bumper, window);
-    pen.fill(&inner, BODY, window);
-    pen.fill(&wedge(us.at, half, us.heading), front, window);
+    pen.turned(&US.bumper, us.at, us.heading, bumper, window, cx);
+    pen.turned(&US.body, us.at, us.heading, BODY, window, cx);
+    pen.turned(&US.wedge, us.at, us.heading, front, window, cx);
 }
 
-fn paint(shown: &Shown, panel: Bounds<Pixels>, window: &mut Window) {
+fn paint(shown: &Shown, panel: Bounds<Pixels>, window: &mut Window, cx: &App) {
     let pen = Pen { origin: panel.origin, scale: dpx(window, 1.0) };
+    if shown.path.len() >= 2 {
+        let color = if shown.self_driving { PATH_BLUE } else { PATH_GRAY };
+        paint_path(&shown.path, PATH_CASING, PATH_PX + 5.0, pen, panel, window);
+        paint_path(&shown.path, color, PATH_PX, pen, panel, window);
+    }
     window.with_content_mask(Some(ContentMask { bounds: panel }), |window| {
-        if let Some(picture) = &*PICTURE {
-            let _ = window.paint_image(panel, panel, Corners::default(), picture.clone(), 0, false);
-        }
-        if shown.path.len() >= 2 {
-            let color = if shown.self_driving { PATH_BLUE } else { PATH_GRAY };
-            paint_path(&shown.path, PATH_CASING, PATH_PX + 5.0, pen, window);
-            paint_path(&shown.path, color, PATH_PX, pen, window);
-        }
         for o in &shown.others {
-            paint_other(o, pen, window);
+            paint_other(o, pen, window, cx);
         }
         if let Some(us) = &shown.us {
-            paint_us(us, pen, window);
+            paint_us(us, pen, window, cx);
         }
     });
 }
@@ -415,6 +493,8 @@ fn paint(shown: &Shown, panel: Bounds<Pixels>, window: &mut Window) {
 mod tests {
     use dash_core::dash::Sample;
     use dash_core::dash::wire::{DashMotion, DashRobot};
+
+    use std::f32::consts::FRAC_PI_2;
 
     use super::*;
     use crate::mock::Scenario;

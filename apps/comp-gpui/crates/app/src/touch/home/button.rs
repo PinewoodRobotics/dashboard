@@ -1,10 +1,15 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dash_core::dash::DriveState;
 use dash_core::dash::command::ACK_TIMEOUT_US;
 use gpui_kit::*;
 
-use super::dither::{self, CELL, COLORS, Look};
+use super::dither::{self, CELL, COLS, Look, ROWS};
+use super::field::FieldView;
 use super::{BUTTON, BUTTON_AT};
 use crate::anim::Tween;
 use crate::mock::MockData;
@@ -50,10 +55,21 @@ pub struct EngageButton {
     drawn_at: Option<Instant>,
     visible: bool,
     frames: Option<Task<()>>,
+    /// Drawing alone would cost a frame of the whole window, so the button waits for the moving
+    /// field's next one.
+    field: Entity<FieldView>,
+    waiting: bool,
+    pictures: Pictures,
 }
 
 impl EngageButton {
-    pub fn new(data: &Entity<MockData>, cx: &mut Context<Self>) -> Self {
+    pub fn new(data: &Entity<MockData>, field: Entity<FieldView>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&field, |this, _, cx| {
+            if std::mem::take(&mut this.waiting) {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(data, |this, data, cx| {
             let reported = Reported::of(data.read(cx));
             this.report(reported, cx);
@@ -69,6 +85,9 @@ impl EngageButton {
             drawn_at: None,
             visible: true,
             frames: None,
+            field,
+            waiting: false,
+            pictures: Pictures::default(),
         };
         this.schedule(cx);
         this
@@ -118,12 +137,19 @@ impl EngageButton {
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(every).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    if this.update(cx, |this, cx| this.next_picture(cx)).is_err() {
                         break;
                     }
                 }
             })
         });
+    }
+
+    fn next_picture(&mut self, cx: &mut Context<Self>) {
+        self.waiting = !self.waiting && self.field.read(cx).moving();
+        if !self.waiting {
+            cx.notify();
+        }
     }
 
     /// Tapping does nothing while the robot already drives itself.
@@ -153,18 +179,33 @@ impl EngageButton {
     }
 }
 
-fn paint(look: &Look, at: Bounds<Pixels>, window: &mut Window) {
-    let picture = dither::picture(look);
-    let cell = dpx(window, CELL);
-    let colors = COLORS.map(Background::from);
-    window.paint_layer(at, |window| {
-        window.paint_quad(fill(at, colors[picture.background]));
-        for run in &picture.runs {
-            let corner = |col: usize, row: usize| at.origin + point(cell * col as f32, cell * row as f32);
-            let blocks = Bounds::from_corners(corner(run.from, run.row), corner(run.to, run.row + 1));
-            window.paint_quad(fill(blocks, colors[run.color]));
-        }
-    });
+/// The pictures the last frames show, newest last. The GPU may still be reading them.
+type Pictures = Rc<RefCell<VecDeque<Arc<RenderImage>>>>;
+
+const PICTURES_KEPT: usize = 4;
+
+fn paint(look: &Look, pictures: &Pictures, at: Bounds<Pixels>, window: &mut Window) {
+    let scale = window.scale_factor();
+    let cell = f32::from(dpx(window, CELL));
+    let pixel = |v: f32| (v * scale - 0.5).ceil().max(0.0);
+    let (left, top) = (f32::from(at.left()), f32::from(at.top()));
+    let edge = |from: f32, i: usize| (pixel(from + cell * i as f32) - pixel(from)) as u32;
+    let cols: [u32; COLS + 1] = std::array::from_fn(|i| edge(left, i));
+    let rows: [u32; ROWS + 1] = std::array::from_fn(|i| edge(top, i));
+    let pixels = dither::pixels(&dither::picture(look), &cols, &rows);
+    let Some(image) = image::RgbaImage::from_raw(cols[COLS], rows[ROWS], pixels).filter(|i| !i.is_empty()) else {
+        return;
+    };
+    let picture = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+    let on = Bounds::new(at.origin, size(cell * COLS as f32, cell * ROWS as f32).map(px));
+    let _ = window.paint_image(on, on, Corners::default(), picture.clone(), 0, false);
+    let mut pictures = pictures.borrow_mut();
+    pictures.push_back(picture);
+    if pictures.len() > PICTURES_KEPT
+        && let Some(old) = pictures.pop_front()
+    {
+        let _ = window.drop_image(old);
+    }
 }
 
 fn words(text: &'static str, color: Rgba, opacity: f32) -> Div {
@@ -184,6 +225,7 @@ impl Render for EngageButton {
             window.request_animation_frame();
         }
         let look = self.look();
+        let pictures = self.pictures.clone();
         let press = press_state("start-self-driving", window, cx);
         let pressed = press.read(cx).pressed && self.reported != Reported::On;
         let color = if self.reported == Reported::Unknown { ZINC_500 } else { WHITE };
@@ -197,7 +239,7 @@ impl Render for EngageButton {
             .id("start-self-driving")
             .relative()
             .size_full()
-            .child(canvas(|_, _, _| {}, move |at, _, window, _| paint(&look, at, window)).absolute().size_full())
+            .child(canvas(|_, _, _| {}, move |at, _, window, _| paint(&look, &pictures, at, window)).absolute().size_full())
             .child(div().absolute().inset_0().bg(alpha(WHITE, if pressed { 0.14 } else { 0.0 })))
             .child(words(START, color, 1.0 - (look.grown / 0.4).min(1.0)))
             .child(words(DRIVING, WHITE, ((look.grown - 0.5) / 0.4).clamp(0.0, 1.0)));

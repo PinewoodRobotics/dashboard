@@ -4,6 +4,7 @@
 pub(super) mod button;
 mod dither;
 mod field;
+mod picture;
 
 use gpui_kit::*;
 
@@ -25,12 +26,10 @@ pub struct Home {
 
 impl Home {
     pub fn new(data: &Entity<MockData>, cx: &mut App) -> Self {
-        field::prepare();
-        Self {
-            field: cx.new(|cx| FieldView::new(data.clone(), cx)),
-            button: cx.new(|cx| EngageButton::new(data, cx)),
-            visible: true,
-        }
+        picture::prepare();
+        let field = cx.new(|cx| FieldView::new(data.clone(), cx));
+        let button = cx.new(|cx| EngageButton::new(data, field.clone(), cx));
+        Self { field, button, visible: true }
     }
 
     /// Nothing here moves or is drawn while an app covers it.
