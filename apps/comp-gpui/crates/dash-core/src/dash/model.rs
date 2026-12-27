@@ -598,7 +598,7 @@ impl DashModel {
     }
 
     fn take_state(&mut self, state: DriveState, at_us: i64, server_us: i64) {
-        let was = self.state.filter(|_| self.state_fresh);
+        let was = self.reported_state();
         self.state = Some(state);
         self.state_fresh = true;
         self.states.push_back((server_us, state));
@@ -834,6 +834,11 @@ impl DashModel {
     /// The last drive state, held through link loss and never timed out.
     pub fn drive_state(&self) -> Option<DriveState> {
         self.state
+    }
+
+    /// The drive state, once the robot has sent it on this connection.
+    pub fn reported_state(&self) -> Option<DriveState> {
+        self.state.filter(|_| self.state_fresh)
     }
 
     pub fn robot(&self) -> RobotView {
@@ -1295,8 +1300,10 @@ mod tests {
         r.drive(4);
         r.motion();
         assert_eq!(r.m.link(), Link::NoData, "no hello on this connection yet");
+        assert_eq!(r.m.reported_state(), None);
         r.put(wire::HELLO, "int[]", hello(7, 0));
         assert_eq!(r.m.drive_state(), Some(DriveState::Auto));
+        assert_eq!(r.m.reported_state(), Some(DriveState::Auto));
         assert!(r.m.is_live());
     }
 

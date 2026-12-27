@@ -12,7 +12,7 @@ pub use pill::{PILL_SPACE, status_pill};
 pub use scroll::{Axis2, Scroll, reveal_in_scroll};
 pub use selector::{Selector, SelectorOption, toggle};
 pub use slider::{Slider, SliderHint};
-pub use tap::{on_tap, press_state, tappable};
+pub use tap::{PressState, on_tap, press_state, tappable};
 pub use text::{label, tracked};
 pub use text_input::{TextInput, init as init_text_input, type_into_focused};
 

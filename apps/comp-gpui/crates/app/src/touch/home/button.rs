@@ -14,7 +14,7 @@ use super::{BUTTON, BUTTON_AT};
 use crate::anim::Tween;
 use crate::mock::MockData;
 use crate::theme::{WHITE, ZINC_500, alpha, ease_css, weight};
-use crate::widgets::{dpx, label, on_tap, press_state, tappable};
+use crate::widgets::{PressState, dpx, label, on_tap, press_state, tappable};
 
 const GROW_S: f32 = 0.8;
 const SHRINK_S: f32 = 0.5;
@@ -36,7 +36,7 @@ pub enum Reported {
 
 impl Reported {
     fn of(d: &MockData) -> Self {
-        match d.dash.drive_state() {
+        match d.dash.reported_state() {
             Some(state) if d.dash.is_live() => {
                 if state == DriveState::Fsd { Self::On } else { Self::Off }
             }
@@ -49,6 +49,8 @@ pub struct EngageButton {
     pub reported: Reported,
     pub grown: Tween,
     pub from: Point<f32>,
+    /// When the robot was last known to drive itself, before it stopped.
+    drove_until: Option<Instant>,
     /// The taps sent to the robot since it last drove itself, with their nonces.
     asked: Vec<(i64, Point<f32>, Instant)>,
     /// Seconds the drifting gradients have run. They stand still while hidden or unknown.
@@ -81,6 +83,7 @@ impl EngageButton {
             reported,
             grown: Tween::new(if reported == Reported::On { 1.0 } else { 0.0 }).with_easing(ease_css),
             from: CENTER,
+            drove_until: None,
             asked: Vec::new(),
             drifted: 0.0,
             drawn_at: None,
@@ -97,6 +100,9 @@ impl EngageButton {
     fn report(&mut self, reported: Reported, cx: &mut Context<Self>) {
         if reported == self.reported {
             return;
+        }
+        if self.reported == Reported::On {
+            self.drove_until = Some(Instant::now());
         }
         self.reported = reported;
         let on = reported == Reported::On;
@@ -165,9 +171,9 @@ impl EngageButton {
         }
     }
 
-    /// Tapping does nothing while the robot already drives itself.
-    fn tapped(&mut self, at: Point<f32>, when: Instant, cx: &mut Context<Self>) {
-        if self.reported == Reported::On {
+    /// Does nothing if the robot drove itself at any time from the press to the release.
+    fn tapped(&mut self, at: Point<f32>, began: Option<Instant>, when: Instant, cx: &mut Context<Self>) {
+        if self.reported == Reported::On || self.drove_until.is_some_and(|until| Some(until) >= began) {
             return;
         }
         let Some(fsd) = crate::fsd::try_service(cx) else {
@@ -247,9 +253,9 @@ impl Render for EngageButton {
         let entity = cx.entity();
         let start = press.clone();
         let tap = on_tap(move |_, cx| {
-            let p = start.read(cx).start;
+            let PressState { start: p, began, .. } = *start.read(cx);
             let when = input_time().unwrap_or_else(Instant::now);
-            entity.update(cx, |this, cx| this.tapped(point(p.x - BUTTON_AT.x, p.y - BUTTON_AT.y), when, cx));
+            entity.update(cx, |this, cx| this.tapped(point(p.x - BUTTON_AT.x, p.y - BUTTON_AT.y), began, when, cx));
         });
         let el = div()
             .id("start-self-driving")

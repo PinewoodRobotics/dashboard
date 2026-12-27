@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::*;
 
@@ -10,6 +11,7 @@ pub struct PressState {
     pub pressed: bool,
     tap_ready: bool,
     pub start: Point<f32>,
+    pub began: Option<Instant>,
 }
 
 pub fn press_state(
@@ -40,6 +42,7 @@ pub fn tappable(
                 pressed: true,
                 tap_ready: false,
                 start,
+                began: Some(input_time().unwrap_or_else(Instant::now)),
             };
             cx.notify();
         });
@@ -56,6 +59,11 @@ pub fn tappable(
                     Phase::Up => {
                         s.tap_ready = s.pressed;
                         s.pressed = false;
+                        // A release beside the element never reaches its `on_mouse_up`.
+                        let state = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = state.update(cx, |s, _| s.tap_ready = false);
+                        });
                     }
                     Phase::Cancel => {
                         s.tap_ready = false;

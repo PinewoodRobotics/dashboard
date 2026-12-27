@@ -7,7 +7,7 @@ use dash_core::nt::runner::Command;
 use gpui_kit::*;
 
 use super::home::button::Reported;
-use super::home_tests::{BUTTON, button, driving_live, touch, touch_after};
+use super::home_tests::{BUTTON, button, driving_live, finger, touch, touch_after};
 use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
 use crate::mock::Scenario;
@@ -88,6 +88,58 @@ fn a_tap_while_it_drives_itself_sends_nothing() {
     let mut live = driving_live(DriveState::Fsd);
     touch(&mut live.rig, &[BUTTON]);
     assert_eq!(sent(&live), [[""; 0]; 0]);
+}
+
+#[std::prelude::v1::test]
+fn a_press_that_meets_blue_at_any_time_sends_nothing() {
+    use DriveState::{Fsd, Human};
+    for (down_in, then) in [(Fsd, &[Human][..]), (Human, &[Fsd, Human])] {
+        let mut live = driving_live(down_in);
+        finger(&mut live.rig, TouchPhase::Started, BUTTON, Duration::ZERO);
+        for state in then {
+            live.rig.change(|d| d.put_drive(*state));
+        }
+        finger(&mut live.rig, TouchPhase::Ended, BUTTON, Duration::ZERO);
+        assert_eq!(sent(&live), [[""; 0]; 0], "pressed in {down_in:?}");
+        tap(&mut live);
+    }
+}
+
+#[std::prelude::v1::test]
+fn a_press_that_waited_until_the_robot_stopped_driving_itself_sends_nothing() {
+    let mut live = driving_live(DriveState::Fsd);
+    live.rig.change(|d| d.put_drive(DriveState::Human));
+    touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(300));
+    assert_eq!(sent(&live), [[""; 0]; 0], "the button was blue when it was pressed");
+    tap(&mut live);
+}
+
+#[std::prelude::v1::test]
+fn a_finger_that_lifts_just_off_the_button_leaves_no_tap_behind() {
+    let mut live = driving_live(DriveState::Human);
+    touch(&mut live.rig, &[point(360.0, 1322.0), point(360.0, 1312.0)]);
+    touch(&mut live.rig, &[point(360.0, 700.0), point(300.0, 1000.0), BUTTON]);
+    assert_eq!(sent(&live), [[""; 0]; 0]);
+    tap(&mut live);
+}
+
+#[std::prelude::v1::test]
+fn a_new_connection_is_not_blue_before_the_robot_reports_its_state() {
+    for restarted in [false, true] {
+        let mut live = driving_live(DriveState::Fsd);
+        assert_eq!(button(&mut live.rig).0, Reported::On);
+        live.rig.change(|d| d.dash.set_connected(false));
+        live.rig.change(|d| {
+            d.robot.boot_id += i64::from(restarted);
+            d.connect_robot(true);
+            d.put(Sample::Motion(at(2.0, 3.0)));
+            assert!(d.dash.is_live());
+        });
+        assert_eq!(button(&mut live.rig).0, Reported::Unknown);
+        assert_eq!(button(&mut live.rig).1, 0.0);
+        live.rig.change(|d| d.put_drive(DriveState::Fsd));
+        assert_eq!(button(&mut live.rig).0, Reported::On);
+    }
 }
 
 #[std::prelude::v1::test]

@@ -143,6 +143,10 @@ fn other(r: &TrackedRobot, at: [f64; 2], fade: f32) -> Other {
 }
 
 impl Shown {
+    fn path_color(&self) -> Rgba {
+        if self.self_driving { PATH_BLUE } else { PATH_GRAY }
+    }
+
     fn of(d: &MockData, placed: &mut Placed) -> Self {
         let robots = d.dash.robots();
         placed.step(&robots.robots);
@@ -171,6 +175,7 @@ pub struct FieldView {
     data: Entity<MockData>,
     placed: Placed,
     pub shown: Shown,
+    live: bool,
     visible: bool,
     moved: Option<Instant>,
     frame_asked: bool,
@@ -217,7 +222,8 @@ impl FieldView {
         .detach();
         let mut placed = Placed::default();
         let shown = Shown::of(data.read(cx), &mut placed);
-        Self { data, placed, shown, visible: true, moved: None, frame_asked: false, picture: Rc::default() }
+        let live = data.read(cx).dash.is_live();
+        Self { data, placed, shown, live, visible: true, moved: None, frame_asked: false, picture: Rc::default() }
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -229,8 +235,11 @@ impl FieldView {
         if !self.visible {
             return;
         }
-        let shown = Shown::of(self.data.read(cx), &mut self.placed);
-        if shown != self.shown {
+        let data = self.data.read(cx);
+        let shown = Shown::of(data, &mut self.placed);
+        let live = data.dash.is_live();
+        // What a lost link fades has not yet moved when the link is lost.
+        if std::mem::replace(&mut self.live, live) != live || shown != self.shown {
             self.shown = shown;
             self.moved = Some(Instant::now());
             cx.notify();
@@ -276,6 +285,15 @@ impl Render for FieldView {
     }
 }
 
+/// Turns a sprite drawn facing down around `middle` to face `heading` around `center`.
+fn turn(middle: Point<f32>, center: Point<f32>, heading: f32, scale: f32) -> TransformationMatrix {
+    TransformationMatrix::unit()
+        .translate(center.map(ScaledPixels::from))
+        .rotate(radians(-heading))
+        .scale(size(scale, scale))
+        .translate(middle.map(|v| ScaledPixels::from(-v)))
+}
+
 /// Puts design pixels of the panel on the window.
 #[derive(Clone, Copy)]
 struct Pen {
@@ -294,11 +312,7 @@ impl Pen {
         let pixels = side.ceil().max(1.0);
         let center = self.at(at).map(|v| f32::from(v) * device);
         let corner = center.map(|v| (v - pixels * 0.5).round());
-        let turned = TransformationMatrix::unit()
-            .translate(center.map(ScaledPixels::from))
-            .rotate(radians(-heading))
-            .scale(size(side / pixels, side / pixels))
-            .translate(corner.map(|v| ScaledPixels::from(-(v + pixels * 0.5))));
+        let turned = turn(corner.map(|v| v + pixels * 0.5), center, heading, side / pixels);
         let bounds = Bounds::new(corner, size(pixels, pixels)).map(|v| px(v / device));
         let _ = window.paint_svg(bounds, shape.name.clone(), Some(shape.svg.as_bytes()), turned, color.into(), cx);
     }
@@ -475,9 +489,8 @@ fn paint_us(us: &Us, pen: Pen, window: &mut Window, cx: &App) {
 fn paint(shown: &Shown, panel: Bounds<Pixels>, window: &mut Window, cx: &App) {
     let pen = Pen { origin: panel.origin, scale: dpx(window, 1.0) };
     if shown.path.len() >= 2 {
-        let color = if shown.self_driving { PATH_BLUE } else { PATH_GRAY };
         paint_path(&shown.path, PATH_CASING, PATH_PX + 5.0, pen, panel, window);
-        paint_path(&shown.path, color, PATH_PX, pen, panel, window);
+        paint_path(&shown.path, shown.path_color(), PATH_PX, pen, panel, window);
     }
     window.with_content_mask(Some(ContentMask { bounds: panel }), |window| {
         for o in &shown.others {
@@ -523,6 +536,29 @@ mod tests {
         let ahead = on_panel(3.0 + 0.6, 4.0 + 0.8);
         let d = direction(0.8f32.atan2(0.6));
         near(d, (ahead.x - us.x) / PX_PER_M as f32, (ahead.y - us.y) / PX_PER_M as f32);
+    }
+
+    #[std::prelude::v1::test]
+    fn a_robot_is_drawn_facing_its_heading() {
+        let (middle, center) = (point(50.0, 50.0), point(300.0, 200.0));
+        for heading in [0.0, 0.6, FRAC_PI_2, 2.5, -1.2] {
+            let drawn = |x: f32, y: f32| turn(middle, center, heading, 0.5).apply(point(x, y).map(px)).map(f32::from);
+            let ahead = direction(heading);
+            close(drawn(50.0, 50.0), 300.0, 200.0);
+            close(drawn(50.0, 90.0), 300.0 + 20.0 * ahead.x, 200.0 + 20.0 * ahead.y);
+        }
+    }
+
+    #[std::prelude::v1::test]
+    fn the_path_is_blue_only_while_the_robot_drives_itself() {
+        for (state, color) in [(DriveState::Fsd, PATH_BLUE), (DriveState::Auto, PATH_BLUE), (DriveState::Human, PATH_GRAY)]
+        {
+            let mut d = MockData::new(Scenario::Teleop);
+            d.put_drive(state);
+            let shown = Shown::of(&d, &mut Placed::default());
+            assert_eq!(shown.path.len(), 16, "{state:?}");
+            assert_eq!(shown.path_color(), color, "{state:?}");
+        }
     }
 
     #[std::prelude::v1::test]

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use dash_core::dash::wire::DashMotion;
 use dash_core::dash::{DriveState, Sample};
 use dash_core::nt::runner::Command;
 use gpui_kit::*;
@@ -15,6 +16,21 @@ fn home(scenario: Scenario) -> Rig {
     Rig::new(scenario, None, SettingsPage::Connection)
 }
 
+pub(super) fn finger(rig: &mut Rig, phase: TouchPhase, p: Point<f32>, waited: Duration) {
+    let event = PlatformInput::Touch(TouchEvent {
+        id: TouchId(1),
+        phase,
+        position: p.map(px),
+        predicted_position: None,
+        force: None,
+    });
+    let window = AnyWindowHandle::from(rig.touch);
+    with_input_age(Some(waited), || {
+        window.update(&mut rig.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+    });
+    rig.cx.run_until_parked();
+}
+
 pub(super) fn touch(rig: &mut Rig, points: &[Point<f32>]) {
     touch_after(rig, points, Duration::ZERO);
 }
@@ -28,18 +44,7 @@ pub(super) fn touch_after(rig: &mut Rig, points: &[Point<f32>], waited: Duration
             i if i == last => TouchPhase::Ended,
             _ => TouchPhase::Moved,
         };
-        let event = PlatformInput::Touch(TouchEvent {
-            id: TouchId(1),
-            phase,
-            position: p.map(px),
-            predicted_position: None,
-            force: None,
-        });
-        let window = AnyWindowHandle::from(rig.touch);
-        with_input_age(Some(waited), || {
-            window.update(&mut rig.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
-        });
-        rig.cx.run_until_parked();
+        finger(rig, phase, *p, waited);
     }
 }
 
@@ -156,6 +161,22 @@ fn while_the_robot_moves_only_the_display_draws_it_and_once_a_frame() {
     let before = rig.draws();
     drive(&mut rig);
     assert_eq!(rig.draws(), before + 1, "the first move after a rest is drawn at once");
+}
+
+#[std::prelude::v1::test]
+fn a_resting_robot_that_goes_stale_asks_for_the_frames_of_the_fade() {
+    let mut rig = home(Scenario::Teleop);
+    rig.change(|d| {
+        d.connect_robot(false);
+        d.connect_robot(true);
+        d.put_drive(DriveState::Human);
+        d.put(Sample::Motion(DashMotion { localized: false, ..at(2.0, 3.0) }));
+    });
+    std::thread::sleep(Duration::from_millis(160));
+    display_frame(&mut rig);
+    assert_eq!(display_frame(&mut rig), 0);
+    rig.change(|d| d.clock.advance_s(0.5));
+    assert_eq!(display_frame(&mut rig), 1);
 }
 
 #[std::prelude::v1::test]

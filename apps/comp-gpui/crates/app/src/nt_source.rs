@@ -363,6 +363,28 @@ mod tests {
     }
 
     #[test]
+    fn going_stale_is_a_change_whether_or_not_the_robot_knows_where_it_is() {
+        for localized in [0, 1] {
+            let mut l = Live::new();
+            l.data.clock = dash_core::dash::Clock::frozen(10_000_000);
+            l.set_state(State::Ready);
+            let mut motion = vec![0; 25];
+            motion[24] = localized;
+            l.values(&[
+                (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 0, 2027, 0, 9, 1])),
+                (wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2])),
+                (wire::MOTION, "struct:DashMotion", NtValue::Raw(motion)),
+            ]);
+            assert!(l.data.dash.is_live());
+            l.data.clock.advance_s(0.4);
+            assert!(!l.src.tick(&mut l.data));
+            l.data.clock.advance_s(0.1);
+            assert!(l.src.tick(&mut l.data), "localized {localized}");
+            assert!(!l.src.tick(&mut l.data));
+        }
+    }
+
+    #[test]
     fn a_reconnect_between_two_ticks_drops_the_old_connections_autos() {
         let mut l = Live::new();
         let hello = |boot_id| {

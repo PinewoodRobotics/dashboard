@@ -10,7 +10,7 @@ use dash_core::dash::wire::{
     self, Ack, AckResult, CAP_FSD, CAP_FSD_CMD, CAP_FSD_ENGAGE, Cmd, DashClock, DashFsd,
     DashMotion, DashState, Drive, EndReason, FsdStatus, Hello, Period,
 };
-use dash_core::dash::{Clock, DashModel, DriveState, RobotView, Sample};
+use dash_core::dash::{Clock, DashModel, DriveState, Link, RobotView, Sample};
 use dash_core::nt;
 pub use dash_core::settings::{ConnectionSettings, VisualSettings};
 
@@ -218,6 +218,7 @@ pub struct MockData {
     pub dash: DashModel,
     /// Who drives the robot and where it is, from `dash` as of the last refresh.
     pub drive: RobotView,
+    link: Link,
     pub robot: MockRobot,
     pub connection: ConnectionSettings,
     pub visual: VisualSettings,
@@ -300,6 +301,7 @@ impl MockData {
             clock: Clock::frozen(10_000_000),
             dash: DashModel::new(),
             drive: RobotView::default(),
+            link: Link::NoLink,
             robot: MockRobot::new(),
             connection: ConnectionSettings::default(),
             visual: VisualSettings::default(),
@@ -427,11 +429,13 @@ impl MockData {
         self.dash.connected()
     }
 
-    /// Steps the model to now and takes who drives from it. Returns whether that changed.
+    /// Steps the model to now and takes who drives from it. Returns whether that or the link changed.
     pub fn refresh_drive(&mut self) -> bool {
         self.dash.step(self.now_us());
-        let drive = self.dash.robot();
-        std::mem::replace(&mut self.drive, drive) != drive
+        let now = (self.dash.robot(), self.dash.link());
+        let before = (self.drive, self.link);
+        (self.drive, self.link) = now;
+        now != before
     }
 
     pub fn run_mock_robot(&mut self) {
@@ -445,7 +449,7 @@ impl MockData {
 
 #[cfg(test)]
 mod tests {
-    use dash_core::dash::{Link, PathShown};
+    use dash_core::dash::PathShown;
 
     use super::*;
 
