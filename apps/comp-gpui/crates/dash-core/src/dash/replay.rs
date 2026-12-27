@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::model::DashModel;
 use super::wire::{self, DashState, Drive, DriveState};
 use crate::nt::NtValue;
-use crate::wpilog::{self, WpiLog};
+use crate::wpilog::{self, Entry, WpiLog};
 
 const NT_PREFIX: &str = "NT:";
 const KEYFRAME_US: i64 = 2_000_000;
@@ -18,11 +18,21 @@ const DAY_US: i64 = 86_400_000_000;
 /// Longer than any run, shorter than the distance between two clocks.
 const MAX_SPAN_US: i64 = 7 * DAY_US;
 
-#[derive(Clone, Debug, PartialEq)]
+/// A value still encoded, in [`Replay::payloads`]: hours of log have about a million.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Recorded {
     at_us: i64,
+    start: usize,
+    len: u32,
+    source: u32,
+}
+
+/// A log entry of a topic. Its DataLog type decodes the payloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Source {
     topic: usize,
-    value: NtValue,
+    log_type: String,
+    is_raw: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +58,8 @@ pub struct Replay {
     pub start_us: i64,
     pub end_us: i64,
     records: Vec<Recorded>,
+    sources: Vec<Source>,
+    payloads: Vec<u8>,
     /// The model just after `at_us` with the index of the first record past it.
     keyframes: Vec<(i64, usize, DashModel)>,
     spans: Vec<DriveSpan>,
@@ -63,8 +75,8 @@ fn invalid(message: impl Into<String>) -> Error {
 
 /// Some loggers stamp the hello and the schemas with another clock than the run's. Those far
 /// outside the run count as there from its start.
-fn move_stray_retained(topics: &[Topic], records: &mut [Recorded]) {
-    let retained = |r: &Recorded| is_retained(&topics[r.topic].name);
+fn move_stray_retained(topics: &[Topic], sources: &[Source], records: &mut [Recorded]) {
+    let retained = |r: &Recorded| is_retained(&topics[sources[r.source as usize].topic].name);
     let run = || records.iter().filter(|r| !retained(r)).map(|r| r.at_us);
     let (Some(first), Some(last)) = (run().min(), run().max()) else {
         return;
@@ -81,53 +93,99 @@ fn is_dash(topic: &str) -> bool {
     topic.starts_with(wire::PREFIX) || topic.starts_with(wire::SCHEMA_PREFIX)
 }
 
+#[derive(Default)]
+struct Collector {
+    topics: Vec<Topic>,
+    of_entry: Vec<Option<u32>>,
+    records: Vec<Recorded>,
+    sources: Vec<Source>,
+    payloads: Vec<u8>,
+}
+
+impl Collector {
+    fn see(&mut self, entries: &[Entry]) {
+        for e in &entries[self.of_entry.len()..] {
+            let source = e
+                .name
+                .strip_prefix(NT_PREFIX)
+                .filter(|n| is_dash(n))
+                .map(|name| self.add_source(name, &e.type_str));
+            self.of_entry.push(source);
+        }
+    }
+
+    fn add_source(&mut self, name: &str, log_type: &str) -> u32 {
+        let type_str = wpilog::nt_type(log_type);
+        let topic = self
+            .topics
+            .iter()
+            .position(|t| t.name == name && t.type_str == type_str)
+            .unwrap_or_else(|| {
+                self.topics.push(Topic {
+                    name: name.to_owned(),
+                    type_str: type_str.to_owned(),
+                    records: 0,
+                });
+                self.topics.len() - 1
+            });
+        self.sources.push(Source {
+            topic,
+            log_type: log_type.to_owned(),
+            is_raw: matches!(wpilog::decode(log_type, &[]), Some(NtValue::Raw(_))),
+        });
+        (self.sources.len() - 1) as u32
+    }
+
+    fn take(&mut self, entries: &[Entry], entry: usize, at_us: i64, payload: &[u8]) {
+        self.see(entries);
+        let Some(source) = self.of_entry[entry] else {
+            return;
+        };
+        self.records.push(Recorded {
+            at_us,
+            start: self.payloads.len(),
+            len: payload.len() as u32,
+            source,
+        });
+        self.payloads.extend_from_slice(payload);
+    }
+}
+
 impl Replay {
     pub fn open(path: &std::path::Path) -> std::io::Result<Arc<Self>> {
-        let log = WpiLog::read(path)?;
-        Self::from_log(&log).map(Arc::new)
+        let mut c = Collector::default();
+        let log = wpilog::scan(std::fs::File::open(path)?, |entries, r| {
+            c.take(entries, r.entry, r.timestamp_us, r.payload);
+        })?;
+        c.see(&log.entries);
+        Self::build(c, log.header, log.truncated).map(Arc::new)
     }
 
     pub fn from_log(log: &WpiLog) -> std::io::Result<Self> {
-        let mut topics = Vec::new();
-        let mut of_entry = vec![None; log.entries.len()];
-        for (i, e) in log.entries.iter().enumerate() {
-            let Some(name) = e.name.strip_prefix(NT_PREFIX).filter(|n| is_dash(n)) else {
-                continue;
-            };
-            let type_str = wpilog::nt_type(&e.type_str).to_owned();
-            of_entry[i] = Some(
-                topics
-                    .iter()
-                    .position(|t: &Topic| t.name == name && t.type_str == type_str)
-                    .unwrap_or_else(|| {
-                        topics.push(Topic {
-                            name: name.to_owned(),
-                            type_str,
-                            records: 0,
-                        });
-                        topics.len() - 1
-                    }),
-            );
+        let mut c = Collector::default();
+        for r in &log.records {
+            c.take(&log.entries, r.entry, r.timestamp_us, log.payload(r));
         }
-        let mut records: Vec<Recorded> = log
-            .records
-            .iter()
-            .filter_map(|r| {
-                let topic = of_entry[r.entry]?;
-                let value = log
-                    .value(r)
-                    .unwrap_or_else(|| NtValue::Raw(log.payload(r).to_vec()));
-                Some(Recorded {
-                    at_us: r.timestamp_us,
-                    topic,
-                    value,
-                })
-            })
-            .collect();
-        move_stray_retained(&topics, &mut records);
-        records.sort_by_key(|r| r.at_us);
+        c.see(&log.entries);
+        Self::build(c, log.header.clone(), log.truncated)
+    }
+
+    fn build(c: Collector, header: String, truncated: bool) -> std::io::Result<Self> {
+        let Collector {
+            mut topics,
+            mut records,
+            sources,
+            mut payloads,
+            ..
+        } = c;
+        records.shrink_to_fit();
+        payloads.shrink_to_fit();
+        move_stray_retained(&topics, &sources, &mut records);
+        if !records.is_sorted_by_key(|r| r.at_us) {
+            records.sort_by_key(|r| r.at_us);
+        }
         for r in &records {
-            topics[r.topic].records += 1;
+            topics[sources[r.source as usize].topic].records += 1;
         }
         let (Some(first), Some(last)) = (records.first(), records.last()) else {
             return Err(invalid("the log has no /dash values"));
@@ -141,12 +199,14 @@ impl Replay {
             )));
         }
         let mut replay = Self {
-            header: log.header.clone(),
-            truncated: log.truncated,
+            header,
+            truncated,
             topics,
             start_us,
             end_us,
             records,
+            sources,
+            payloads,
             keyframes: Vec::new(),
             spans: Vec::new(),
         };
@@ -189,6 +249,31 @@ impl Replay {
         out
     }
 
+    fn topic_of(&self, r: &Recorded) -> usize {
+        self.sources[r.source as usize].topic
+    }
+
+    fn payload(&self, r: &Recorded) -> &[u8] {
+        &self.payloads[r.start..][..r.len as usize]
+    }
+
+    fn value(&self, r: &Recorded) -> NtValue {
+        let payload = self.payload(r);
+        wpilog::decode(&self.sources[r.source as usize].log_type, payload)
+            .unwrap_or_else(|| NtValue::Raw(payload.to_vec()))
+    }
+
+    /// [`Self::value`] into `out`, whose buffer is reused.
+    fn read(&self, r: &Recorded, out: &mut NtValue) {
+        match out {
+            NtValue::Raw(b) if self.sources[r.source as usize].is_raw => {
+                b.clear();
+                b.extend_from_slice(self.payload(r));
+            }
+            _ => *out = self.value(r),
+        }
+    }
+
     fn after(&self, at_us: i64) -> usize {
         self.records.partition_point(|r| r.at_us <= at_us)
     }
@@ -196,10 +281,12 @@ impl Replay {
     /// Feeds records from index `next` up to and including `to_us`, then steps the model to
     /// `to_us`. Returns the index of the first record left.
     fn feed(&self, m: &mut DashModel, mut next: usize, to_us: i64) -> usize {
+        let mut value = NtValue::Raw(Vec::new());
         while let Some(r) = self.records.get(next).filter(|r| r.at_us <= to_us) {
-            let topic = &self.topics[r.topic];
+            self.read(r, &mut value);
+            let topic = &self.topics[self.topic_of(r)];
             m.step(r.at_us);
-            m.ingest(&topic.name, &topic.type_str, &r.value, r.at_us);
+            m.ingest(&topic.name, &topic.type_str, &value, r.at_us);
             next += 1;
         }
         m.step(to_us);
@@ -229,12 +316,18 @@ impl Replay {
             return Vec::new();
         };
         let mut spans: Vec<DriveSpan> = Vec::new();
-        for r in self.records.iter().filter(|r| r.topic == state_topic) {
-            let NtValue::Raw(b) = &r.value else { continue };
+        for r in self
+            .records
+            .iter()
+            .filter(|r| self.topic_of(r) == state_topic)
+        {
+            let NtValue::Raw(b) = self.value(r) else {
+                continue;
+            };
             let Some(DashState {
                 drive: Drive::Known(state),
                 ..
-            }) = DashState::decode(b)
+            }) = DashState::decode(&b)
             else {
                 continue;
             };
@@ -459,6 +552,65 @@ mod tests {
             &cut.model_at(cut.end_us - 1),
             &whole.model_at(cut.end_us - 1)
         ));
+    }
+
+    fn assert_same_replay(a: &Replay, b: &Replay) {
+        assert_eq!((&a.header, a.truncated), (&b.header, b.truncated));
+        assert_eq!((&a.topics, &a.sources), (&b.topics, &b.sources));
+        assert_eq!((&a.records, &a.payloads), (&b.records, &b.payloads));
+        assert_eq!((a.start_us, a.end_us), (b.start_us, b.end_us));
+        assert_eq!(a.spans, b.spans);
+        assert_eq!(format!("{:?}", a.keyframes), format!("{:?}", b.keyframes));
+    }
+
+    #[test]
+    fn a_file_replays_the_values_of_the_whole_log_whole_or_cut() {
+        let path = std::env::temp_dir().join(format!("dash-replay-{}.wpilog", std::process::id()));
+        let bytes = run_log(180);
+        assert!(bytes.len() > 512 * 1024, "spans several reads");
+        for cut in [
+            0,
+            5,
+            11,
+            40,
+            bytes.len() / 2 + 7,
+            bytes.len() - 1,
+            bytes.len(),
+        ] {
+            std::fs::write(&path, &bytes[..cut]).unwrap();
+            let opened = Replay::open(&path);
+            let parsed = WpiLog::parse(bytes[..cut].to_vec())
+                .map_err(|e| invalid(e.to_string()))
+                .and_then(|log| Replay::from_log(&log).map(|r| (log, r)));
+            let (opened, (log, parsed)) = match (opened, parsed) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(a), Err(b)) => {
+                    assert_eq!(a.to_string(), b.to_string(), "cut at {cut}");
+                    continue;
+                }
+                (a, b) => panic!("cut at {cut}: {:?} but {:?}", a.err(), b.err()),
+            };
+            assert_same_replay(&opened, &parsed);
+            let mut expected: Vec<(i64, &str, NtValue)> = log
+                .records
+                .iter()
+                .filter_map(|r| {
+                    let name = log.entry(r).name.strip_prefix(NT_PREFIX)?;
+                    is_dash(name).then(|| (r.timestamp_us, name, log.value(r).unwrap()))
+                })
+                .collect();
+            expected.sort_by_key(|(at, _, _)| *at);
+            let values: Vec<(i64, &str, NtValue)> = opened
+                .records
+                .iter()
+                .map(|r| {
+                    let topic = &opened.topics[opened.topic_of(r)];
+                    (r.at_us, topic.name.as_str(), opened.value(r))
+                })
+                .collect();
+            assert_eq!(values, expected, "cut at {cut}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     struct Small {

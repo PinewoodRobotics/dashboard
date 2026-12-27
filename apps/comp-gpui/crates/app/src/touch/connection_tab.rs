@@ -56,7 +56,7 @@ pub(super) fn form_state(
     window: &mut Window,
     cx: &mut Context<TouchScreen>,
 ) -> Entity<FormState> {
-    let saved = ts.data.read(cx).connection.clone();
+    let saved = ts.shown.connection.clone();
     window.use_keyed_state(("settings-drafts", key), cx, |_, _| FormState {
         drafts: Drafts::from(&saved),
         base: saved.clone(),
@@ -74,7 +74,7 @@ pub(super) fn render(
     cx: &mut Context<TouchScreen>,
 ) -> Div {
     let data = ts.data.clone();
-    let saved = data.read(cx).connection.clone();
+    let saved = ts.shown.connection.clone();
     state.update(cx, |s, _| {
         if s.base != saved {
             s.drafts.follow(&s.base, &saved);
@@ -84,8 +84,7 @@ pub(super) fn render(
     let d = state.read(cx).drafts.clone();
     let save_error = state.read(cx).save_error.clone();
     let form = evaluate_form(&d, &saved);
-    let snapshot: MockData = data.read(cx).clone();
-    let connected = snapshot.nt_connected();
+    let connected = ts.shown.connected;
 
     let set = |f: fn(&mut Drafts, String)| {
         let state = state.clone();
@@ -151,7 +150,7 @@ pub(super) fn render(
         );
     }
 
-    let diagnostics = snapshot.nt.rows();
+    let diagnostics = ts.shown.diagnostics.clone();
 
     let state_timeout = state.clone();
     let sections = vec![

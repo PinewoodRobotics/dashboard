@@ -486,6 +486,18 @@ impl Nt4Client {
         protocol::write_value_frame(w, pubuid, ts, &p.type_str, value);
     }
 
+    /// When `poll` next has something to do without news from the transport.
+    pub fn next_due_us(&self) -> Option<i64> {
+        match self.state {
+            State::Idle => None,
+            State::Backoff => Some(self.backoff_until_us),
+            State::Connecting => Some(self.state_since_us + (self.connect_timeout_s * 1e6) as i64),
+            State::Syncing | State::Ready => {
+                Some(self.next_rtt_us.min(self.last_rx_us + LIVENESS_TIMEOUT_US + 1))
+            }
+        }
+    }
+
     pub fn poll(&mut self) {
         let now = self.clock.now_us();
         let gap = now - self.last_poll_us;
@@ -1234,6 +1246,38 @@ mod tests {
         assert_eq!(h.client.state(), State::Backoff);
         assert!(h.tn(0).closed_by_client());
         assert_eq!(h.diag().liveness_fires, 1);
+    }
+
+    #[test]
+    fn polling_only_when_due_keeps_every_deadline() {
+        let mut h = H::new();
+        assert_eq!(h.client.next_due_us(), None, "a stopped client has nothing to do");
+        let sleep = |h: &mut H| {
+            let us = h.client.next_due_us().unwrap() - h.clock.now_us();
+            h.clock.advance_us(us.max(0));
+            h.poll();
+            us
+        };
+        h.client.start();
+        assert_eq!(sleep(&mut h), 2_000_000);
+        assert_eq!(h.diag().connect_watchdog_fires, 1);
+        assert_eq!(sleep(&mut h), 0, "retried immediately");
+        h.t().server_refuse();
+        h.poll();
+        assert_eq!(sleep(&mut h), 250_000);
+        assert_eq!(h.client.state(), State::Connecting);
+
+        let mut h = H::new();
+        h.connect_ready();
+        let start = h.clock.now_us();
+        let mut polls = 0;
+        while h.client.state() == State::Ready {
+            assert!(sleep(&mut h) > 0);
+            polls += 1;
+        }
+        assert_eq!(h.diag().liveness_fires, 1);
+        assert_eq!(h.clock.now_us() - start, LIVENESS_TIMEOUT_US + 1);
+        assert!(polls <= 9, "{polls} polls");
     }
 
     #[test]

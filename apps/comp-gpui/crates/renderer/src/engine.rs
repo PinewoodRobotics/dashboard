@@ -92,6 +92,7 @@ pub fn start() -> App {
     }
     app.finish();
     app.cleanup();
+    crate::tile_pass::install(&mut app);
     // Only directional lights illuminate the stages. They never enter the cluster lists.
     app.world_mut()
         .resource_mut::<GlobalClusterSettings>()

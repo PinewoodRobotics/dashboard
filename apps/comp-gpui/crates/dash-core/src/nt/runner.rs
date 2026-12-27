@@ -16,10 +16,6 @@ use super::service::NtService;
 use super::topics::SubscriptionGroup;
 use super::ws_transport::{Waker, WsTransport};
 
-/// Longest the client thread sleeps without a command or socket news;
-/// bounds the timing error of backoff, watchdogs and RTT probes.
-const TICK: Duration = Duration::from_millis(5);
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Configure { host: String, port: u16, timeout_s: f64 },
@@ -110,15 +106,22 @@ impl Driver {
         out
     }
 
+    /// How long `step` has nothing to do unless a command or socket news arrives.
+    pub fn idle_for(&self) -> Duration {
+        let due = self.client.next_due_us().map_or(self.next_diag_us, |t| t.min(self.next_diag_us));
+        Duration::from_micros((due - self.client.clock.now_us()).max(0) as u64)
+    }
+
     pub fn state(&self) -> State {
         self.client.state()
     }
 }
 
 /// Starts the client thread with the WebSocket transport. Nothing connects
-/// until `configure` and `start` are sent.
-pub fn spawn(clock: Clock) -> NtService {
-    spawn_with(clock, |clock, waker| {
+/// until `configure` and `start` are sent. `on_events` runs on the client
+/// thread each time there is something new to `pump`.
+pub fn spawn(clock: Clock, on_events: impl Fn() + Send + 'static) -> NtService {
+    spawn_with(clock, on_events, |clock, waker| {
         let clock = clock.clone();
         Box::new(move |timeout_s| {
             Box::new(WsTransport::new(
@@ -132,7 +135,7 @@ pub fn spawn(clock: Clock) -> NtService {
 
 /// `make_factory` runs on the client thread, so the transports it builds
 /// need not be `Send`. The waker it gets nudges the thread out of its sleep.
-pub fn spawn_with<F>(clock: Clock, make_factory: F) -> NtService
+pub fn spawn_with<F>(clock: Clock, on_events: impl Fn() + Send + 'static, make_factory: F) -> NtService
 where
     F: FnOnce(&Clock, Waker) -> TransportFactory + Send + 'static,
 {
@@ -146,15 +149,15 @@ where
         .name("nt-client".into())
         .spawn(move || {
             let factory = make_factory(&clock, waker);
-            run(Driver::new(Nt4Client::new(clock, factory)), cmd_rx, ev_tx);
+            run(Driver::new(Nt4Client::new(clock, factory)), cmd_rx, ev_tx, on_events);
         })
         .expect("spawn nt-client thread");
     NtService::new(cmd_tx, ev_rx)
 }
 
-fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>) {
+fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>, on_events: impl Fn()) {
     'outer: loop {
-        let mut next = match cmd_rx.recv_timeout(TICK) {
+        let mut next = match cmd_rx.recv_timeout(driver.idle_for()) {
             Ok(cmd) => Some(cmd),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -171,9 +174,34 @@ fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>)
             };
         }
         let events = driver.step();
-        if !events.is_empty() && ev_tx.send(events).is_err() {
-            break;
+        if !events.is_empty() {
+            if ev_tx.send(events).is_err() {
+                break;
+            }
+            on_events();
         }
     }
     driver.client.stop();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn events_can_be_pumped_as_soon_as_they_are_announced() {
+        let (tx, rx) = mpsc::channel();
+        let mut nt = spawn(Clock::real(), move || {
+            let _ = tx.send(());
+        });
+        nt.configure("127.0.0.1", 1, 1.0);
+        nt.start();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while nt.diagnostics().host != "127.0.0.1" {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            nt.pump(0);
+        }
+    }
 }

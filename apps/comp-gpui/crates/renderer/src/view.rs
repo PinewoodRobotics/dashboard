@@ -20,6 +20,7 @@ use crate::model::ModelKey;
 use crate::pace::{self, PaintLock};
 use crate::slot::{self, Slot};
 use crate::stage::{RobotPose, Shot, StageKind, ViewCamera};
+use crate::tile_pass;
 
 const RING_SLOTS: u32 = 4;
 pub const CLEAR_COLOR: Color = Color::srgb_u8(0x0b, 0x0d, 0x12);
@@ -102,9 +103,10 @@ pub struct View {
 impl View {
     pub fn new(id: u32, kind: StageKind, max_ahead: usize, world: &mut World) -> Self {
         let rig = ViewCamera::new(kind);
+        let samples = tile_pass::camera(world);
         let camera = world
             .spawn((
-                Camera3d::default(),
+                samples,
                 Camera {
                     is_active: false,
                     // The finished image is copied from the camera's main texture instead.
@@ -113,7 +115,6 @@ impl View {
                     ..default()
                 },
                 RenderTarget::TextureView(ManualTextureViewHandle(id)),
-                Msaa::Sample2,
                 DebandDither::Disabled,
                 // Not None: Bevy 0.20.1 then creates a zero-sized texture, a validation error.
                 ClusterConfig::Single,
