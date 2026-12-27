@@ -177,7 +177,8 @@ fn every_app_opens_from_the_apps_button_and_only_then_the_dock_has_icons() {
         let mut rig = home(Scenario::Teleop);
         assert_eq!(pins(&mut rig), 0.0);
         touch(&mut rig, &[point(668.0, 1868.0)]);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rig.touch.update(&mut rig.cx, |_, window, _| window.refresh()).unwrap();
         rig.ticks(3);
         assert_eq!(pins(&mut rig), 1.0);
         touch(&mut rig, &[point(90.0 + 180.0 * i as f32, 1704.0)]);

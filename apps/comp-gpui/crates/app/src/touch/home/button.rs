@@ -13,8 +13,8 @@ use crate::widgets::{dpx, label, on_tap, press_state, tappable};
 
 const GROW_S: f32 = 0.8;
 const SHRINK_S: f32 = 0.5;
-const GRAY_FRAME: Duration = Duration::from_millis(80);
-const BLUE_FRAME: Duration = Duration::from_millis(40);
+const GRAY_FRAME: Duration = Duration::from_millis(100);
+const BLUE_FRAME: Duration = Duration::from_millis(50);
 const TEXT: f32 = 40.0;
 const START: &str = "Start Self Driving";
 const DRIVING: &str = "Self Driving";

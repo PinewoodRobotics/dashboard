@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::sync::{Arc, LazyLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dash_core::dash::wire::Alliance;
 use dash_core::dash::{DriveState, PathShown, TrackedRobot};
@@ -39,6 +39,9 @@ const HALO_M: (f64, f64) = (0.12, 1.0);
 const SURE: f64 = 0.5;
 const SETTLE_S: f64 = 0.08;
 const SNAP_M: f64 = 1.5;
+const RESTING_AFTER: Duration = Duration::from_millis(150);
+/// Keeps a 120 Hz display at 60 frames a second.
+const LEAST_FRAME: Duration = Duration::from_millis(12);
 /// Smaller moves are not worth a frame.
 const STEP_PX: f32 = 0.25;
 const STEP_RAD: f32 = 0.005;
@@ -180,6 +183,7 @@ pub struct FieldView {
     placed: Placed,
     pub shown: Shown,
     visible: bool,
+    moved: Option<Instant>,
 }
 
 impl FieldView {
@@ -187,7 +191,7 @@ impl FieldView {
         cx.observe(&data, |this, _, cx| this.follow(cx)).detach();
         let mut placed = Placed::default();
         let shown = Shown::of(data.read(cx), &mut placed);
-        Self { data, placed, shown, visible: true }
+        Self { data, placed, shown, visible: true, moved: None }
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -202,13 +206,37 @@ impl FieldView {
         let shown = Shown::of(self.data.read(cx), &mut self.placed);
         if shown != self.shown {
             self.shown = shown;
+            self.moved = Some(Instant::now());
             cx.notify();
         }
+    }
+
+    /// Robot values come at 50 Hz. While something moves, every frame of the display shows where
+    /// it is by then.
+    fn follow_frames(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible || self.moved.is_none_or(|at| at.elapsed() > RESTING_AFTER) {
+            return;
+        }
+        cx.on_next_frame(window, |this, window, cx| {
+            if this.moved.is_some_and(|at| at.elapsed() >= LEAST_FRAME) {
+                this.data.update(cx, |d, _| {
+                    let now = d.now_us();
+                    d.dash.step(now);
+                });
+                let before = this.moved;
+                this.follow(cx);
+                if this.moved != before {
+                    return;
+                }
+            }
+            this.follow_frames(window, cx);
+        });
     }
 }
 
 impl Render for FieldView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_frames(window, cx);
         let shown = self.shown.clone();
         canvas(|_, _, _| {}, move |panel, _, window, _| paint(&shown, panel, window)).size_full()
     }
@@ -234,9 +262,20 @@ impl Pen {
         }
     }
 
+    /// A smooth line through every point.
     fn stroke(&self, line: &[Point<f32>], color: Background, width: f32, window: &mut Window) {
         let mut path = PathBuilder::stroke(self.scale * width);
-        path.add_polygon(&line.iter().map(|p| self.at(*p)).collect::<Vec<_>>(), false);
+        path.move_to(self.at(line[0]));
+        let last = line.len() - 1;
+        for i in 0..last {
+            let toward = |at: Point<f32>, a: Point<f32>, b: Point<f32>, k: f32| {
+                self.at(point(at.x + (b.x - a.x) * k, at.y + (b.y - a.y) * k))
+            };
+            let (from, to) = (line[i], line[i + 1]);
+            let leaving = toward(from, line[i.saturating_sub(1)], to, 1.0 / 6.0);
+            let arriving = toward(to, from, line[(i + 2).min(last)], -1.0 / 6.0);
+            path.cubic_bezier_to(self.at(to), leaving, arriving);
+        }
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
         }
