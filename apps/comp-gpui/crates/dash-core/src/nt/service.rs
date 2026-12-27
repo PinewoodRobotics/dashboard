@@ -518,6 +518,40 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_stamped_when_sent_in_the_servers_clock() {
+        let mut h = H::new();
+        h.connect();
+        let mut stamp = |after_us: i64, nonce: &str| {
+            h.clock.advance_us(after_us);
+            assert!(h.nt.send_cmd(vec!["1".into(), nonce.into(), "fsd.engage".into()]));
+            h.poll();
+            let frames = h.t().sent_frames();
+            let last = frames.iter().rfind(|fr| fr[0] != M::Int(-1)).unwrap();
+            last[1].clone()
+        };
+        let synced = 9_000_000 + 500;
+        assert_eq!(stamp(0, "2"), M::Int(synced));
+        assert_eq!(stamp(700_000, "3"), M::Int(synced + 700_000));
+
+        h.t().server_close();
+        h.poll();
+        h.clock.advance_us(1_000_000);
+        h.poll();
+        h.t().server_accept();
+        h.poll();
+        let probe = h.t().sent_frames()[0].clone();
+        h.clock.advance_us(2000);
+        h.t().push_values(&[f(-1, 40_000, 2, probe[3].clone())]);
+        h.poll();
+        h.clock.advance_us(300_000);
+        assert!(h.nt.send_cmd(vec!["1".into(), "4".into(), "fsd.engage".into()]));
+        h.poll();
+        let sent: Vec<_> = h.t().sent_frames().into_iter().filter(|fr| fr[0] != M::Int(-1)).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0][1], M::Int(40_000 + 1000 + 300_000), "a restarted robot's clock");
+    }
+
+    #[test]
     fn read_only_refuses_commands() {
         let mut h = H::new();
         h.connect();

@@ -1,11 +1,13 @@
-//! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for the stance, sent like
-//! `auto.select` to the live link or the mock robot, and the request to start self-driving.
+//! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for starting self-driving and the
+//! stance, sent like `auto.select` to the live link or the mock robot.
 
 use std::time::{Duration, Instant};
 
 use dash_core::dash::DashModel;
 use dash_core::dash::command::{CmdSink, Commander};
-use dash_core::dash::fsd::{CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands};
+use dash_core::dash::fsd::{
+    CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
+};
 use gpui_kit::*;
 
 use crate::mock::MockData;
@@ -21,17 +23,8 @@ impl CmdSink for NoRobot {
     }
 }
 
-/// Why a request to start self-driving did not reach the robot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotAsked {
-    /// dash/1.2 only engages with `fsd.goto`, which needs a target, or on the driver's own control.
-    NoCommand,
-}
-
 pub struct FsdService {
     pub commands: FsdCommands,
-    #[cfg(test)]
-    pub engage_requests: usize,
     data: Entity<MockData>,
     drag: Option<i8>,
     released: Option<(i64, i8)>,
@@ -50,8 +43,6 @@ pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
         cx.observe(&data, |_, _, cx| cx.notify()).detach();
         FsdService {
             commands: FsdCommands::new(commander),
-            #[cfg(test)]
-            engage_requests: 0,
             data,
             drag: None,
             released: None,
@@ -77,23 +68,23 @@ pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
 }
 
 impl FsdService {
-    /// Asks the robot once to drive itself. Whether it does is only ever read from its state.
-    pub fn engage(&mut self, cx: &mut Context<Self>) -> Result<(), NotAsked> {
-        #[cfg(test)]
-        {
-            self.engage_requests += 1;
-        }
-        let asked = self.data.update(cx, |d, _| {
-            if d.nt_link.is_some() || d.replay.is_some() {
-                return Err(NotAsked::NoCommand);
-            }
-            d.robot.engage();
-            Ok(())
-        });
+    /// Asks the robot once to drive itself, with the nonce of the command. Whether it does is only
+    /// ever read from its state.
+    pub fn engage(&mut self, cx: &mut Context<Self>) -> Result<i64, FsdSendError> {
+        let asked = self.send(cx, |c, sink, m, now| c.fsd_engage(sink, m, now));
         if let Err(why) = asked {
-            eprintln!("comp-gpui: start self driving: not sent, {why:?}");
+            eprintln!("comp-gpui: fsd.engage: not sent, {why:?}");
         }
         asked
+    }
+
+    /// Whether the robot took the command or has yet to answer it, as of the values received.
+    pub fn not_refused(&mut self, nonce: i64, cx: &mut Context<Self>) -> bool {
+        self.tick(cx);
+        matches!(
+            self.commands.status(nonce),
+            Some(CommandStatus::Pending | CommandStatus::Applied)
+        )
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -104,8 +95,8 @@ impl FsdService {
         for t in before.iter().filter_map(|&n| self.commands.get(n)) {
             if t.status != CommandStatus::Pending {
                 settled = true;
-                let (name, args) = (t.command.name(), t.command.args().join(" "));
-                eprintln!("comp-gpui: {name} {args}: {:?}", t.status);
+                let sent = [vec![t.command.name().to_owned()], t.command.args()].concat();
+                eprintln!("comp-gpui: {}: {:?}", sent.join(" "), t.status);
             }
         }
         if settled {
