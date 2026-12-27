@@ -26,6 +26,7 @@ mod robot_look;
 mod sight;
 mod slot;
 mod stage;
+mod tile_pass;
 mod view;
 
 pub use options::Options;

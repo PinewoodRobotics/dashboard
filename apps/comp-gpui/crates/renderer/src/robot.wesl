@@ -59,7 +59,7 @@ fn dissolve_threshold(pixel: vec2<f32>) -> f32 {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     let paint = paint(in.instance_index);
-    @if(!GLASS)
+    @if(DISSOLVING)
     if dissolve_threshold(in.position.xy) >= paint.base.a {
         discard;
     }
