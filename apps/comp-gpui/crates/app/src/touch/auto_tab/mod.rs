@@ -383,7 +383,7 @@ pub fn render(
             lib.display_name(n).to_owned()
         })
     };
-    let (robot_only, active, robot_has, locked, choice) = s.read(cx, |sel, m, now| {
+    let (robot_only, active, robot_has, locked, choice) = s.read(|sel, m, now| {
         let active = sel.active_name(m);
         (
             sel.robot_only_names(m),
@@ -444,7 +444,7 @@ pub fn render(
         Some(format!("failed:{viewing}"))
     };
 
-    let validity = s.read(cx, |sel, m, _| sel.validity(m, &viewing));
+    let validity = s.read(|sel, m, _| sel.validity(m, &viewing));
     let mut warning = validity.text().to_owned();
     if warning.is_empty() && has_preview && !lib.auto_note(&viewing).is_empty() {
         warning = "Event copy broken: older preview".into();
@@ -459,7 +459,7 @@ pub fn render(
     let start = (s.model.inputs.pre_match && !locked)
         .then(|| s.model.start_check(&viewing))
         .flatten();
-    let button = s.read(cx, |sel, m, now| sel.button_for(m, &viewing, now));
+    let button = s.read(|sel, m, now| sel.button_for(m, &viewing, now));
     let detail_title = if viewing == NONE {
         "No Auto".to_owned()
     } else {
