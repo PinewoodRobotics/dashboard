@@ -294,6 +294,8 @@ pub fn init(data: Entity<MockData>, fixture: Option<Fixture>, cx: &mut App) {
     let stirred = Signal::default();
     let notify = stirred.clone();
     cx.observe(&svc, move |_, _| notify.notify()).detach();
+    let notify = stirred.clone();
+    cx.observe(&svc.read(cx).data.clone(), move |_, _| notify.notify()).detach();
     cx.spawn(async move |cx| {
         let mut resting = false;
         loop {
@@ -484,7 +486,7 @@ impl AutoService {
         }
 
         let unseen = self.tab_seen.map_or(Duration::ZERO, |t| t.elapsed());
-        if self.model.clock.active() && unseen > HIDDEN_AFTER / 2 {
+        if self.model.clock.active() && unseen > 2 * TICK {
             // A finger resting on the scrub bar changes nothing, so ask the tab whether it is there.
             changed = true;
         }

@@ -1,13 +1,18 @@
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
-use dash_core::dash::wire::{DashClock, DashMotion, Period};
+use dash_core::dash::auto_select::Status;
+use dash_core::dash::wire::{Drive, DashClock, DashMotion, DashState, Period};
 use dash_core::dash::{DriveState, Sample};
 use dash_core::nt;
+use dash_core::nt::client::ClientEvent;
+use dash_core::nt::runner::{Command, Event};
 use gpui_kit::*;
 
 use super::{SettingsPage, TabId, TouchScreen, TouchStart};
 use crate::autos::{self, AutoService};
 use crate::mock::{MockData, Scenario, lost_diagnostics};
+use crate::nt_source::NtLink;
 use crate::theme::TOUCH_DESIGN;
 use crate::updates::Blocker;
 
@@ -291,4 +296,138 @@ fn ages_are_drawn_again_while_an_app_shows_them() {
     rig.cx.executor().advance_clock(super::AGES_EVERY);
     rig.cx.run_until_parked();
     assert_eq!(rig.draws(), before + 1);
+}
+
+struct Live {
+    rig: Rig,
+    cmds: Receiver<Command>,
+    _events: Sender<Vec<Event>>,
+}
+
+impl Live {
+    fn new(tab: Option<TabId>, page: SettingsPage) -> Self {
+        let mut rig = Rig::new(Scenario::PreMatch, tab, page);
+        let (tx, cmds) = mpsc::channel();
+        let (events, rx) = mpsc::channel();
+        events
+            .send(vec![Event::Client(ClientEvent::State {
+                state: nt::State::Ready,
+                previous: nt::State::Syncing,
+            })])
+            .unwrap();
+        let link = NtLink::new(nt::NtService::new(tx, rx));
+        link.borrow_mut().pump(0);
+        rig.change(|d| {
+            d.nt_link = Some(link);
+            d.put(Sample::Motion(at(2.0, 3.0)));
+        });
+        Self { rig, cmds, _events: events }
+    }
+
+    fn rest(&mut self) {
+        self.rig.change(|d| {
+            d.clock.advance_s(4.0);
+            d.stirred = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+        });
+        self.rig.ticks(5);
+        let drawn = self.rig.draws();
+        self.rig.data.update(&mut self.rig.cx, |d, _| {
+            assert!(d.settled());
+            d.clock.advance_s(0.01);
+            d.put(Sample::Motion(at(7.0, 7.0)));
+        });
+        self.rig.ticks(5);
+        assert_eq!(self.rig.draws(), drawn, "the loop still runs");
+        self.rig.data.update(&mut self.rig.cx, |d, _| d.clock.advance_s(4.0));
+    }
+
+    #[track_caller]
+    fn wakes(&mut self, what: &str, f: impl FnOnce(&mut MockData)) {
+        self.rest();
+        let before = self.rig.draws();
+        self.rig.change(|d| {
+            d.stirred = Instant::now();
+            f(d);
+        });
+        self.rig.ticks(2);
+        assert!(self.rig.draws() > before, "{what} is not drawn after a silence");
+    }
+
+    fn start_text(&mut self) -> Option<String> {
+        self.rig.service(|s, _| s.model.start_check(s.model.preview_name()).map(|c| c.text()))
+    }
+
+    fn status(&mut self) -> Status {
+        self.rig.service(|s, _| s.read(|sel, m, t| sel.status(m, t)))
+    }
+}
+
+#[std::prelude::v1::test]
+fn the_auto_tab_wakes_for_each_shown_field_after_a_silence() {
+    let mut live = Live::new(Some(TabId::Auto), SettingsPage::Connection);
+    let mut texts = Vec::new();
+    for x in [2.0, 2.5, 3.0] {
+        live.wakes("the start pose", |d| d.put(Sample::Motion(at(x, 3.0))));
+        texts.push(live.start_text().expect("a start check"));
+    }
+    texts.dedup();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+
+    let before = live.rig.draws();
+    live.rig.data.update(&mut live.rig.cx, |d, _| d.clock.advance_s(1.0));
+    live.rig.ticks(2);
+    assert!(live.rig.draws() > before, "stale data is drawn without another value");
+
+    for is_red in [true, false] {
+        live.wakes("the alliance", |d| {
+            d.put(Sample::State(DashState { drive: Drive::Known(DriveState::Parked), is_red: Some(is_red) }));
+            d.put(Sample::Motion(at(2.0, 3.0)));
+        });
+        assert_eq!(live.rig.service(|s, _| s.model.inputs.alliance_red), Some(is_red));
+    }
+    live.wakes("the robot's auto", |d| d.put(Sample::AutoSelected("Stay And Shoot".into())));
+    live.wakes("the robot's list", |d| d.put(Sample::AutoOptions(vec!["Robot Only".into()])));
+    live.wakes("enabling", |d| d.put_drive(DriveState::Human));
+    live.wakes("disabling", |d| d.put_drive(DriveState::Parked));
+    live.wakes("a disconnect", |d| d.dash.set_connected(false));
+    live.wakes("a reconnect", |d| d.connect_robot(true));
+}
+
+#[std::prelude::v1::test]
+fn a_selection_after_a_silence_is_sent_once_and_times_out() {
+    let mut live = Live::new(Some(TabId::Auto), SettingsPage::Connection);
+    live.wakes("live data", |d| d.put(Sample::Motion(at(2.0, 3.0))));
+    let before = live.rig.draws();
+    assert!(live.rig.service(|s, cx| s.select("Stay And Shoot", cx)));
+    let sending = live.rig.draws();
+    assert!(sending > before);
+    let was = live.status();
+    live.rig.data.update(&mut live.rig.cx, |d, _| d.clock.advance_s(2.5));
+    live.rig.ticks(3);
+    assert_ne!(live.status(), was);
+    assert!(live.rig.draws() > sending);
+    live.wakes("a disconnect", |d| d.dash.set_connected(false));
+    live.wakes("a reconnect", |d| d.connect_robot(true));
+    let sent = live.cmds.try_iter().filter(|c| matches!(c, Command::Send { .. })).count();
+    assert_eq!(sent, 1);
+}
+
+#[std::prelude::v1::test]
+fn a_lost_link_is_drawn_on_every_tab_after_a_silence() {
+    for (tab, page) in [
+        (None, SettingsPage::Connection),
+        (Some(TabId::Settings), SettingsPage::Connection),
+        (Some(TabId::Settings), SettingsPage::Visual),
+        (Some(TabId::Settings), SettingsPage::Updates),
+    ] {
+        let mut live = Live::new(tab, page);
+        live.wakes("a disconnect", |d| {
+            d.dash.set_connected(false);
+            d.nt = lost_diagnostics(&d.nt);
+        });
+        live.wakes("a reconnect", |d| {
+            d.connect_robot(true);
+            d.nt.state = nt::State::Ready;
+        });
+    }
 }
