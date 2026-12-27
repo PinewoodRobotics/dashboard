@@ -16,7 +16,7 @@ use dash_core::dash::{DashModel, DriveState, Sample};
 use dash_core::playback::StartPoseLevel;
 use gpui_kit::*;
 
-use crate::mock::{MockData, base_autos};
+use crate::mock::{Answers, MockData, base_autos};
 use crate::wake::Signal;
 
 /// A recorded run takes no commands.
@@ -161,7 +161,7 @@ impl Fixture {
     }
 
     fn apply(&self, d: &mut MockData) {
-        d.robot.answers = self.answers;
+        d.robot.answers = if self.answers { Answers::Robot } else { Answers::Nothing };
         if let Some(options) = &self.options {
             d.robot.options = options.clone();
         }

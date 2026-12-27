@@ -3,17 +3,24 @@
 
 use std::time::{Duration, Instant};
 
-use dash_core::dash::DashModel;
-use dash_core::dash::command::{CmdSink, Commander};
+use dash_core::dash::command::{CmdSink, Commander, NotSent};
 use dash_core::dash::fsd::{
     CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
 };
+use dash_core::dash::wire::{AckResult, EndReason};
+use dash_core::dash::{DashModel, DriveState, Link};
 use gpui_kit::*;
 
 use crate::mock::MockData;
 use crate::wake::Signal;
 
 const TICK: Duration = Duration::from_millis(20);
+/// A robot a person drives does not move this fast by itself: somebody holds the stick.
+const DRIVEN_MPS: f32 = 0.3;
+
+fn log(line: impl std::fmt::Display) {
+    eprintln!("comp-gpui: {} {line}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"));
+}
 
 struct NoRobot;
 
@@ -26,6 +33,7 @@ impl CmdSink for NoRobot {
 pub struct FsdService {
     pub commands: FsdCommands,
     data: Entity<MockData>,
+    link: Link,
     drag: Option<i8>,
     released: Option<(i64, i8)>,
 }
@@ -40,9 +48,14 @@ pub fn try_service(cx: &App) -> Option<Entity<FsdService>> {
 
 pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
     let svc = cx.new(|cx| {
-        cx.observe(&data, |_, _, cx| cx.notify()).detach();
+        cx.observe(&data, |s: &mut FsdService, _, cx| {
+            s.log_link(cx);
+            cx.notify();
+        })
+        .detach();
         FsdService {
             commands: FsdCommands::new(commander),
+            link: data.read(cx).dash.link(),
             data,
             drag: None,
             released: None,
@@ -73,7 +86,7 @@ impl FsdService {
     pub fn engage(&mut self, tapped: Instant, cx: &mut Context<Self>) -> Result<i64, FsdSendError> {
         let asked = self.send(cx, |c, sink, m, now| c.fsd_engage(sink, m, tapped, now));
         if let Err(why) = asked {
-            eprintln!("comp-gpui: fsd.engage: not sent, {why:?}");
+            log(format_args!("fsd.engage: not sent, {why:?}"));
         }
         asked
     }
@@ -87,6 +100,37 @@ impl FsdService {
         )
     }
 
+    fn log_link(&mut self, cx: &App) {
+        let link = self.data.read(cx).dash.link();
+        let was = std::mem::replace(&mut self.link, link);
+        if link != was {
+            log(format_args!("robot link: {link:?}, was {was:?}"));
+        }
+    }
+
+    /// Why a sent `fsd.engage` started nothing, in the robot's words where it gave any.
+    pub fn why_not(&self, status: CommandStatus, cx: &App) -> SharedString {
+        match status {
+            CommandStatus::Refused(result) => refusal(result, &self.data.read(cx).dash),
+            CommandStatus::NoAnswer => "No answer from the robot".into(),
+            CommandStatus::RobotRestarted => "Robot restarted, tap again".into(),
+            CommandStatus::Pending | CommandStatus::Applied => "Robot did not start".into(),
+        }
+    }
+
+    /// `None` when the button says "Not connected" already.
+    pub fn why_not_sent(&self, error: FsdSendError, cx: &App) -> Option<SharedString> {
+        let text = match error {
+            FsdSendError::TooLate => "Too late, tap again",
+            FsdSendError::Unavailable(FsdAvailability::NotSupported) => NOT_SUPPORTED,
+            FsdSendError::Unavailable(FsdAvailability::NoLink | FsdAvailability::NoContract)
+            | FsdSendError::NotSent(NotSent::NoLink | NotSent::NoContract) => return None,
+            _ if self.data.read(cx).replay.is_some() => "This is a replay",
+            _ => "Not sent, tap again",
+        };
+        Some(text.into())
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         let before: Vec<i64> = self.commands.pending().map(|t| t.nonce).collect();
         let d = self.data.read(cx);
@@ -96,7 +140,7 @@ impl FsdService {
             if t.status != CommandStatus::Pending {
                 settled = true;
                 let sent = [vec![t.command.name().to_owned()], t.command.args()].concat();
-                eprintln!("comp-gpui: {}: {:?}", sent.join(" "), t.status);
+                log(format_args!("{}: {:?}", sent.join(" "), t.status));
             }
         }
         if settled {
@@ -125,6 +169,33 @@ impl FsdService {
         cx.notify();
         out
     }
+}
+
+const NOT_SUPPORTED: &str = "Not supported on this robot";
+
+fn refusal(result: AckResult, m: &DashModel) -> SharedString {
+    let text = match result {
+        AckResult::NotAllowed => match m.reported_state() {
+            Some(DriveState::Parked | DriveState::Hold | DriveState::Fault) => "Robot is disabled",
+            Some(DriveState::Estop) => "Robot is e-stopped",
+            Some(DriveState::Auto) => "Auto is running",
+            Some(DriveState::Test) => "Robot is in test mode",
+            Some(DriveState::Human) if stick_in_use(m) => "Center the stick",
+            _ => "Robot is not ready",
+        },
+        AckResult::EngageRefused => "No safe path right now",
+        AckResult::UnknownCommand => NOT_SUPPORTED,
+        AckResult::WrongBootId => "Robot restarted, tap again",
+        other => return format!("Robot refused (code {})", other.to_wire()).into(),
+    };
+    text.into()
+}
+
+/// The robot does not say that the stick keeps it from driving itself. After a takeover it stays
+/// so until the stick is centered, and a robot that moves under a person has its stick held.
+fn stick_in_use(m: &DashModel) -> bool {
+    m.fsd().is_some_and(|f| f.live && f.ended == EndReason::DriverTakeover)
+        || m.motion().is_some_and(|s| s.value.vx.hypot(s.value.vy) > DRIVEN_MPS)
 }
 
 #[expect(

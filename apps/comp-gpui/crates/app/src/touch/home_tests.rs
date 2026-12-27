@@ -179,7 +179,9 @@ fn a_resting_robot_that_goes_stale_asks_for_the_frames_of_the_fade() {
     display_frame(&mut rig);
     assert_eq!(display_frame(&mut rig), 0);
     rig.change(|d| d.clock.advance_s(0.5));
-    assert_eq!(display_frame(&mut rig), 1);
+    let before = rig.draws();
+    assert_eq!(display_frame(&mut rig), 2, "the field's and the button's");
+    assert_eq!(rig.draws(), before + 1);
 }
 
 /// Whose wall is at the bottom, once the picture and our robot are found to agree on it.

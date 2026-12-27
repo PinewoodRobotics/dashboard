@@ -63,6 +63,14 @@ pub fn base_autos() -> Vec<String> {
     .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answers {
+    Robot,
+    Nothing,
+    /// This ack code to every command.
+    Always(i64),
+}
+
 /// The robot behind the fixtures: its hello, its autos, and the robot PR's
 /// `DashCommandHandler` rules for `/dash/cmd`, including that NT drops a value equal to the last.
 #[derive(Clone, Debug)]
@@ -71,7 +79,7 @@ pub struct MockRobot {
     pub caps: i64,
     pub options: Vec<String>,
     pub selected: String,
-    pub answers: bool,
+    pub answers: Answers,
     inbox: Vec<(Vec<String>, Instant)>,
     seen: VecDeque<i64>,
     fsd: DashFsd,
@@ -86,7 +94,7 @@ impl MockRobot {
             caps: CAP_FSD | CAP_FSD_CMD | CAP_FSD_ENGAGE,
             options: base_autos(),
             selected: "Ball Shooter Left".into(),
-            answers: true,
+            answers: Answers::Robot,
             inbox: Vec::new(),
             seen: VecDeque::new(),
             fsd: DashFsd::START,
@@ -178,7 +186,7 @@ impl MockRobot {
     }
 
     fn run(&mut self, m: &mut DashModel, at_us: i64) {
-        if !self.answers {
+        if self.answers == Answers::Nothing {
             return;
         }
         let (due, waiting) = std::mem::take(&mut self.inbox)
@@ -189,7 +197,10 @@ impl MockRobot {
             let Some(cmd) = Cmd::decode(&value) else {
                 continue;
             };
-            let result = self.result(&cmd, m, at_us);
+            let result = match self.answers {
+                Answers::Always(code) => AckResult::from_wire(code),
+                _ => self.result(&cmd, m, at_us),
+            };
             m.apply(Sample::AutoSelected(self.selected.clone()), at_us);
             m.apply(
                 Sample::Ack(Ack {
@@ -352,6 +363,15 @@ impl MockData {
         self.dash.set_connected(up);
         if up {
             self.robot.publish(&mut self.dash, now);
+        }
+    }
+
+    /// Drops the fixture's link, or restores it with the robot a person drives.
+    pub fn relink(&mut self, up: bool) {
+        self.connect_robot(up);
+        if up {
+            self.put_drive(DriveState::Human);
+            self.put(Sample::Motion(seed_motion()));
         }
     }
 

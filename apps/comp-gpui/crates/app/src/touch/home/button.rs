@@ -6,25 +6,37 @@ use std::time::{Duration, Instant};
 
 use dash_core::dash::DriveState;
 use dash_core::dash::command::ACK_TIMEOUT_US;
+use dash_core::dash::fsd::CommandStatus;
 use gpui_kit::*;
 
-use super::dither::{self, CELL, COLS, Look, ROWS};
+use super::dither::{self, Grid, Look, Press};
 use super::field::FieldView;
+use super::words::{Text, Words};
 use super::{BUTTON, BUTTON_AT};
 use crate::anim::Tween;
+use crate::fsd;
 use crate::mock::MockData;
-use crate::theme::{WHITE, ZINC_500, alpha, ease_css, weight};
-use crate::widgets::{PressState, dpx, label, on_tap, press_state, tappable};
+use crate::theme::{ease_css, ease_out_css};
+use crate::widgets::{PressState, dpx, on_tap, press_state, tappable};
 
 const GROW_S: f32 = 0.8;
 const SHRINK_S: f32 = 0.5;
+const DIM_S: f32 = 0.5;
 const GRAY_FRAME: Duration = Duration::from_millis(100);
 const BLUE_FRAME: Duration = Duration::from_millis(50);
 const ANSWERED: Duration = Duration::from_micros(ACK_TIMEOUT_US as u64);
-const TEXT: f32 = 40.0;
-const START: &str = "Start Self Driving";
-const DRIVING: &str = "Self Driving";
+const REASON_SHOWN: Duration = Duration::from_millis(2200);
 const CENTER: Point<f32> = Point { x: BUTTON.width * 0.5, y: BUTTON.height * 0.5 };
+
+const PRESS_BLOCKS: f32 = 44.0;
+const PRESS_S: f32 = 0.45;
+const RING_S: f32 = 0.6;
+const SETTLE_BLOCKS: f32 = 16.0;
+const SETTLE_S: f32 = 0.55;
+const PRESS_LIFT: f32 = 1.5;
+const PRESS_RING: f32 = 1.0;
+/// A press whose release never arrives settles by itself after this long.
+const PRESS_HELD: Duration = Duration::from_millis(1500);
 
 /// What the robot says about driving itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +57,81 @@ impl Reported {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Finger(Instant),
+    /// By the tap with this nonce, until the robot answers it.
+    Tap(i64),
+    No,
+}
+
+struct Ripple {
+    from: Point<f32>,
+    front: Tween,
+    ring: Tween,
+    strength: Tween,
+    held: Held,
+}
+
+impl Ripple {
+    fn new(from: Point<f32>, held: Held) -> Self {
+        let mut front = Tween::new(0.0).with_easing(ease_out_css);
+        front.play(0.0, PRESS_BLOCKS, PRESS_S);
+        let mut ring = Tween::new(0.0);
+        ring.play(1.0, 0.0, RING_S);
+        Self { from, front, ring, strength: Tween::new(1.0), held }
+    }
+
+    fn settle(&mut self) {
+        if self.held != Held::No {
+            self.held = Held::No;
+            self.front.retarget(PRESS_BLOCKS + SETTLE_BLOCKS, SETTLE_S);
+            self.strength.retarget(0.0, SETTLE_S);
+        }
+    }
+
+    fn press(&self) -> Press {
+        let strength = self.strength.value();
+        Press {
+            from: self.from,
+            front: self.front.value(),
+            lift: PRESS_LIFT * strength,
+            ring: PRESS_RING * strength * self.ring.value(),
+        }
+    }
+}
+
+struct Ask {
+    nonce: i64,
+    at: Point<f32>,
+    sent: Instant,
+    /// Its answer has been shown, or can no longer be.
+    settled: bool,
+}
+
+struct Reason {
+    text: SharedString,
+    at: Instant,
+}
+
 pub struct EngageButton {
+    /// Over a live link. Without one a tap cannot reach the robot.
+    live: bool,
+    drive: Option<DriveState>,
     pub reported: Reported,
     pub grown: Tween,
     pub from: Point<f32>,
     /// When the robot was last known to drive itself, before it stopped.
     drove_until: Option<Instant>,
-    /// The taps sent to the robot since it last drove itself, with their nonces.
-    asked: Vec<(i64, Point<f32>, Instant)>,
+    /// The taps sent to the robot since it last drove itself.
+    asked: Vec<Ask>,
+    /// Why the last tap started nothing.
+    reason: Option<Reason>,
+    ripples: Vec<Ripple>,
+    /// The press that made the last ripple, by when it began.
+    pressed: Option<Instant>,
+    dim: Tween,
+    pub words: Words,
     /// Seconds the drifting gradients have run. They stand still while hidden or unknown.
     drifted: f32,
     drawn_at: Option<Instant>,
@@ -73,18 +152,25 @@ impl EngageButton {
             }
         })
         .detach();
-        cx.observe(data, |this, data, cx| {
-            let reported = Reported::of(data.read(cx));
-            this.report(reported, cx);
-        })
-        .detach();
-        let reported = Reported::of(data.read(cx));
+        cx.observe(data, |this, data, cx| this.follow(&data, cx)).detach();
+        if let Some(fsd) = fsd::try_service(cx) {
+            cx.observe(&fsd, |this, _, cx| this.hear_answers(cx)).detach();
+        }
+        let d = data.read(cx);
+        let (live, reported, drive) = (d.dash.is_live(), Reported::of(d), d.dash.reported_state());
         let mut this = Self {
+            live,
+            drive,
             reported,
             grown: Tween::new(if reported == Reported::On { 1.0 } else { 0.0 }).with_easing(ease_css),
             from: CENTER,
             drove_until: None,
             asked: Vec::new(),
+            reason: None,
+            ripples: Vec::new(),
+            pressed: None,
+            dim: Tween::new(if live { 0.0 } else { 1.0 }),
+            words: Words::new(Text::NotConnected),
             drifted: 0.0,
             drawn_at: None,
             visible: true,
@@ -93,8 +179,44 @@ impl EngageButton {
             waiting: false,
             pictures: Pictures::default(),
         };
+        this.words.jump(this.text());
         this.schedule(cx);
         this
+    }
+
+    fn text(&self) -> Text {
+        match &self.reason {
+            _ if !self.live => Text::NotConnected,
+            _ if self.reported == Reported::On => Text::Driving,
+            Some(reason) => Text::Reason(reason.text.clone()),
+            None => Text::Start,
+        }
+    }
+
+    fn follow(&mut self, data: &Entity<MockData>, cx: &mut Context<Self>) {
+        let d = data.read(cx);
+        let (live, reported, drive) = (d.dash.is_live(), Reported::of(d), d.dash.reported_state());
+        if (live, reported, drive) == (self.live, self.reported, self.drive) {
+            return;
+        }
+        if std::mem::replace(&mut self.drive, drive) != drive || !live {
+            self.reason = None;
+        }
+        if std::mem::replace(&mut self.live, live) != live {
+            let to = if live { 0.0 } else { 1.0 };
+            if self.visible {
+                self.dim.retarget(to, DIM_S);
+            } else {
+                self.dim.jump(to);
+            }
+        }
+        if !live {
+            self.asked.iter_mut().for_each(|ask| ask.settled = true);
+            self.ripples.iter_mut().for_each(Ripple::settle);
+        }
+        self.report(reported, cx);
+        self.schedule(cx);
+        cx.notify();
     }
 
     fn report(&mut self, reported: Reported, cx: &mut Context<Self>) {
@@ -118,40 +240,70 @@ impl EngageButton {
         } else if self.grown.target() != to {
             self.grown.retarget(to, if on { GROW_S } else { SHRINK_S });
         }
-        self.schedule(cx);
-        cx.notify();
     }
 
     /// The first recent tap the robot has not refused, forgetting them all.
     fn engaging_tap(&mut self, cx: &mut Context<Self>) -> Option<Point<f32>> {
         let asked = std::mem::take(&mut self.asked);
-        let fsd = crate::fsd::try_service(cx)?;
+        let fsd = fsd::try_service(cx)?;
         fsd.update(cx, |fsd, cx| {
             asked
                 .into_iter()
-                .filter(|(_, _, at)| at.elapsed() < ANSWERED)
-                .find(|(nonce, ..)| fsd.not_refused(*nonce, cx))
-                .map(|(_, at, _)| at)
+                .filter(|ask| ask.sent.elapsed() < ANSWERED)
+                .find(|ask| fsd.not_refused(ask.nonce, cx))
+                .map(|ask| ask.at)
         })
+    }
+
+    /// Shows why a tap started nothing, once that is known.
+    fn hear_answers(&mut self, cx: &mut Context<Self>) {
+        if self.asked.iter().all(|ask| ask.settled) {
+            return;
+        }
+        let Some(fsd) = fsd::try_service(cx) else {
+            return;
+        };
+        let mut why = None;
+        for ask in self.asked.iter_mut().filter(|ask| !ask.settled) {
+            let status = fsd.read(cx).commands.status(ask.nonce);
+            let waits = match status {
+                Some(CommandStatus::Pending) => true,
+                Some(CommandStatus::Applied) => ask.sent.elapsed() < ANSWERED,
+                _ => false,
+            };
+            if !waits {
+                ask.settled = true;
+                self.ripples.iter_mut().filter(|r| r.held == Held::Tap(ask.nonce)).for_each(Ripple::settle);
+                why = status.map(|status| fsd.read(cx).why_not(status, cx));
+            }
+        }
+        if let Some(text) = why {
+            self.explain(text, cx);
+        }
+    }
+
+    fn explain(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.reason = Some(Reason { text, at: Instant::now() });
+        cx.notify();
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
         self.drawn_at = None;
+        self.ripples.clear();
+        self.reason = None;
+        self.words.jump(self.text());
         self.schedule(cx);
         cx.notify();
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
-        let every = match self.reported {
-            Reported::On => BLUE_FRAME,
-            Reported::Off => GRAY_FRAME,
-            Reported::Unknown => {
-                self.frames = None;
-                self.drawn_at = None;
-                return;
-            }
-        };
+        if !self.live {
+            self.frames = None;
+            self.drawn_at = None;
+            return;
+        }
+        let every = if self.reported == Reported::On { BLUE_FRAME } else { GRAY_FRAME };
         self.frames = self.visible.then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -165,6 +317,7 @@ impl EngageButton {
     }
 
     fn next_picture(&mut self, cx: &mut Context<Self>) {
+        self.hear_answers(cx);
         self.waiting = !self.waiting && self.field.read(cx).moving();
         if !self.waiting {
             cx.notify();
@@ -176,18 +329,65 @@ impl EngageButton {
         if self.reported == Reported::On || self.drove_until.is_some_and(|until| Some(until) >= began) {
             return;
         }
-        let Some(fsd) = crate::fsd::try_service(cx) else {
+        let Some(fsd) = fsd::try_service(cx) else {
             return;
         };
-        if let Ok(nonce) = fsd.update(cx, |fsd, cx| fsd.engage(when, cx)) {
-            self.asked.retain(|(_, _, sent)| sent.elapsed() < ANSWERED);
-            self.asked.push((nonce, at, Instant::now()));
+        match fsd.update(cx, |fsd, cx| fsd.engage(when, cx)) {
+            Ok(nonce) => {
+                self.asked.retain(|ask| ask.sent.elapsed() < ANSWERED);
+                self.asked.push(Ask { nonce, at, sent: Instant::now(), settled: false });
+                match self.ripples.iter_mut().find(|r| matches!(r.held, Held::Finger(_))) {
+                    Some(ripple) => ripple.held = Held::Tap(nonce),
+                    None => self.ripple(at, Held::Tap(nonce)),
+                }
+            }
+            Err(error) => {
+                if let Some(text) = fsd.read(cx).why_not_sent(error, cx) {
+                    self.explain(text, cx);
+                }
+            }
         }
+    }
+
+    fn ripple(&mut self, from: Point<f32>, held: Held) {
+        self.ripples.iter_mut().for_each(Ripple::settle);
+        self.ripples.push(Ripple::new(from, held));
+    }
+
+    /// Follows the finger and the clock up to the frame about to be drawn, and says whether the
+    /// display's next frame will differ from it.
+    fn advance(&mut self, press: &PressState) -> bool {
+        if press.pressed && press.began != self.pressed {
+            self.pressed = press.began;
+            if self.live && self.reported != Reported::On {
+                self.ripple(on_button(press.start), Held::Finger(Instant::now()));
+            }
+        }
+        for ripple in &mut self.ripples {
+            if let Held::Finger(since) = ripple.held
+                && (!press.pressed || since.elapsed() >= PRESS_HELD)
+            {
+                ripple.settle();
+            }
+        }
+        let covered = self.grown.target() >= 1.0 && !self.grown.running();
+        self.ripples.retain(|r| !covered && (r.held != Held::No || r.strength.running()));
+        self.reason.take_if(|reason| reason.at.elapsed() >= REASON_SHOWN);
+        self.words.say(self.text());
+        self.grown.running()
+            || self.dim.running()
+            || self.words.running()
+            || self.ripples.iter().any(|r| [r.front, r.ring, r.strength].iter().any(Tween::running))
+    }
+
+    #[cfg(test)]
+    pub fn marks(&self) -> Vec<Press> {
+        self.ripples.iter().map(Ripple::press).collect()
     }
 
     fn look(&mut self) -> Look {
         let now = Instant::now();
-        if self.reported != Reported::Unknown {
+        if self.live {
             let since = self.drawn_at.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
             self.drifted += since.min(0.25);
         }
@@ -196,8 +396,14 @@ impl EngageButton {
             blue_at: self.drifted * 1.6,
             grown: self.grown.value(),
             from: self.from,
+            presses: self.ripples.iter().map(Ripple::press).collect(),
+            dim: self.dim.value(),
         }
     }
+}
+
+fn on_button(p: Point<f32>) -> Point<f32> {
+    point(p.x - BUTTON_AT.x, p.y - BUTTON_AT.y)
 }
 
 /// The pictures the last frames show, newest last. The GPU may still be reading them.
@@ -207,18 +413,15 @@ const PICTURES_KEPT: usize = 4;
 
 fn paint(look: &Look, pictures: &Pictures, at: Bounds<Pixels>, window: &mut Window) {
     let scale = window.scale_factor();
-    let cell = f32::from(dpx(window, CELL));
-    let pixel = |v: f32| (v * scale - 0.5).ceil().max(0.0);
-    let (left, top) = (f32::from(at.left()), f32::from(at.top()));
-    let edge = |from: f32, i: usize| (pixel(from + cell * i as f32) - pixel(from)) as u32;
-    let cols: [u32; COLS + 1] = std::array::from_fn(|i| edge(left, i));
-    let rows: [u32; ROWS + 1] = std::array::from_fn(|i| edge(top, i));
-    let pixels = dither::pixels(&dither::picture(look), &cols, &rows);
-    let Some(image) = image::RgbaImage::from_raw(cols[COLS], rows[ROWS], pixels).filter(|i| !i.is_empty()) else {
+    let pixel = |v: Pixels| (f32::from(v) * scale - 0.5).ceil().max(0.0) as usize;
+    let on = Bounds::new(at.origin, size(dpx(window, BUTTON.width), dpx(window, BUTTON.height)));
+    let (width, height) = (pixel(on.right()) - pixel(on.left()), pixel(on.bottom()) - pixel(on.top()));
+    let grid = Grid::new(width, height, f32::from(dpx(window, 1.0)) * scale);
+    let pixels = dither::pixels(&dither::picture(look, &grid), &grid);
+    let Some(image) = image::RgbaImage::from_raw(width as u32, height as u32, pixels).filter(|i| !i.is_empty()) else {
         return;
     };
     let picture = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
-    let on = Bounds::new(at.origin, size(cell * COLS as f32, cell * ROWS as f32).map(px));
     let _ = window.paint_image(on, on, Corners::default(), picture.clone(), 0, false);
     let mut pictures = pictures.borrow_mut();
     pictures.push_back(picture);
@@ -229,42 +432,27 @@ fn paint(look: &Look, pictures: &Pictures, at: Bounds<Pixels>, window: &mut Wind
     }
 }
 
-fn words(text: &'static str, color: Rgba, opacity: f32) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .opacity(opacity)
-        .child(label(text, TEXT, 400, color).font_weight(weight(500)))
-}
-
 impl Render for EngageButton {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.grown.running() {
+        let press = press_state("start-self-driving", window, cx);
+        if self.advance(press.read(cx)) {
             window.request_animation_frame();
         }
         let look = self.look();
         let pictures = self.pictures.clone();
-        let press = press_state("start-self-driving", window, cx);
-        let pressed = press.read(cx).pressed && self.reported != Reported::On;
-        let color = if self.reported == Reported::Unknown { ZINC_500 } else { WHITE };
         let entity = cx.entity();
         let start = press.clone();
         let tap = on_tap(move |_, cx| {
             let PressState { start: p, began, .. } = *start.read(cx);
             let when = input_time().unwrap_or_else(Instant::now);
-            entity.update(cx, |this, cx| this.tapped(point(p.x - BUTTON_AT.x, p.y - BUTTON_AT.y), began, when, cx));
+            entity.update(cx, |this, cx| this.tapped(on_button(p), began, when, cx));
         });
         let el = div()
             .id("start-self-driving")
             .relative()
             .size_full()
             .child(canvas(|_, _, _| {}, move |at, _, window, _| paint(&look, &pictures, at, window)).absolute().size_full())
-            .child(div().absolute().inset_0().bg(alpha(WHITE, if pressed { 0.14 } else { 0.0 })))
-            .child(words(START, color, 1.0 - (look.grown / 0.4).min(1.0)))
-            .child(words(DRIVING, WHITE, ((look.grown - 0.5) / 0.4).clamp(0.0, 1.0)));
+            .child(self.words.render(window));
         tappable(el, press, false, tap)
     }
 }

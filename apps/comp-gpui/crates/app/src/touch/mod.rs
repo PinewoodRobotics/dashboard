@@ -11,6 +11,8 @@ mod home_tests;
 mod howard_tab;
 mod layers;
 #[cfg(test)]
+mod press_tests;
+#[cfg(test)]
 mod redraw_tests;
 mod settings_tab;
 mod shown;

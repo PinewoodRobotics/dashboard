@@ -1,24 +1,32 @@
 //! The button's picture: blocks in a few flat colors, ordered-dithered between them.
 
-use gpui_kit::{Rgba, point};
+use gpui_kit::{Point, Rgba, point};
 
-use super::BUTTON;
 use crate::theme::hex;
 
+/// The side of a block in design pixels, before it is rounded to whole pixels of the display.
 pub const CELL: f32 = 4.0;
-pub const COLS: usize = (BUTTON.width / CELL) as usize;
-pub const ROWS: usize = (BUTTON.height / CELL) as usize;
 
-const GRAY: [Rgba; 4] = [hex(0x24262a), hex(0x2f3136), hex(0x3b3e44), hex(0x494c53)];
-const BLUE: [Rgba; 4] = [hex(0x0f55d6), hex(0x1a73ff), hex(0x3282ff), hex(0x4f95ff)];
-const SHADES: usize = GRAY.len();
-pub const COLORS: [Rgba; 2 * SHADES] = [
-    GRAY[0], GRAY[1], GRAY[2], GRAY[3], BLUE[0], BLUE[1], BLUE[2], BLUE[3],
+const GRAY: [Rgba; 6] =
+    [hex(0x25272c), hex(0x2e3137), hex(0x383b42), hex(0x43474f), hex(0x555963), hex(0x6a6f7a)];
+const BLUE: [Rgba; 4] = [hex(0x1260e6), hex(0x1a73ff), hex(0x2f80ff), hex(0x458dff)];
+/// The drifting gradient runs through this many shades. The grays above them are for presses.
+const SHADES: usize = BLUE.len();
+const COLORS: [Rgba; GRAY.len() + BLUE.len()] = [
+    GRAY[0], GRAY[1], GRAY[2], GRAY[3], GRAY[4], GRAY[5], BLUE[0], BLUE[1], BLUE[2], BLUE[3],
 ];
 
 /// How wide the edge of the growing blue is dithered, and its bright rim, in blocks.
 const EDGE: f32 = 34.0;
 const RIM: f32 = 9.0;
+/// The first and last blocks around the finger, skipped: a few alone look like a fault.
+const QUIET: f32 = 8.0;
+const PRESS_EDGE: f32 = 24.0;
+/// How far the gray lights up ahead of the blue.
+const AHEAD: f32 = 14.0;
+const AHEAD_EDGE: f32 = 16.0;
+const AHEAD_LIFT: f32 = 1.2;
+const DIM: f32 = 1.4;
 
 const BAYER: [[u8; 8]; 8] = [
     [0, 32, 8, 40, 2, 34, 10, 42],
@@ -31,31 +39,81 @@ const BAYER: [[u8; 8]; 8] = [
     [63, 31, 55, 23, 61, 29, 53, 21],
 ];
 
-/// Indices into `COLORS`, by row and column.
-pub type Picture = [[u8; COLS]; ROWS];
+/// Blocks of whole display pixels, so that all are the same size at any size of the window. The
+/// last ones may be cut off.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub width: usize,
+    pub height: usize,
+    /// Display pixels a side.
+    block: usize,
+    /// The same in blocks of [`CELL`], the unit of everything drawn.
+    step: f32,
+}
 
+impl Grid {
+    /// `scale` is the display pixels in a design pixel.
+    pub fn new(width: usize, height: usize, scale: f32) -> Self {
+        let block = (CELL * scale).round().max(1.0);
+        Self { width, height, block: block as usize, step: block / (CELL * scale) }
+    }
+
+    pub fn cols(&self) -> usize {
+        self.width.div_ceil(self.block)
+    }
+
+    pub fn rows(&self) -> usize {
+        self.height.div_ceil(self.block)
+    }
+
+    fn middle(&self, i: usize) -> f32 {
+        (i as f32 + 0.5) * self.step
+    }
+
+    /// The distance from `from` to the farthest corner.
+    fn reach(&self, from: Point<f32>) -> f32 {
+        let far = |at: f32, blocks: usize| at.max(blocks as f32 * self.step - at);
+        far(from.x, self.cols()).hypot(far(from.y, self.rows()))
+    }
+}
+
+/// A finger's mark on the gray, which spreads like the blue does.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Press {
+    /// In design pixels of the button, as `Look::from`.
+    pub from: Point<f32>,
+    /// How far the edge is out, in blocks.
+    pub front: f32,
+    /// In shades of gray.
+    pub lift: f32,
+    pub ring: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     /// Seconds of the drifting gradient.
     pub gray_at: f32,
     pub blue_at: f32,
     /// How far the blue has grown, 0 to 1, from this point of the button in design pixels.
     pub grown: f32,
-    pub from: gpui_kit::Point<f32>,
+    pub from: Point<f32>,
+    pub presses: Vec<Press>,
+    /// How far the gray has gone dark for want of a robot, 0 to 1.
+    pub dim: f32,
 }
 
 /// `sin(col * per_col + row * per_row + phase)` of every block, from the sines of its column and
 /// of its row.
 struct Ripple {
-    cols: [(f32, f32); COLS],
-    rows: [(f32, f32); ROWS],
+    cols: Vec<(f32, f32)>,
+    rows: Vec<(f32, f32)>,
 }
 
 impl Ripple {
-    fn new(per_col: f32, per_row: f32, phase: f32) -> Self {
+    fn new(grid: &Grid, per_col: f32, per_row: f32, phase: f32) -> Self {
         Self {
-            cols: std::array::from_fn(|col| ((col as f32 + 0.5) * per_col).sin_cos()),
-            rows: std::array::from_fn(|row| ((row as f32 + 0.5) * per_row + phase).sin_cos()),
+            cols: (0..grid.cols()).map(|col| (grid.middle(col) * per_col).sin_cos()).collect(),
+            rows: (0..grid.rows()).map(|row| (grid.middle(row) * per_row + phase).sin_cos()).collect(),
         }
     }
 
@@ -68,8 +126,8 @@ impl Ripple {
 struct Wave(Ripple, Ripple);
 
 impl Wave {
-    fn new(t: f32) -> Self {
-        Self(Ripple::new(0.045, 0.06, -t * 0.9), Ripple::new(0.021, -0.11, t * 0.55))
+    fn new(grid: &Grid, t: f32) -> Self {
+        Self(Ripple::new(grid, 0.045, 0.06, -t * 0.9), Ripple::new(grid, 0.021, -0.11, t * 0.55))
     }
 
     fn at(&self, col: usize, row: usize) -> f32 {
@@ -77,60 +135,76 @@ impl Wave {
     }
 }
 
-fn shade(wave: f32, threshold: f32) -> usize {
-    ((wave * (SHADES - 1) as f32 + threshold) as usize).min(SHADES - 1)
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
-/// The distance from `from` to the farthest corner, in blocks.
-fn reach(from: gpui_kit::Point<f32>) -> f32 {
-    let x = from.x.max(COLS as f32 - from.x);
-    let y = from.y.max(ROWS as f32 - from.y);
-    x.hypot(y)
+fn blocks(p: Point<f32>) -> Point<f32> {
+    point(p.x / CELL, p.y / CELL)
 }
 
-pub fn picture(look: &Look) -> Picture {
-    let center = point(look.from.x / CELL, look.from.y / CELL);
-    let front = look.grown * (reach(center) + EDGE);
-    let (gray, blue) = (Wave::new(look.gray_at), Wave::new(look.blue_at));
-    let color_at = |col: usize, row: usize| {
-        let threshold = (f32::from(BAYER[row % 8][col % 8]) + 0.5) / 64.0;
-        let behind = if look.grown <= 0.0 {
-            -1.0
-        } else if look.grown >= 1.0 {
-            f32::MAX
-        } else {
-            let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
-            front - (x - center.x).hypot(y - center.y) - threshold * EDGE
-        };
-        if behind < 0.0 {
-            shade(gray.at(col, row), threshold)
-        } else if behind < RIM {
-            2 * SHADES - 1
-        } else {
-            SHADES + shade(blue.at(col, row), threshold)
+impl Press {
+    /// The shades it adds to a block this far from the finger.
+    fn at(&self, away: f32, threshold: f32) -> f32 {
+        // The blocks that round up to the next shade come first, or the edge would be striped.
+        let behind = self.front - away - (1.0 - threshold) * PRESS_EDGE;
+        match behind {
+            ..0.0 => 0.0,
+            ..RIM => self.lift + self.ring,
+            _ => self.lift,
         }
-    };
-    std::array::from_fn(|row| std::array::from_fn(|col| color_at(col, row) as u8))
+    }
 }
 
-/// The picture's pixels in BGRA, with block edges at these pixels.
-pub fn pixels(picture: &Picture, cols: &[u32; COLS + 1], rows: &[u32; ROWS + 1]) -> Vec<u8> {
-    let colors = COLORS.map(|c| [c.b, c.g, c.r, c.a].map(|v| (v * 255.0).round() as u8));
-    let at = |edge: u32| edge as usize * 4;
-    let width = at(cols[COLS]);
-    let mut pixels = vec![0; width * rows[ROWS] as usize];
-    for (line, edges) in picture.iter().zip(rows.windows(2)) {
-        let (top, bottom) = (edges[0] as usize * width, edges[1] as usize * width);
-        let Some((first, rest)) = pixels[top..bottom].split_at_mut_checked(width) else {
-            continue;
-        };
-        for (color, edges) in line.iter().zip(cols.windows(2)) {
-            for pixel in first[at(edges[0])..at(edges[1])].as_chunks_mut().0 {
-                *pixel = colors[usize::from(*color)];
+/// The color of every block, row by row, as indices into `COLORS`.
+pub fn picture(look: &Look, grid: &Grid) -> Vec<u8> {
+    let center = blocks(look.from);
+    let front = (look.grown * (grid.reach(center) + EDGE + QUIET) - QUIET).max(0.0);
+    let ahead = front + (front * 0.4).min(AHEAD);
+    let presses: Vec<(Point<f32>, Press)> = look.presses.iter().map(|p| (blocks(p.from), *p)).collect();
+    let (gray, blue) = (Wave::new(grid, look.gray_at), Wave::new(grid, look.blue_at));
+    let color_at = |row: usize, col: usize| {
+        // Squeezed, so that no lone blocks speckle a shade that is all but flat.
+        let threshold = 0.06 + 0.88 * (f32::from(BAYER[row % 8][col % 8]) + 0.5) / 64.0;
+        let from = |p: Point<f32>| (grid.middle(col) - p.x).hypot(grid.middle(row) - p.y);
+        let shade = |value: f32, shades: usize| ((value + threshold).max(0.0) as usize).min(shades - 1);
+        let blue_shade = || GRAY.len() + shade(blue.at(col, row) * (SHADES - 1) as f32, SHADES);
+        if look.grown >= 1.0 {
+            return blue_shade();
+        }
+        let mut lift = presses.iter().map(|(at, press)| press.at(from(*at), threshold)).fold(0.0, f32::max);
+        if look.grown > 0.0 {
+            let away = from(center);
+            let behind = front - away - threshold * EDGE;
+            if behind >= RIM {
+                return blue_shade();
             }
+            if behind >= 0.0 {
+                return COLORS.len() - 1;
+            }
+            lift = lift.max(AHEAD_LIFT * smooth((ahead - away) / AHEAD_EDGE));
         }
-        for copy in rest.chunks_exact_mut(width) {
-            copy.copy_from_slice(first);
+        let value = gray.at(col, row) * (SHADES - 1) as f32 + lift - DIM * look.dim;
+        shade(value, GRAY.len())
+    };
+    let cells = (0..grid.rows()).flat_map(|row| (0..grid.cols()).map(move |col| (row, col)));
+    cells.map(|(row, col)| color_at(row, col) as u8).collect()
+}
+
+/// The picture's pixels in BGRA.
+pub fn pixels(picture: &[u8], grid: &Grid) -> Vec<u8> {
+    let colors = COLORS.map(|c| [c.b, c.g, c.r, c.a].map(|v| (v * 255.0).round() as u8));
+    let mut pixels = Vec::with_capacity(grid.width * grid.height * 4);
+    for (i, line) in picture.chunks_exact(grid.cols().max(1)).enumerate() {
+        let start = pixels.len();
+        for (col, color) in line.iter().enumerate() {
+            let wide = grid.block.min(grid.width - col * grid.block);
+            pixels.extend(std::iter::repeat_n(colors[usize::from(*color)], wide).flatten());
+        }
+        let row = start..pixels.len();
+        for _ in 1..grid.block.min(grid.height - i * grid.block) {
+            pixels.extend_from_within(row.clone());
         }
     }
     pixels
@@ -138,24 +212,46 @@ pub fn pixels(picture: &Picture, cols: &[u32; COLS + 1], rows: &[u32; ROWS + 1])
 
 #[cfg(test)]
 mod tests {
+    use super::super::BUTTON;
     use super::*;
-    use gpui_kit::Point;
 
     const CENTER: Point<f32> = Point { x: BUTTON.width * 0.5, y: BUTTON.height * 0.5 };
+    const FINGER: Point<f32> = Point { x: 100.0, y: 30.0 };
 
-    fn look(grown: f32, from: Point<f32>) -> Look {
-        Look { gray_at: 3.0, blue_at: 5.0, grown, from }
+    fn grid() -> Grid {
+        grid_at(1.0)
     }
 
-    fn blue(p: &Picture) -> Vec<(usize, usize)> {
-        let blue = |(i, c): (usize, &u8)| (usize::from(*c) >= SHADES).then_some((i % COLS, i / COLS));
-        p.as_flattened().iter().enumerate().filter_map(blue).collect()
+    fn grid_at(scale: f32) -> Grid {
+        let px = |v: f32| (v * scale).round() as usize;
+        Grid::new(px(BUTTON.width), px(BUTTON.height), scale)
+    }
+
+    fn look(grown: f32, from: Point<f32>) -> Look {
+        Look { gray_at: 3.0, blue_at: 5.0, grown, from, presses: Vec::new(), dim: 0.0 }
+    }
+
+    fn pressed(grown: f32, front: f32) -> Look {
+        let press = Press { from: FINGER, front, lift: 1.5, ring: 1.0 };
+        Look { presses: vec![press], ..look(grown, FINGER) }
+    }
+
+    fn blue(p: &[u8]) -> Vec<(usize, usize)> {
+        let cols = grid().cols();
+        let blue = |(i, c): (usize, &u8)| (usize::from(*c) >= GRAY.len()).then_some((i % cols, i / cols));
+        p.iter().enumerate().filter_map(blue).collect()
+    }
+
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let light = |c: Rgba| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) + 0.05;
+        (light(a) / light(b)).max(light(b) / light(a))
     }
 
     #[test]
     fn off_has_no_blue_and_on_has_nothing_else() {
-        assert!(blue(&picture(&look(0.0, CENTER))).is_empty());
-        assert_eq!(blue(&picture(&look(1.0, CENTER))).len(), COLS * ROWS);
+        assert!(blue(&picture(&look(0.0, CENTER), &grid())).is_empty());
+        assert_eq!(blue(&picture(&look(1.0, CENTER), &grid())).len(), 160 * 26);
     }
 
     #[test]
@@ -163,21 +259,54 @@ mod tests {
         for from in [CENTER, point(96.0, 30.0), point(630.0, 100.0)] {
             let mut before = Vec::new();
             for step in 1..=20 {
-                let cells = blue(&picture(&look(step as f32 / 20.0, from)));
+                let cells = blue(&picture(&look(step as f32 / 20.0, from), &grid()));
                 assert!(before.iter().all(|c| cells.contains(c)), "{from:?} at {step}");
                 before = cells;
             }
-            let early = blue(&picture(&look(0.12, from)));
+            let early = blue(&picture(&look(0.12, from), &grid()));
             let mean = early.iter().map(|c| c.0 as f32 + 0.5).sum::<f32>() / early.len() as f32;
             assert!((mean * CELL - from.x).abs() < 60.0, "{from:?}: around {}", mean * CELL);
         }
     }
 
     #[test]
+    fn a_press_is_gray_lights_only_around_the_finger_and_starts_from_nothing() {
+        let still = picture(&look(0.0, FINGER), &grid());
+        assert_eq!(picture(&pressed(0.0, 0.0), &grid()), still);
+        let press = picture(&pressed(0.0, 38.0), &grid());
+        assert!(blue(&press).is_empty());
+        let lit = press.iter().zip(&still).enumerate().filter(|(_, (a, b))| a != b);
+        let away = |i: usize| ((i % 160) as f32 + 0.5 - 25.0).hypot((i / 160) as f32 + 0.5 - 7.5);
+        assert!(lit.clone().count() > 700);
+        assert!(lit.clone().all(|(i, (a, b))| a > b && away(i) < 38.0));
+    }
+
+    #[test]
+    fn a_press_flows_into_the_blue() {
+        let changed = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        let mut before = picture(&pressed(0.0, 38.0), &grid());
+        for step in 1..=100 {
+            let now = picture(&pressed(step as f32 / 100.0, 38.0), &grid());
+            assert!(changed(&before, &now) < 260, "{} blocks change at {step}", changed(&before, &now));
+            before = now;
+        }
+    }
+
+    #[test]
+    fn white_words_can_be_read_on_every_shade() {
+        let white = crate::theme::WHITE;
+        assert!(GRAY.iter().all(|c| contrast(white, *c) > 4.5));
+        assert!(BLUE.iter().all(|c| contrast(white, *c) > 3.0), "large text");
+        let dark = picture(&Look { dim: 1.0, ..look(0.0, CENTER) }, &grid());
+        let brightest = GRAY[usize::from(*dark.iter().max().unwrap())];
+        assert!(contrast(crate::theme::ZINC_400, brightest) > 4.0);
+    }
+
+    #[test]
     fn the_waves_are_the_sines_they_stand_for() {
         for t in [0.0, 3.7, 900.0] {
-            let wave = Wave::new(t);
-            for (col, row) in [(0, 0), (77, 13), (COLS - 1, ROWS - 1)] {
+            let wave = Wave::new(&grid(), t);
+            for (col, row) in [(0, 0), (77, 13), (159, 25)] {
                 let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
                 let a = (x * 0.045 + y * 0.06 - t * 0.9).sin();
                 let b = (x * 0.021 - y * 0.11 + t * 0.55).sin();
@@ -187,21 +316,16 @@ mod tests {
     }
 
     #[test]
-    fn blocks_fill_the_pixels_between_their_edges() {
+    fn blocks_are_square_and_fill_the_button_at_any_scale() {
         for scale in [0.05, 0.9, 1.0, 1.51, 2.0] {
-            let edge = |i: usize| (i as f32 * CELL * scale).round() as u32;
-            let (cols, rows) = (std::array::from_fn(edge), std::array::from_fn(edge));
-            let picture = picture(&look(0.5, CENTER));
-            let pixels = pixels(&picture, &cols, &rows);
-            let (width, height) = (cols[COLS] as usize, rows[ROWS] as usize);
-            assert_eq!(pixels.len(), width * height * 4);
-            for (row, col) in [(0, 0), (12, 80), (ROWS - 1, COLS - 1)] {
-                let color = COLORS[usize::from(picture[row][col])];
-                for y in rows[row]..rows[row + 1] {
-                    for x in cols[col]..cols[col + 1] {
-                        let at = (y as usize * width + x as usize) * 4;
-                        assert_eq!(pixels[at + 2], (color.r * 255.0).round() as u8);
-                    }
+            let grid = grid_at(scale);
+            let picture = picture(&look(0.5, CENTER), &grid);
+            let pixels = pixels(&picture, &grid);
+            assert_eq!(pixels.len(), grid.width * grid.height * 4, "{scale}");
+            for y in 0..grid.height {
+                for x in 0..grid.width {
+                    let color = COLORS[usize::from(picture[y / grid.block * grid.cols() + x / grid.block])];
+                    assert_eq!(pixels[(y * grid.width + x) * 4 + 2], (color.r * 255.0).round() as u8);
                 }
             }
         }

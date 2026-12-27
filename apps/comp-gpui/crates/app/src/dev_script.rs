@@ -14,8 +14,10 @@
 //! spreads two fingers on a horizontal line through x,y from FROM to TO
 //! apart, and `pan2 a b [ms]` moves two fingers 80 apart from a to b.
 //!
-//! `drive human` and `drive fsd` have a fixture's robot report who drives, and `alliance red` and
-//! `alliance blue` its alliance.
+//! `drive human`, `drive fsd` and `drive parked` have a fixture's robot report who drives, and
+//! `alliance red` and `alliance blue` its alliance. `link down` and `link up` drop and restore its
+//! connection. `answer CODE` has it answer every command with that ack code, `answer none` with
+//! nothing and `answer all` as a robot would.
 
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use dash_core::dash::DriveState;
 use dash_core::playback::Alliance;
 use gpui_kit::*;
 
-use crate::mock::MockData;
+use crate::mock::{Answers, MockData};
 use crate::windows::ScreenKind;
 
 #[derive(Clone, Debug)]
@@ -37,6 +39,8 @@ pub enum Step {
     Touch(u64, TouchPhase, Point<f32>),
     Drive(DriveState),
     Alliance(Alliance),
+    Link(bool),
+    Answer(Answers),
 }
 
 fn parse_keystroke(spec: &str) -> anyhow::Result<Keystroke> {
@@ -135,6 +139,12 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
             ["wait", ms] => out.push(Step::Wait(ms.parse()?)),
             ["drive", "human"] => out.push(Step::Drive(DriveState::Human)),
             ["drive", "fsd"] => out.push(Step::Drive(DriveState::Fsd)),
+            ["drive", "parked"] => out.push(Step::Drive(DriveState::Parked)),
+            ["link", "up"] => out.push(Step::Link(true)),
+            ["link", "down"] => out.push(Step::Link(false)),
+            ["answer", "all"] => out.push(Step::Answer(Answers::Robot)),
+            ["answer", "none"] => out.push(Step::Answer(Answers::Nothing)),
+            ["answer", code] => out.push(Step::Answer(Answers::Always(code.parse()?))),
             ["alliance", "red"] => out.push(Step::Alliance(Alliance::Red)),
             ["alliance", "blue"] => out.push(Step::Alliance(Alliance::Blue)),
             ["on", "hud"] => out.push(Step::On(ScreenKind::Hud)),
@@ -219,12 +229,14 @@ pub fn run(
                     .await;
                 continue;
             }
-            if let Step::Drive(_) | Step::Alliance(_) = step {
+            if let Step::Drive(_) | Step::Alliance(_) | Step::Link(_) | Step::Answer(_) = step {
                 data.update(cx, |d, cx| {
                     if d.nt_link.is_none() && d.replay.is_none() {
                         match step {
                             Step::Drive(state) => d.put_drive(state),
                             Step::Alliance(alliance) => d.put_alliance(Some(alliance.is_red())),
+                            Step::Answer(answers) => d.robot.answers = answers,
+                            Step::Link(up) => d.relink(up),
                             _ => {}
                         }
                         d.refresh_drive();
@@ -292,7 +304,9 @@ pub fn run(
                         predicted_position: None,
                         force: None,
                     }),
-                    Step::Wait(_) | Step::On(_) | Step::Key(_) | Step::Drive(_) | Step::Alliance(_) => unreachable!(),
+                    Step::Wait(_) | Step::On(_) | Step::Key(_) | Step::Drive(_) | Step::Alliance(_) | Step::Link(_) | Step::Answer(_) => {
+                        unreachable!()
+                    },
                 };
                 window.dispatch_event(event, cx);
             });

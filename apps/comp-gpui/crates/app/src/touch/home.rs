@@ -5,6 +5,7 @@ pub(super) mod button;
 mod dither;
 pub(super) mod field;
 mod picture;
+mod words;
 
 use gpui_kit::*;
 
