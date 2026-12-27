@@ -3,11 +3,15 @@
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use dash_core::dash::{DashModel, RobotView, wire};
 use dash_core::nt::{self, Clock, NtService, topics};
 
+use gpui_kit::{App, Entity};
+
 use crate::mock::MockData;
+use crate::wake::Signal;
 
 /// A timestamp further from the synced clock than this is not trusted (section 7): the value
 /// counts as valid when it arrived.
@@ -66,6 +70,42 @@ impl std::fmt::Debug for NtLink {
     }
 }
 
+/// Longest between two updates while time alone can change what is shown.
+const TICK: Duration = Duration::from_millis(16);
+/// Shortest between two updates, so that a flood of packets cannot take over the UI thread.
+const MIN_GAP: Duration = Duration::from_millis(2);
+
+/// Connects, and updates `data` as soon as the network thread has something new.
+pub fn install(data: &Entity<MockData>, host: Option<String>, port: Option<u16>, cx: &mut App) {
+    let arrived = Signal::default();
+    let notify = arrived.clone();
+    let nt = nt::spawn(Clock::real(), move || notify.notify());
+    let source = data.update(cx, |d, _| NtSource::start(d, nt, host, port));
+    let source = Rc::new(RefCell::new(source));
+    let on_settings = source.clone();
+    cx.observe(data, move |data, cx| {
+        on_settings.borrow_mut().sync_settings(data.read(cx));
+    })
+    .detach();
+    let data = data.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let ticked = Instant::now();
+            let settled = data.update(cx, |d, cx| {
+                if source.borrow_mut().tick(d) {
+                    cx.notify();
+                }
+                d.settled()
+            });
+            arrived.notified_within((!settled).then_some(TICK), cx).await;
+            if let Some(early) = MIN_GAP.checked_sub(ticked.elapsed()) {
+                cx.background_executor().timer(early).await;
+            }
+        }
+    })
+    .detach();
+}
+
 pub struct NtSource {
     nt: NtLink,
     clock: Clock,
@@ -78,15 +118,7 @@ pub struct NtSource {
 impl NtSource {
     /// Clears the fixture values and starts connecting. Overrides win over the
     /// saved connection settings, as Godot's `--nt-host` / `--nt-port` do.
-    pub fn start(
-        data: &mut MockData,
-        host_override: Option<String>,
-        port_override: Option<u16>,
-    ) -> Self {
-        Self::start_with(data, nt::spawn(Clock::real()), host_override, port_override)
-    }
-
-    fn start_with(
+    fn start(
         data: &mut MockData,
         nt: NtService,
         host_override: Option<String>,
@@ -140,6 +172,9 @@ impl NtSource {
         let model_now = data.now_us();
         data.dash.step(model_now);
         let mut changed = !pumped.is_empty();
+        if changed {
+            data.stirred = Instant::now();
+        }
         for ready in pumped.connection {
             data.dash.set_connected(ready);
         }
@@ -198,7 +233,7 @@ mod tests {
             let (tx, cmds) = mpsc::channel();
             let (events, ev_rx) = mpsc::channel();
             let mut data = MockData::new(crate::mock::Scenario::PreMatch);
-            let src = NtSource::start_with(&mut data, NtService::new(tx, ev_rx), None, None);
+            let src = NtSource::start(&mut data, NtService::new(tx, ev_rx), None, None);
             Self {
                 data,
                 src,
@@ -245,6 +280,34 @@ mod tests {
             !l.sent().iter().any(|c| matches!(c, Command::Send { .. })),
             "nothing is sent on a connect"
         );
+    }
+
+    #[test]
+    fn the_loops_rest_only_after_a_quiet_live_robot() {
+        let ago = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+        let mut l = Live::new();
+        assert!(!l.data.settled());
+        l.data.stirred = ago;
+        assert!(l.data.settled());
+        l.set_state(State::Ready);
+        assert!(!l.data.settled(), "a connection stirs it");
+        l.data.stirred = ago;
+        l.values(&[(wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2]))]);
+        assert!(!l.data.settled(), "a value stirs it");
+        l.values(&[
+            (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 0, 2027, 0, 9, 1])),
+            (wire::CLOCK, "struct:DashClock", NtValue::Raw(vec![2, 1, 0x87, 0])),
+        ]);
+        l.set_state(State::Backoff);
+        l.data.stirred = ago;
+        let now = l.data.now_us();
+        l.data.dash.step(now + 5_000_000);
+        assert!(!l.data.settled(), "the clock runs down through a link loss");
+        l.data.dash.step(now + 200_000_000);
+        assert!(l.data.settled());
+        let mut mock = MockData::new(crate::mock::Scenario::Teleop);
+        mock.stirred = ago;
+        assert!(!mock.settled(), "the mock robot needs its ticks");
     }
 
     #[test]

@@ -19,6 +19,7 @@ use protocol::{
 
 use crate::autos::AutoService;
 use crate::mock::MockData;
+use crate::wake::Signal;
 
 const FPS: u32 = 120;
 /// The model fades the other robots out by its clock, which runs whether or not data arrives.
@@ -123,15 +124,26 @@ pub fn install(
 ) {
     let bridge = Bridge3d::adopt(renderer.launched, cx);
     let robot = cx.new(|cx| {
-        cx.observe(&data, |this: &mut Robot3d, _, cx| this.send(cx))
-            .detach();
+        let stirred = Signal::default();
+        let notify = stirred.clone();
+        cx.observe(&data, move |this: &mut Robot3d, _, cx| {
+            this.send(cx);
+            notify.notify();
+        })
+        .detach();
         cx.observe(&autos, |this: &mut Robot3d, _, cx| this.send(cx))
             .detach();
         cx.spawn(async move |this: WeakEntity<Robot3d>, cx: &mut AsyncApp| {
+            let mut resting = false;
             loop {
-                cx.background_executor().timer(ROBOTS_EVERY).await;
-                if this.update(cx, |this, cx| this.send_robots(cx)).is_err() {
-                    break;
+                stirred.tick(ROBOTS_EVERY, resting, cx).await;
+                let sent = this.update(cx, |this, cx| {
+                    this.send_robots(cx);
+                    this.data.read(cx).settled()
+                });
+                match sent {
+                    Ok(settled) => resting = settled,
+                    Err(_) => break,
                 }
             }
         })
