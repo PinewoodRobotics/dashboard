@@ -16,6 +16,7 @@ const CM_MAX: f64 = 32767.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FsdCommandKind {
+    Engage,
     Goto,
     Clear,
     Stance,
@@ -24,6 +25,8 @@ pub enum FsdCommandKind {
 /// A command in wire units: centimetres, milliradians and the stance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FsdCommand {
+    /// Start FSD's own play, as the driver's own engage control does.
+    Engage,
     /// `heading_mrad: None` lets the robot pick.
     Goto {
         x_cm: i16,
@@ -66,6 +69,7 @@ impl FsdCommand {
 
     pub fn kind(&self) -> FsdCommandKind {
         match self {
+            FsdCommand::Engage => FsdCommandKind::Engage,
             FsdCommand::Goto { .. } => FsdCommandKind::Goto,
             FsdCommand::Clear => FsdCommandKind::Clear,
             FsdCommand::Stance { .. } => FsdCommandKind::Stance,
@@ -74,6 +78,7 @@ impl FsdCommand {
 
     pub fn name(&self) -> &'static str {
         match self {
+            FsdCommand::Engage => wire::FSD_ENGAGE,
             FsdCommand::Goto { .. } => wire::FSD_GOTO,
             FsdCommand::Clear => wire::FSD_CLEAR,
             FsdCommand::Stance { .. } => wire::FSD_STANCE,
@@ -91,7 +96,7 @@ impl FsdCommand {
                 .flatten()
                 .map(|v| v.to_string())
                 .collect(),
-            FsdCommand::Clear => Vec::new(),
+            FsdCommand::Engage | FsdCommand::Clear => Vec::new(),
             FsdCommand::Stance { offense } => vec![offense.to_string()],
         }
     }
@@ -115,7 +120,8 @@ pub enum FsdAvailability {
     NoLink,
     /// No `/dash/hello` on this connection.
     NoContract,
-    /// `FSD_CMD` is clear (a 1.0 robot, or bit 2 without bit 0): hide the FSD controls.
+    /// `FSD_CMD` is clear (a 1.0 robot, or bit 2 without bit 0): hide the FSD controls. For
+    /// `fsd.engage`, `FSD_ENGAGE` is.
     NotSupported,
     /// `FSD_CMD` is set but no `/dash/fsd` arrived on this connection: controls stay hidden.
     NoFsdValue,
@@ -130,13 +136,21 @@ pub enum FsdAvailability {
 /// The dashboard's own rule for each command, from the robot's state (sections 11.2 and 11.4):
 /// a live link, a hello, `FSD_CMD`, a `/dash/fsd` value, and the command's allowed drive states.
 /// `fsd.goto` from HUMAN also needs `localized`. The robot has the final word: the Driver
-/// Station mode, its takeover input and its engage check are not on the wire.
+/// Station mode, its takeover input and its engage check are not on the wire. `fsd.engage` needs
+/// only the live link and `FSD_ENGAGE`: everything else is the robot's to refuse.
 pub fn availability(m: &DashModel, kind: FsdCommandKind) -> FsdAvailability {
     if !m.is_live() {
         return FsdAvailability::NoLink;
     }
     if m.hello().is_none() {
         return FsdAvailability::NoContract;
+    }
+    if kind == FsdCommandKind::Engage {
+        return if m.caps().fsd_engage {
+            FsdAvailability::Available
+        } else {
+            FsdAvailability::NotSupported
+        };
     }
     if !m.caps().fsd_cmd {
         return FsdAvailability::NotSupported;
@@ -147,7 +161,7 @@ pub fn availability(m: &DashModel, kind: FsdCommandKind) -> FsdAvailability {
     let drive = m.drive_state();
     let allowed = match kind {
         FsdCommandKind::Goto => matches!(drive, Some(DriveState::Fsd | DriveState::Human)),
-        FsdCommandKind::Clear => true,
+        FsdCommandKind::Clear | FsdCommandKind::Engage => true,
         FsdCommandKind::Stance => !matches!(
             drive,
             None | Some(DriveState::Test | DriveState::Fault | DriveState::Estop)
@@ -240,10 +254,12 @@ impl FsdCommands {
     }
 
     /// [`availability`] plus this dashboard's own record: a robot that answered 3 to an
-    /// `fsd.*` command this boot is not sent more.
+    /// `fsd.*` command this boot is not sent more, `fsd.engage` aside.
     pub fn availability(&self, m: &DashModel, kind: FsdCommandKind) -> FsdAvailability {
         match availability(m, kind) {
-            FsdAvailability::Available if m.boot_id() == self.rejected_boot => {
+            FsdAvailability::Available
+                if kind != FsdCommandKind::Engage && m.boot_id() == self.rejected_boot =>
+            {
                 FsdAvailability::RobotRejects
             }
             a => a,
@@ -253,6 +269,16 @@ impl FsdCommands {
     /// "FSD available now": a tap on the field map may send `fsd.goto`.
     pub fn available(&self, m: &DashModel) -> bool {
         self.availability(m, FsdCommandKind::Goto) == FsdAvailability::Available
+    }
+
+    /// Start FSD's own play. While FSD drives already the robot answers 0 and changes nothing.
+    pub fn fsd_engage(
+        &mut self,
+        sink: &mut dyn CmdSink,
+        m: &DashModel,
+        now_us: i64,
+    ) -> Result<i64, FsdSendError> {
+        self.send(sink, m, FsdCommand::Engage, now_us)
     }
 
     /// Go to a blue-origin point in metres, with an optional heading in radians. From HUMAN this
@@ -358,7 +384,9 @@ impl FsdCommands {
                 at_us: t.sent_at_us,
             };
             t.status = CommandStatus::of(command::answer(&sent, m, now_us));
-            if t.status == CommandStatus::Refused(AckResult::UnknownCommand) {
+            if t.status == CommandStatus::Refused(AckResult::UnknownCommand)
+                && t.command != FsdCommand::Engage
+            {
                 self.rejected_boot = Some(t.boot_id);
             }
         }
@@ -650,6 +678,115 @@ mod tests {
         m.apply(Sample::Motion(DashMotion::default()), 0);
         m.apply(Sample::Fsd(DashFsd::START), 0);
         assert!(c.available(&m), "a new boot gets a new chance");
+    }
+
+    const ENGAGE: i64 = wire::CAP_FSD | wire::CAP_FSD_CMD | wire::CAP_FSD_ENGAGE;
+
+    #[test]
+    fn an_engage_is_one_value_without_arguments() {
+        let m = robot(ENGAGE, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(87));
+        assert_eq!(c.fsd_engage(&mut wire, &m, 0), Ok(88));
+        assert_eq!(c.fsd_engage(&mut wire, &m, 0), Ok(89));
+        assert_eq!(
+            wire.sent,
+            [
+                ["731204", "88", "fsd.engage"],
+                ["731204", "89", "fsd.engage"]
+            ]
+        );
+        for now in [0, 1_000_000, ACK_TIMEOUT_US, 60_000_000] {
+            c.update(&m, now);
+        }
+        assert_eq!(wire.sent.len(), 2, "never again by itself");
+    }
+
+    #[test]
+    fn an_engage_needs_only_a_live_link_and_its_capability() {
+        use FsdAvailability as A;
+        let engage = |m: &DashModel| availability(m, FsdCommandKind::Engage);
+        for d in [
+            DriveState::Parked,
+            DriveState::Hold,
+            DriveState::Human,
+            DriveState::Auto,
+            DriveState::Fsd,
+            DriveState::Test,
+            DriveState::Fault,
+            DriveState::Estop,
+        ] {
+            assert_eq!(engage(&robot(ENGAGE, d, false)), A::Available, "{d:?}");
+        }
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        for caps in [0, 1, 31, 32, 33, 36] {
+            let m = robot(caps, DriveState::Human, true);
+            assert_eq!(
+                c.fsd_engage(&mut wire, &m, 0),
+                Err(FsdSendError::Unavailable(A::NotSupported)),
+                "caps {caps}"
+            );
+        }
+        let mut m = robot(ENGAGE, DriveState::Human, true);
+        m.step(1_000_000);
+        assert_eq!(engage(&m), A::NoLink, "stale");
+        m.set_connected(false);
+        assert_eq!(engage(&m), A::NoLink);
+        m.set_connected(true);
+        assert_eq!(
+            c.fsd_engage(&mut wire, &m, 0),
+            Err(FsdSendError::Unavailable(A::NoLink))
+        );
+        m.apply(hello(731204, ENGAGE), 1_000_000);
+        m.apply(Sample::Motion(DashMotion::default()), 1_000_000);
+        assert_eq!(engage(&m), A::Available, "no /dash/fsd value yet");
+        assert!(wire.sent.is_empty(), "nothing was kept for later");
+    }
+
+    #[test]
+    fn a_refused_engage_says_why_and_blocks_nothing() {
+        let mut m = robot(63, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        for code in 1..=7 {
+            let n = c.fsd_engage(&mut wire, &m, 0).unwrap();
+            ack(&mut m, n, code);
+            c.update(&m, 0);
+            assert_eq!(c.status(n).unwrap().ack_code(), Some(code));
+        }
+        assert!(c.available(&m), "a 3 to fsd.engage says nothing of the others");
+        let clear = c.fsd_clear(&mut wire, &m, 0).unwrap();
+        ack(&mut m, clear, 3);
+        c.update(&m, 0);
+        assert!(!c.available(&m));
+        assert!(c.fsd_engage(&mut wire, &m, 0).is_ok());
+    }
+
+    #[test]
+    fn the_last_ack_repeated_after_a_reconnect_answers_only_its_own_command() {
+        let mut m = robot(ENGAGE, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        let old = c.fsd_engage(&mut wire, &m, 0).unwrap();
+        ack(&mut m, old, 0);
+        c.update(&m, 0);
+        m.set_connected(false);
+        m.set_connected(true);
+        m.apply(hello(731204, ENGAGE), 0);
+        m.apply(Sample::Motion(DashMotion::default()), 0);
+        let new = c.fsd_engage(&mut wire, &m, 0).unwrap();
+        ack(&mut m, old, 0);
+        c.update(&m, 0);
+        assert_eq!(c.status(new), Some(CommandStatus::Pending));
+        ack(&mut m, new, 1);
+        ack(&mut m, old, 0);
+        c.update(&m, 0);
+        assert_eq!(
+            c.status(new),
+            Some(CommandStatus::Refused(AckResult::NotAllowed))
+        );
+        assert_eq!(wire.sent.len(), 2);
     }
 
     #[test]

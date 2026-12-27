@@ -5,7 +5,7 @@
 //! trip, stance and last end reason), [`DashModel::fsd_end`] (end cues), [`DashModel::path_cues`]
 //! (contact and safety on the shown path), [`DashModel::fsd_refusal`] (refused engages),
 //! [`DashModel::caps`], and [`fsd::FsdCommands`] to send
-//! `fsd.goto`, `fsd.clear` and `fsd.stance` and follow each command's ack.
+//! `fsd.engage`, `fsd.goto`, `fsd.clear` and `fsd.stance` and follow each command's ack.
 
 pub mod auto_select;
 pub mod clock;

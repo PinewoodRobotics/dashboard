@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use dash_core::dash::command::CmdSink;
 use dash_core::dash::wire::{
-    self, Ack, AckResult, CAP_FSD, Cmd, DashClock, DashMotion, DashState, Drive, Hello, Period,
+    self, Ack, AckResult, CAP_FSD, CAP_FSD_CMD, CAP_FSD_ENGAGE, Cmd, DashClock, DashFsd,
+    DashMotion, DashState, Drive, EndReason, FsdStatus, Hello, Period,
 };
 use dash_core::dash::{Clock, DashModel, DriveState, RobotView, Sample};
 use dash_core::nt;
@@ -72,8 +73,9 @@ pub struct MockRobot {
     pub selected: String,
     pub answers: bool,
     inbox: Vec<(Vec<String>, Instant)>,
-    applied: VecDeque<i64>,
-    engage_asked: Option<Instant>,
+    seen: VecDeque<i64>,
+    fsd: DashFsd,
+    reports: i64,
     pub last_cmd: Option<Vec<String>>,
 }
 
@@ -81,13 +83,14 @@ impl MockRobot {
     fn new() -> Self {
         Self {
             boot_id: 123_456_789,
-            caps: CAP_FSD,
+            caps: CAP_FSD | CAP_FSD_CMD | CAP_FSD_ENGAGE,
             options: base_autos(),
             selected: "Ball Shooter Left".into(),
             answers: true,
             inbox: Vec::new(),
-            applied: VecDeque::new(),
-            engage_asked: None,
+            seen: VecDeque::new(),
+            fsd: DashFsd::START,
+            reports: 0,
             last_cmd: None,
         }
     }
@@ -109,40 +112,74 @@ impl MockRobot {
         m.apply(Sample::AutoSelected(self.selected.clone()), at_us);
     }
 
-    fn result(&mut self, cmd: &Cmd, drive: Option<DriveState>) -> AckResult {
-        if cmd.boot_id != self.boot_id {
-            AckResult::WrongBootId
-        } else if self.applied.contains(&cmd.nonce) {
-            AckResult::NotAllowed
-        } else if cmd.name != wire::AUTO_SELECT {
-            AckResult::UnknownCommand
-        } else if cmd.args.len() != 1 || !(cmd.args[0].is_empty() || self.options.contains(&cmd.args[0])) {
-            AckResult::BadArguments
-        } else if drive != Some(DriveState::Parked) {
-            AckResult::NotAllowed
-        } else {
-            self.selected = cmd.args[0].clone();
-            self.applied.push_back(cmd.nonce);
-            if self.applied.len() > REMEMBERED_NONCES {
-                self.applied.pop_front();
+    /// `/dash/state` with the `/dash/fsd` value that belongs to it, at one timestamp of their own.
+    fn report_drive(&mut self, m: &mut DashModel, state: DashState, at_us: i64) {
+        self.reports += 1;
+        let stamp = at_us + self.reports;
+        let was_fsd = self.fsd.status == FsdStatus::Driving;
+        self.fsd = match state.drive {
+            Drive::Known(DriveState::Fsd) => DashFsd { status: FsdStatus::Driving, ..DashFsd::START },
+            Drive::Known(DriveState::Human) if was_fsd => {
+                DashFsd { ended: EndReason::DriverTakeover, ..DashFsd::START }
             }
-            AckResult::Applied
+            _ if was_fsd => DashFsd { ended: EndReason::Disabled, ..DashFsd::START },
+            _ => self.fsd,
+        };
+        m.apply_at(Sample::State(state), at_us, stamp);
+        if m.caps().fsd_cmd {
+            m.apply_at(Sample::Fsd(self.fsd), at_us, stamp);
         }
     }
 
-    /// The contract has no command for this yet, so only the fixtures' robot takes it.
-    pub fn engage(&mut self) {
-        self.engage_asked = Some(Instant::now());
+    fn result(&mut self, cmd: &Cmd, m: &mut DashModel, at_us: i64) -> AckResult {
+        if cmd.boot_id != self.boot_id {
+            return AckResult::WrongBootId;
+        }
+        if self.seen.contains(&cmd.nonce) {
+            return AckResult::NotAllowed;
+        }
+        self.seen.push_back(cmd.nonce);
+        if self.seen.len() > REMEMBERED_NONCES {
+            self.seen.pop_front();
+        }
+        match cmd.name.as_str() {
+            wire::AUTO_SELECT => self.select(&cmd.args, m.drive_state()),
+            wire::FSD_ENGAGE if self.hello().caps().fsd_engage => self.engage(&cmd.args, m, at_us),
+            _ => AckResult::UnknownCommand,
+        }
+    }
+
+    fn select(&mut self, args: &[String], drive: Option<DriveState>) -> AckResult {
+        match args {
+            [auto] if auto.is_empty() || self.options.contains(auto) => {
+                if drive != Some(DriveState::Parked) {
+                    return AckResult::NotAllowed;
+                }
+                self.selected = auto.clone();
+                AckResult::Applied
+            }
+            _ => AckResult::BadArguments,
+        }
+    }
+
+    fn engage(&mut self, args: &[String], m: &mut DashModel, at_us: i64) -> AckResult {
+        if !args.is_empty() {
+            return AckResult::BadArguments;
+        }
+        match m.drive_state() {
+            Some(DriveState::Fsd) => AckResult::Applied,
+            Some(DriveState::Human) => {
+                let is_red = m.robot().is_red;
+                self.report_drive(m, DashState { drive: Drive::Known(DriveState::Fsd), is_red }, at_us);
+                AckResult::Applied
+            }
+            _ => AckResult::NotAllowed,
+        }
     }
 
     fn run(&mut self, m: &mut DashModel, at_us: i64) {
         if !self.answers {
             return;
-        }
-        if self.engage_asked.is_some_and(|at| at.elapsed() >= ANSWER_AFTER) {
-            self.engage_asked = None;
-            let is_red = m.robot().is_red;
-            m.apply(Sample::State(DashState { drive: Drive::Known(DriveState::Fsd), is_red }), at_us);
         }
         let (due, waiting) = std::mem::take(&mut self.inbox)
             .into_iter()
@@ -152,7 +189,7 @@ impl MockRobot {
             let Some(cmd) = Cmd::decode(&value) else {
                 continue;
             };
-            let result = self.result(&cmd, m.drive_state());
+            let result = self.result(&cmd, m, at_us);
             m.apply(Sample::AutoSelected(self.selected.clone()), at_us);
             m.apply(
                 Sample::Ack(Ack {
@@ -294,10 +331,10 @@ impl MockData {
     }
 
     pub fn put_drive(&mut self, state: DriveState) {
-        self.put(Sample::State(DashState {
-            drive: Drive::Known(state),
-            is_red: Some(false),
-        }));
+        let now = self.now_us();
+        self.dash.step(now);
+        let state = DashState { drive: Drive::Known(state), is_red: Some(false) };
+        self.robot.report_drive(&mut self.dash, state, now);
     }
 
     pub fn connect_robot(&mut self, up: bool) {

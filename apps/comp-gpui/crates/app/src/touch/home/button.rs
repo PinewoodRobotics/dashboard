@@ -20,6 +20,7 @@ const GROW_S: f32 = 0.8;
 const SHRINK_S: f32 = 0.5;
 const GRAY_FRAME: Duration = Duration::from_millis(100);
 const BLUE_FRAME: Duration = Duration::from_millis(50);
+const ANSWERED: Duration = Duration::from_micros(ACK_TIMEOUT_US as u64);
 const TEXT: f32 = 40.0;
 const START: &str = "Start Self Driving";
 const DRIVING: &str = "Self Driving";
@@ -48,8 +49,8 @@ pub struct EngageButton {
     pub reported: Reported,
     pub grown: Tween,
     pub from: Point<f32>,
-    /// A tap that reached the robot, until its answer is overdue.
-    asked: Option<(Point<f32>, Instant)>,
+    /// The taps sent to the robot since it last drove itself, with their nonces.
+    asked: Vec<(i64, Point<f32>, Instant)>,
     /// Seconds the drifting gradients have run. They stand still while hidden or unknown.
     drifted: f32,
     drawn_at: Option<Instant>,
@@ -80,7 +81,7 @@ impl EngageButton {
             reported,
             grown: Tween::new(if reported == Reported::On { 1.0 } else { 0.0 }).with_easing(ease_css),
             from: CENTER,
-            asked: None,
+            asked: Vec::new(),
             drifted: 0.0,
             drawn_at: None,
             visible: true,
@@ -100,10 +101,9 @@ impl EngageButton {
         self.reported = reported;
         let on = reported == Reported::On;
         if on {
-            let answered = Duration::from_micros(ACK_TIMEOUT_US as u64);
-            let tapped = self.asked.take().filter(|(_, at)| at.elapsed() < answered);
+            let tapped = self.engaging_tap(cx);
             if self.grown.value() <= 0.0 {
-                self.from = tapped.map_or(CENTER, |(at, _)| at);
+                self.from = tapped.unwrap_or(CENTER);
             }
         }
         let to = if on { 1.0 } else { 0.0 };
@@ -114,6 +114,19 @@ impl EngageButton {
         }
         self.schedule(cx);
         cx.notify();
+    }
+
+    /// The first recent tap the robot has not refused, forgetting them all.
+    fn engaging_tap(&mut self, cx: &mut Context<Self>) -> Option<Point<f32>> {
+        let asked = std::mem::take(&mut self.asked);
+        let fsd = crate::fsd::try_service(cx)?;
+        fsd.update(cx, |fsd, cx| {
+            asked
+                .into_iter()
+                .filter(|(_, _, at)| at.elapsed() < ANSWERED)
+                .find(|(nonce, ..)| fsd.not_refused(*nonce, cx))
+                .map(|(_, at, _)| at)
+        })
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -160,8 +173,10 @@ impl EngageButton {
         let Some(fsd) = crate::fsd::try_service(cx) else {
             return;
         };
-        let asked = fsd.update(cx, |fsd, cx| fsd.engage(cx));
-        self.asked = asked.is_ok().then(|| (at, Instant::now()));
+        if let Ok(nonce) = fsd.update(cx, |fsd, cx| fsd.engage(cx)) {
+            self.asked.retain(|(_, _, sent)| sent.elapsed() < ANSWERED);
+            self.asked.push((nonce, at, Instant::now()));
+        }
     }
 
     fn look(&mut self) -> Look {

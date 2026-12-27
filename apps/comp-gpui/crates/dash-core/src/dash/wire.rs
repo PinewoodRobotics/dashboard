@@ -25,12 +25,14 @@ pub const AUTO_SELECT: &str = "auto.select";
 pub const FSD_GOTO: &str = "fsd.goto";
 pub const FSD_CLEAR: &str = "fsd.clear";
 pub const FSD_STANCE: &str = "fsd.stance";
+pub const FSD_ENGAGE: &str = "fsd.engage";
 
 pub const CAP_FSD: i64 = 1;
 pub const CAP_ROBOTS: i64 = 2;
 pub const CAP_FSD_CMD: i64 = 4;
 pub const CAP_PATH_META: i64 = 8;
 pub const CAP_REFUSALS: i64 = 16;
+pub const CAP_FSD_ENGAGE: i64 = 32;
 pub const NO_CLOCK: u16 = 65535;
 pub const MAX_ROBOTS: usize = 8;
 pub const NO_HEADING_MRAD: i16 = -32768;
@@ -166,6 +168,7 @@ impl Hello {
             fsd_cmd: bit(CAP_FSD_CMD) && bit(CAP_FSD),
             path_meta: bit(CAP_PATH_META),
             refusals: bit(CAP_REFUSALS) && bit(CAP_FSD),
+            fsd_engage: bit(CAP_FSD_ENGAGE) && bit(CAP_FSD_CMD) && bit(CAP_FSD),
             fsd_cmd_without_fsd: bit(CAP_FSD_CMD) && !bit(CAP_FSD),
             refusals_without_fsd: bit(CAP_REFUSALS) && !bit(CAP_FSD),
         }
@@ -186,6 +189,8 @@ pub struct Caps {
     pub path_meta: bool,
     /// Bit 4: the robot publishes `/dash/fsd/refusal`. False when bit 0 is clear.
     pub refusals: bool,
+    /// Bit 5: the robot accepts `fsd.engage`. False when `fsd_cmd` is.
+    pub fsd_engage: bool,
     /// Bit 2 without bit 0: a contract fault.
     pub fsd_cmd_without_fsd: bool,
     /// Bit 4 without bit 0: a contract fault.
@@ -1026,8 +1031,8 @@ pub enum AckResult {
     UnknownCommand,
     WrongBootId,
     Malformed,
-    /// The robot's engage check refused a `fsd.goto` from HUMAN: unsafe or unroutable right
-    /// now, so a retry a moment later may pass.
+    /// The robot's engage check refused a `fsd.goto` or `fsd.engage` from HUMAN: unsafe or
+    /// unroutable right now, so a retry a moment later may pass.
     EngageRefused,
     Other(i64),
 }
@@ -1079,7 +1084,7 @@ impl Ack {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefusalSource {
     Driver,
-    /// An `fsd.goto` on `/dash/cmd`, which its ack already reports.
+    /// An `fsd.goto` or `fsd.engage` on `/dash/cmd`, which its ack already reports.
     Command,
     /// Shown as for [`Self::Driver`], with a notice.
     Unknown(u8),
@@ -1411,6 +1416,17 @@ mod tests {
         );
         assert!(caps(2).robots && !caps(2).fsd);
         assert!(caps(8).path_meta && !caps(8).fsd, "independent of FSD");
+        assert_eq!(
+            caps(63),
+            Caps {
+                fsd_engage: true,
+                ..caps(31)
+            }
+        );
+        assert!(caps(1 | 4 | 32).fsd_engage);
+        for without_fsd_cmd in [32, 1 | 32, 4 | 32, 63 & !4] {
+            assert!(!caps(without_fsd_cmd).fsd_engage, "{without_fsd_cmd}");
+        }
         assert_eq!(caps(15 | 1 << 40), caps(15), "reserved bits are ignored");
     }
 

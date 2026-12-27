@@ -1,4 +1,3 @@
-use dash_core::dash::wire::{CAP_FSD, CAP_FSD_CMD, DashFsd};
 use dash_core::dash::{DriveState, Sample};
 use dash_core::nt::runner::Command;
 use gpui_kit::*;
@@ -8,13 +7,13 @@ use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
 use crate::mock::Scenario;
 
-const BUTTON: Point<f32> = Point { x: 140.0, y: 1348.0 };
+pub(super) const BUTTON: Point<f32> = Point { x: 140.0, y: 1348.0 };
 
 fn home(scenario: Scenario) -> Rig {
     Rig::new(scenario, None, SettingsPage::Connection)
 }
 
-fn touch(rig: &mut Rig, points: &[Point<f32>]) {
+pub(super) fn touch(rig: &mut Rig, points: &[Point<f32>]) {
     let last = points.len();
     for (i, p) in points.iter().chain(points.last()).enumerate() {
         let phase = match i {
@@ -35,12 +34,8 @@ fn touch(rig: &mut Rig, points: &[Point<f32>]) {
     }
 }
 
-fn requests(rig: &mut Rig) -> usize {
-    rig.cx.update(|cx| crate::fsd::try_service(cx).unwrap().read(cx).engage_requests)
-}
-
 /// What the button has been told, where its blue is headed and where from.
-fn button(rig: &mut Rig) -> (Reported, f32, Point<f32>) {
+pub(super) fn button(rig: &mut Rig) -> (Reported, f32, Point<f32>) {
     let button = rig.touch.update(&mut rig.cx, |t, _, _| t.home.button().clone()).unwrap();
     button.read_with(&rig.cx, |b, _| (b.reported, b.grown.target(), b.from))
 }
@@ -49,13 +44,10 @@ fn sent(live: &Live) -> usize {
     live.cmds.try_iter().filter(|c| matches!(c, Command::Send { .. })).count()
 }
 
-fn driving_live(state: DriveState) -> Live {
+pub(super) fn driving_live(state: DriveState) -> Live {
     let mut live = Live::new(None, SettingsPage::Connection);
     live.rig.change(|d| {
-        d.robot.caps = CAP_FSD | CAP_FSD_CMD;
-        d.put(Sample::Hello(d.robot.hello()));
         d.put_drive(state);
-        d.put(Sample::Fsd(DashFsd::START));
         d.put(Sample::Motion(at(2.0, 3.0)));
     });
     live
@@ -70,41 +62,8 @@ fn touching_the_field_sends_the_robot_nothing() {
         }
         touch(&mut live.rig, &[point(200.0, 300.0), point(300.0, 600.0), point(400.0, 900.0)]);
         live.rig.ticks(5);
-        assert_eq!((requests(&mut live.rig), sent(&live)), (0, 0), "{state:?}");
+        assert_eq!(sent(&live), 0, "{state:?}");
     }
-}
-
-/// The contract has no command to engage without a target, so the one request ends at the
-/// service: nothing goes out in its place.
-#[std::prelude::v1::test]
-fn a_tap_on_the_button_asks_once() {
-    let mut live = driving_live(DriveState::Human);
-    touch(&mut live.rig, &[BUTTON]);
-    live.rig.ticks(20);
-    assert_eq!(requests(&mut live.rig), 1);
-    live.rig.change(|d| d.dash.set_connected(false));
-    live.rig.change(|d| {
-        d.connect_robot(true);
-        d.put_drive(DriveState::Human);
-        d.put(Sample::Motion(at(2.0, 3.0)));
-    });
-    live.rig.ticks(20);
-    assert_eq!(requests(&mut live.rig), 1, "never again by itself, a reconnect included");
-    touch(&mut live.rig, &[BUTTON]);
-    assert_eq!(requests(&mut live.rig), 2, "every tap is one request");
-    assert_eq!(sent(&live), 0);
-}
-
-#[std::prelude::v1::test]
-fn a_tap_asks_in_every_state_but_while_it_drives_itself() {
-    for state in [DriveState::Parked, DriveState::Hold, DriveState::Auto, DriveState::Fault] {
-        let mut live = driving_live(state);
-        touch(&mut live.rig, &[BUTTON]);
-        assert_eq!(requests(&mut live.rig), 1, "{state:?}");
-    }
-    let mut live = driving_live(DriveState::Fsd);
-    touch(&mut live.rig, &[BUTTON]);
-    assert_eq!(requests(&mut live.rig), 0);
 }
 
 #[std::prelude::v1::test]
@@ -112,7 +71,7 @@ fn a_finger_that_slides_off_asks_nothing() {
     let mut rig = home(Scenario::Teleop);
     touch(&mut rig, &[BUTTON, point(140.0, 1400.0), point(140.0, 1600.0)]);
     touch(&mut rig, &[point(140.0, 1200.0), BUTTON]);
-    assert_eq!(requests(&mut rig), 0);
+    assert_eq!(rig.data.read_with(&rig.cx, |d, _| d.robot.last_cmd.clone()), None);
 }
 
 #[std::prelude::v1::test]
@@ -126,14 +85,6 @@ fn blue_waits_for_the_robot_and_then_grows_from_the_tap() {
     assert_eq!(button(&mut rig), (Reported::On, 1.0, point(100.0, 30.0)));
     rig.change(|d| d.put_drive(DriveState::Human));
     assert_eq!(button(&mut rig).1, 0.0);
-}
-
-#[std::prelude::v1::test]
-fn engaged_by_other_means_grows_from_the_center() {
-    let mut live = driving_live(DriveState::Human);
-    touch(&mut live.rig, &[BUTTON]);
-    live.rig.change(|d| d.put_drive(DriveState::Fsd));
-    assert_eq!(button(&mut live.rig), (Reported::On, 1.0, point(320.0, 52.0)), "the tap was not sent");
 }
 
 #[std::prelude::v1::test]
