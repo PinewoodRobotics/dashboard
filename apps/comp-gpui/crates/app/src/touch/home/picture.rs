@@ -1,29 +1,39 @@
-//! The picture of the field, kept only at the size it is drawn. The full one takes 25 MB, half of it
-//! on the GPU.
+//! The picture of the field, kept only at the size and the way up it is drawn. A full one takes 25 MB,
+//! half of it on the GPU.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use dash_core::playback::Alliance;
 use gpui_kit::RenderImage;
 use image::{RgbImage, RgbaImage};
 
 const FULL: (u32, u32) = (1280, 2476);
 
-static DECODING: Mutex<Option<JoinHandle<Option<RgbImage>>>> = Mutex::new(None);
-static DRAWN: Mutex<Option<Arc<RenderImage>>> = Mutex::new(None);
+static DECODING: Mutex<Option<(Alliance, JoinHandle<Option<RgbImage>>)>> = Mutex::new(None);
+static DRAWN: Mutex<Option<(Alliance, Arc<RenderImage>)>> = Mutex::new(None);
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn decode() -> Option<RgbImage> {
-    let bytes = include_bytes!("../../../assets/field/top.png");
+/// The two are lit from the same side of the screen, so neither is the other turned around.
+fn decode(bottom: Alliance) -> Option<RgbImage> {
+    let bytes: &[u8] = match bottom {
+        Alliance::Red => include_bytes!("../../../assets/field/red-bottom.png"),
+        Alliance::Blue => include_bytes!("../../../assets/field/blue-bottom.png"),
+    };
     Some(image::load_from_memory(bytes).ok()?.into_rgb8())
 }
 
-pub fn prepare() {
-    if locked(&DRAWN).is_none() {
-        locked(&DECODING).get_or_insert_with(|| std::thread::spawn(decode));
+fn drawn(bottom: Alliance) -> Option<Arc<RenderImage>> {
+    locked(&DRAWN).as_ref().filter(|(way_up, _)| *way_up == bottom).map(|(_, picture)| picture.clone())
+}
+
+pub fn prepare(bottom: Alliance) {
+    let mut decoding = locked(&DECODING);
+    if drawn(bottom).is_none() && decoding.as_ref().is_none_or(|(way_up, _)| *way_up != bottom) {
+        *decoding = Some((bottom, std::thread::spawn(move || decode(bottom))));
     }
 }
 
@@ -86,23 +96,21 @@ pub fn size_of(picture: &RenderImage) -> (u32, u32) {
     (size.width, size.height)
 }
 
-/// The picture at this size, or at the size of before until [`resize`] is done.
-pub fn drawn(size: (u32, u32)) -> Option<Arc<RenderImage>> {
-    let mut drawn = locked(&DRAWN);
-    if drawn.is_none() {
-        let decoding = locked(&DECODING).take();
-        let full = decoding.and_then(|d| d.join().ok()).unwrap_or_else(decode)?;
-        *drawn = Some(at_size(full, size));
-    }
-    drawn.clone()
+/// The picture as it was last drawn, or else at this size.
+pub fn first(bottom: Alliance, size: (u32, u32)) -> Option<Arc<RenderImage>> {
+    drawn(bottom).or_else(|| load(bottom, size))
 }
 
-/// Slow: for a background thread.
-pub fn resize(size: (u32, u32)) {
-    if let Some(full) = decode() {
-        let picture = at_size(full, size);
-        *locked(&DRAWN) = Some(picture);
+/// Slow: for a background thread, except for the first picture.
+pub fn load(bottom: Alliance, size: (u32, u32)) -> Option<Arc<RenderImage>> {
+    if let Some(picture) = drawn(bottom).filter(|picture| size_of(picture) == size) {
+        return Some(picture);
     }
+    let prepared = locked(&DECODING).take_if(|(way_up, _)| *way_up == bottom);
+    let full = prepared.and_then(|(_, decoding)| decoding.join().ok()).unwrap_or_else(|| decode(bottom))?;
+    let picture = at_size(full, size);
+    *locked(&DRAWN) = Some((bottom, picture.clone()));
+    Some(picture)
 }
 
 #[cfg(test)]
@@ -122,7 +130,9 @@ mod tests {
     }
 
     #[test]
-    fn the_embedded_picture_is_the_size_it_is_said_to_be() {
-        assert_eq!(decode().map(|p| p.dimensions()), Some(FULL));
+    fn the_embedded_pictures_are_the_size_they_are_said_to_be() {
+        for bottom in Alliance::BOTH {
+            assert_eq!(decode(bottom).map(|p| p.dimensions()), Some(FULL));
+        }
     }
 }

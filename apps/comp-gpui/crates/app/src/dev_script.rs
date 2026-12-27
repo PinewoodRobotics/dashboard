@@ -14,11 +14,13 @@
 //! spreads two fingers on a horizontal line through x,y from FROM to TO
 //! apart, and `pan2 a b [ms]` moves two fingers 80 apart from a to b.
 //!
-//! `drive human` and `drive fsd` have a fixture's robot report who drives.
+//! `drive human` and `drive fsd` have a fixture's robot report who drives, and `alliance red` and
+//! `alliance blue` its alliance.
 
 use std::time::Duration;
 
 use dash_core::dash::DriveState;
+use dash_core::playback::Alliance;
 use gpui_kit::*;
 
 use crate::mock::MockData;
@@ -34,6 +36,7 @@ pub enum Step {
     Key(Keystroke),
     Touch(u64, TouchPhase, Point<f32>),
     Drive(DriveState),
+    Alliance(Alliance),
 }
 
 fn parse_keystroke(spec: &str) -> anyhow::Result<Keystroke> {
@@ -132,6 +135,8 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
             ["wait", ms] => out.push(Step::Wait(ms.parse()?)),
             ["drive", "human"] => out.push(Step::Drive(DriveState::Human)),
             ["drive", "fsd"] => out.push(Step::Drive(DriveState::Fsd)),
+            ["alliance", "red"] => out.push(Step::Alliance(Alliance::Red)),
+            ["alliance", "blue"] => out.push(Step::Alliance(Alliance::Blue)),
             ["on", "hud"] => out.push(Step::On(ScreenKind::Hud)),
             ["on", "touch"] => out.push(Step::On(ScreenKind::Touch)),
             ["down", p] => out.push(Step::Down(parse_point(p)?)),
@@ -214,10 +219,14 @@ pub fn run(
                     .await;
                 continue;
             }
-            if let Step::Drive(state) = step {
+            if let Step::Drive(_) | Step::Alliance(_) = step {
                 data.update(cx, |d, cx| {
                     if d.nt_link.is_none() && d.replay.is_none() {
-                        d.put_drive(state);
+                        match step {
+                            Step::Drive(state) => d.put_drive(state),
+                            Step::Alliance(alliance) => d.put_alliance(Some(alliance.is_red())),
+                            _ => {}
+                        }
                         d.refresh_drive();
                         cx.notify();
                     }
@@ -283,7 +292,7 @@ pub fn run(
                         predicted_position: None,
                         force: None,
                     }),
-                    Step::Wait(_) | Step::On(_) | Step::Key(_) | Step::Drive(_) => unreachable!(),
+                    Step::Wait(_) | Step::On(_) | Step::Key(_) | Step::Drive(_) | Step::Alliance(_) => unreachable!(),
                 };
                 window.dispatch_event(event, cx);
             });

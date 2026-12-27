@@ -3,7 +3,7 @@
 
 pub(super) mod button;
 mod dither;
-mod field;
+pub(super) mod field;
 mod picture;
 
 use gpui_kit::*;
@@ -26,7 +26,6 @@ pub struct Home {
 
 impl Home {
     pub fn new(data: &Entity<MockData>, cx: &mut App) -> Self {
-        picture::prepare();
         let field = cx.new(|cx| FieldView::new(data.clone(), cx));
         let button = cx.new(|cx| EngageButton::new(data, field.clone(), cx));
         Self { field, button, visible: true }
@@ -52,6 +51,11 @@ impl Home {
                 .child(self.field.clone().cached(place(point(PAD, PAD), PANEL)))
                 .child(self.button.clone().cached(place(BUTTON_AT, BUTTON)))
         })
+    }
+
+    #[cfg(test)]
+    pub fn field(&self) -> &Entity<FieldView> {
+        &self.field
     }
 
     #[cfg(test)]

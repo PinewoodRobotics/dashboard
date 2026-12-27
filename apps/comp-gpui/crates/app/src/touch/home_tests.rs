@@ -3,12 +3,14 @@ use std::time::Duration;
 use dash_core::dash::wire::DashMotion;
 use dash_core::dash::{DriveState, Sample};
 use dash_core::nt::runner::Command;
+use dash_core::playback::Alliance;
 use gpui_kit::*;
 
 use super::home::button::Reported;
+use super::home::field::{assert_picture, on_panel};
 use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
-use crate::mock::Scenario;
+use crate::mock::{MockData, Scenario};
 
 pub(super) const BUTTON: Point<f32> = Point { x: 140.0, y: 1348.0 };
 
@@ -69,8 +71,9 @@ pub(super) fn driving_live(state: DriveState) -> Live {
 
 #[std::prelude::v1::test]
 fn touching_the_field_sends_the_robot_nothing() {
-    for state in [DriveState::Human, DriveState::Fsd] {
+    for (state, is_red) in [(DriveState::Human, true), (DriveState::Fsd, false)] {
         let mut live = driving_live(state);
+        live.rig.change(|d| d.put_alliance(Some(is_red)));
         for p in [point(360.0, 680.0), point(259.0, 393.0), point(60.0, 60.0), point(660.0, 1260.0)] {
             touch(&mut live.rig, &[p]);
         }
@@ -177,6 +180,154 @@ fn a_resting_robot_that_goes_stale_asks_for_the_frames_of_the_fade() {
     assert_eq!(display_frame(&mut rig), 0);
     rig.change(|d| d.clock.advance_s(0.5));
     assert_eq!(display_frame(&mut rig), 1);
+}
+
+/// Whose wall is at the bottom, once the picture and our robot are found to agree on it.
+#[track_caller]
+fn bottom(rig: &mut Rig) -> Alliance {
+    let field = rig.touch.update(&mut rig.cx, |t, _, _| t.home.field().clone()).unwrap();
+    let pose = rig.data.read_with(&rig.cx, |d, _| d.dash.robot().pose);
+    field.read_with(&rig.cx, |f, _| {
+        let bottom = f.shown.bottom;
+        assert_picture(f.picture.as_ref().unwrap(), bottom);
+        if let (Some(us), Some(pose)) = (f.shown.us, pose) {
+            let at = on_panel(bottom, pose.x, pose.y);
+            assert!((us.at.x - at.x).hypot(us.at.y - at.y) < 0.5, "{:?}, not {at:?}", us.at);
+        }
+        bottom
+    })
+}
+
+/// Lets the field come to rest, where it follows each value at once instead of at the next frame.
+fn rest(rig: &mut Rig) {
+    std::thread::sleep(Duration::from_millis(160));
+    display_frame(rig);
+}
+
+fn change_at_rest(rig: &mut Rig, f: impl FnOnce(&mut MockData)) {
+    rest(rig);
+    rig.change(f);
+}
+
+/// [`Rig::change`] without waiting for what it starts in the background.
+fn change_only(rig: &mut Rig, f: impl FnOnce(&mut MockData)) {
+    rig.data.update(&mut rig.cx, |d, cx| {
+        f(d);
+        d.refresh_drive();
+        cx.notify();
+    });
+}
+
+#[std::prelude::v1::test]
+fn our_wall_is_at_the_bottom() {
+    let mut rig = home(Scenario::Teleop);
+    assert_eq!(bottom(&mut rig), Alliance::Blue);
+    change_at_rest(&mut rig, |d| d.put_alliance(Some(true)));
+    assert_eq!(bottom(&mut rig), Alliance::Red);
+}
+
+#[std::prelude::v1::test]
+fn red_is_at_the_bottom_until_an_alliance_is_known() {
+    let mut rig = home(Scenario::NoData);
+    assert_eq!(bottom(&mut rig), Alliance::Red);
+    change_at_rest(&mut rig, |d| {
+        d.connect_robot(true);
+        d.put(Sample::Motion(at(2.0, 3.0)));
+        d.put_alliance(None);
+    });
+    assert_eq!(bottom(&mut rig), Alliance::Red);
+    change_at_rest(&mut rig, |d| d.put_alliance(Some(false)));
+    assert_eq!(bottom(&mut rig), Alliance::Blue);
+}
+
+#[std::prelude::v1::test]
+fn a_lost_link_or_alliance_does_not_turn_the_field() {
+    for is_red in [true, false] {
+        let mut rig = home(Scenario::Teleop);
+        let ours = Alliance::from_red(is_red);
+        change_at_rest(&mut rig, |d| d.put_alliance(Some(is_red)));
+        assert_eq!(bottom(&mut rig), ours);
+        change_at_rest(&mut rig, |d| d.dash.set_connected(false));
+        rig.ticks(5);
+        assert_eq!(bottom(&mut rig), ours);
+        change_at_rest(&mut rig, |d| d.connect_robot(true));
+        assert_eq!(bottom(&mut rig), ours);
+        change_at_rest(&mut rig, |d| d.put_alliance(None));
+        assert_eq!(bottom(&mut rig), ours);
+        change_at_rest(&mut rig, |d| d.put_alliance(Some(!is_red)));
+        assert_eq!(bottom(&mut rig), Alliance::from_red(!is_red));
+    }
+}
+
+#[std::prelude::v1::test]
+fn the_robots_turn_only_with_the_picture() {
+    let mut rig = home(Scenario::Teleop);
+    rest(&mut rig);
+    change_only(&mut rig, |d| d.put_alliance(Some(true)));
+    assert_eq!(bottom(&mut rig), Alliance::Blue, "its picture is not ready yet");
+    change_only(&mut rig, |d| d.put(Sample::Motion(at(6.0, 1.0))));
+    assert_eq!(bottom(&mut rig), Alliance::Blue);
+    let before = rig.draws();
+    rig.cx.run_until_parked();
+    assert_eq!(bottom(&mut rig), Alliance::Red);
+    assert!(rig.draws() > before);
+
+    rest(&mut rig);
+    change_only(&mut rig, |d| d.put_alliance(Some(false)));
+    change_only(&mut rig, |d| d.put_alliance(Some(true)));
+    rig.cx.run_until_parked();
+    assert_eq!(bottom(&mut rig), Alliance::Red);
+    rest(&mut rig);
+    change_only(&mut rig, |d| d.put_alliance(Some(false)));
+    change_only(&mut rig, |d| d.put_alliance(Some(true)));
+    change_only(&mut rig, |d| d.put_alliance(Some(false)));
+    rig.cx.run_until_parked();
+    assert_eq!(bottom(&mut rig), Alliance::Blue);
+}
+
+#[std::prelude::v1::test]
+fn a_moving_field_turns_between_two_frames() {
+    let mut rig = home(Scenario::Teleop);
+    let mut turned = 0;
+    let mut was = Alliance::Blue;
+    for i in 0..40 {
+        change_only(&mut rig, |d| {
+            d.put(Sample::Motion(at(2.0 + 0.02 * i as f32, 3.0)));
+            d.put_alliance(Some(i >= 20));
+        });
+        display_frame(&mut rig);
+        let now = bottom(&mut rig);
+        turned += usize::from(now != was);
+        was = now;
+    }
+    assert_eq!((turned, was), (1, Alliance::Red));
+}
+
+#[std::prelude::v1::test]
+fn an_alliance_change_under_an_app_draws_nothing_and_is_there_on_the_way_home() {
+    let mut rig = home(Scenario::Teleop);
+    let go = |rig: &mut Rig, tab: Option<TabId>| {
+        rig.touch
+            .update(&mut rig.cx, |t, _, cx| {
+                t.update_state(cx, |s| match tab {
+                    Some(tab) => s.switch_tab(tab),
+                    None => s.go_home_immediate(),
+                })
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        for _ in 0..5 {
+            rig.touch.update(&mut rig.cx, |_, window, _| window.refresh()).unwrap();
+            rig.ticks(1);
+        }
+    };
+    go(&mut rig, Some(TabId::Howard));
+    let before = rig.draws();
+    rig.change(|d| d.put_alliance(Some(true)));
+    rig.ticks(2);
+    assert_eq!(rig.draws(), before);
+    go(&mut rig, None);
+    assert_eq!(bottom(&mut rig), Alliance::Red);
 }
 
 #[std::prelude::v1::test]

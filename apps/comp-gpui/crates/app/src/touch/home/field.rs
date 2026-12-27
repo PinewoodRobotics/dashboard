@@ -1,15 +1,14 @@
-//! The field from above with the blue wall at the top, and what the robot reports on it.
+//! The field from above with our own wall at the bottom, and what the robot reports on it.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
-use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use dash_core::dash::wire::Alliance;
+use dash_core::dash::wire::Alliance as Bumper;
 use dash_core::dash::{DriveState, PathShown, TrackedRobot};
 use dash_core::field::frame::{FIELD_LENGTH_M, FIELD_WIDTH_M};
+use dash_core::playback::Alliance;
 use gpui_kit::*;
 
 use super::{PANEL, picture};
@@ -17,7 +16,7 @@ use crate::mock::MockData;
 use crate::theme::{ACCENT, WHITE, alpha, hex};
 use crate::widgets::dpx;
 
-/// How much floor the picture shows past each side wall. `tools/field-top/bake.py` cuts it so.
+/// How much floor the pictures show past each side wall. `tools/field-top/bake.py` cuts them so.
 const SIDE_M: f64 = 0.5;
 pub const PX_PER_M: f64 = PANEL.width as f64 / (FIELD_WIDTH_M + 2.0 * SIDE_M);
 
@@ -48,15 +47,22 @@ const LEAST_FRAME: Duration = Duration::from_millis(12);
 const STEP_PX: f32 = 0.25;
 const STEP_RAD: f32 = 0.005;
 
-/// Field meters, blue origin, to design pixels in the panel. Looking down with the blue wall at
-/// the top, x runs down the screen and y to the right.
-pub fn on_panel(x_m: f64, y_m: f64) -> Point<f32> {
-    let across = f64::from(PANEL.width) * 0.5 + (y_m - FIELD_WIDTH_M * 0.5) * PX_PER_M;
-    let down = f64::from(PANEL.height) * 0.5 + (x_m - FIELD_LENGTH_M * 0.5) * PX_PER_M;
+/// Field meters, blue origin, to design pixels in the panel. With the red wall at the bottom, x
+/// runs down the screen and y to the right. With the blue one there, both run the other way.
+pub fn on_panel(bottom: Alliance, x_m: f64, y_m: f64) -> Point<f32> {
+    let px_per_m = if bottom.is_red() { PX_PER_M } else { -PX_PER_M };
+    let across = f64::from(PANEL.width) * 0.5 + (y_m - FIELD_WIDTH_M * 0.5) * px_per_m;
+    let down = f64::from(PANEL.height) * 0.5 + (x_m - FIELD_LENGTH_M * 0.5) * px_per_m;
     point(across as f32, down as f32)
 }
 
-/// A field heading as a direction on the panel.
+/// A field heading as one on the panel, where 0 faces down.
+fn heading_on_panel(bottom: Alliance, heading: f64) -> f32 {
+    let turned = if bottom.is_red() { heading } else { heading + std::f64::consts::PI };
+    stepped(turned as f32, STEP_RAD)
+}
+
+/// A heading on the panel as a direction.
 fn direction(heading: f32) -> Point<f32> {
     point(heading.sin(), heading.cos())
 }
@@ -87,8 +93,9 @@ pub struct Other {
 }
 
 /// Everything drawn on the field, in design pixels on the panel.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
+    pub bottom: Alliance,
     pub us: Option<Us>,
     pub path: Vec<Point<f32>>,
     pub self_driving: bool,
@@ -124,16 +131,16 @@ impl Placed {
     }
 }
 
-fn other(r: &TrackedRobot, at: [f64; 2], fade: f32) -> Other {
+fn other(r: &TrackedRobot, bottom: Alliance, at: [f64; 2], fade: f32) -> Other {
     let seen = 0.4 + 0.6 * r.confidence.unwrap_or(0.5).clamp(0.0, 1.0);
     let dim = if r.coasting { 0.6 } else { 1.0 };
     let halo = (HALO_PER_SIGMA * r.sigma_m.max(0.0)).clamp(HALO_M.0, HALO_M.1);
     Other {
-        at: stepped_at(on_panel(at[0], at[1])),
-        heading: r.heading_rad.map(|h| stepped(h as f32, STEP_RAD)),
+        at: stepped_at(on_panel(bottom, at[0], at[1])),
+        heading: r.heading_rad.map(|h| heading_on_panel(bottom, h)),
         color: match r.alliance {
-            Alliance::Red => RED,
-            Alliance::Blue => BLUE,
+            Bumper::Red => RED,
+            Bumper::Blue => BLUE,
             _ => GRAY,
         },
         halo: stepped((halo * PX_PER_M) as f32, 1.0),
@@ -147,26 +154,27 @@ impl Shown {
         if self.self_driving { PATH_BLUE } else { PATH_GRAY }
     }
 
-    fn of(d: &MockData, placed: &mut Placed) -> Self {
+    fn of(d: &MockData, bottom: Alliance, placed: &mut Placed) -> Self {
         let robots = d.dash.robots();
         placed.step(&robots.robots);
         let view = d.dash.robot();
         let others = robots.robots.iter();
         Self {
+            bottom,
             us: view.pose.map(|p| Us {
-                at: stepped_at(on_panel(p.x, p.y)),
-                heading: stepped(p.heading as f32, STEP_RAD),
+                at: stepped_at(on_panel(bottom, p.x, p.y)),
+                heading: heading_on_panel(bottom, p.heading),
                 live: view.pose_is_live,
             }),
             path: match d.dash.path_shown() {
                 PathShown::Rolling(points) => points
                     .iter()
-                    .map(|[x, y]| stepped_at(on_panel(f64::from(*x), f64::from(*y))))
+                    .map(|[x, y]| stepped_at(on_panel(bottom, f64::from(*x), f64::from(*y))))
                     .collect(),
                 _ => Vec::new(),
             },
             self_driving: matches!(view.state, Some(DriveState::Fsd | DriveState::Auto)),
-            others: others.map(|r| other(r, placed.at[&r.id], robots.opacity)).collect(),
+            others: others.map(|r| other(r, bottom, placed.at[&r.id], robots.opacity)).collect(),
         }
     }
 }
@@ -179,37 +187,17 @@ pub struct FieldView {
     visible: bool,
     moved: Option<Instant>,
     frame_asked: bool,
-    picture: Rc<RefCell<Picture>>,
+    /// The alliance the robot last reported. What is drawn follows once its picture is ready.
+    ours: Alliance,
+    bottom: Alliance,
+    /// The picture with `bottom` at the bottom.
+    pub picture: Option<Arc<RenderImage>>,
+    painted: Option<Arc<RenderImage>>,
+    loading: Option<Task<()>>,
 }
 
-#[derive(Default)]
-struct Picture {
-    drawn: Option<Arc<RenderImage>>,
-    resizing: Option<Task<()>>,
-}
-
-impl Picture {
-    fn paint(this: &Rc<RefCell<Self>>, panel: Bounds<Pixels>, view: EntityId, window: &mut Window, cx: &mut App) {
-        let scale = window.scale_factor();
-        let pixel = |v: Pixels| (f32::from(v) * scale - 0.5).ceil();
-        let width = (pixel(panel.right()) - pixel(panel.left())) as u32;
-        let size = picture::size_for(width, (pixel(panel.bottom()) - pixel(panel.top())) as u32);
-        let Some(picture) = picture::drawn(size) else { return };
-        let mut held = this.borrow_mut();
-        if picture::size_of(&picture) != size && held.resizing.is_none() {
-            let resized = cx.background_spawn(async move { picture::resize(size) });
-            let this = this.clone();
-            held.resizing = Some(cx.spawn(async move |cx| {
-                resized.await;
-                this.borrow_mut().resizing = None;
-                cx.update(|cx| cx.notify(view));
-            }));
-        }
-        let _ = window.paint_image(panel, panel, Corners::default(), picture.clone(), 0, false);
-        if let Some(old) = held.drawn.replace(picture.clone()).filter(|old| old.id != picture.id) {
-            let _ = window.drop_image(old);
-        }
-    }
+fn reported_alliance(d: &MockData) -> Option<Alliance> {
+    d.dash.robot().is_red.map(Alliance::from_red)
 }
 
 impl FieldView {
@@ -221,22 +209,95 @@ impl FieldView {
         })
         .detach();
         let mut placed = Placed::default();
-        let shown = Shown::of(data.read(cx), &mut placed);
-        let live = data.read(cx).dash.is_live();
-        Self { data, placed, shown, live, visible: true, moved: None, frame_asked: false, picture: Rc::default() }
+        let d = data.read(cx);
+        let ours = reported_alliance(d).unwrap_or(Alliance::Red);
+        picture::prepare(ours);
+        let shown = Shown::of(d, ours, &mut placed);
+        let live = d.dash.is_live();
+        Self {
+            data,
+            placed,
+            shown,
+            live,
+            visible: true,
+            moved: None,
+            frame_asked: false,
+            ours,
+            bottom: ours,
+            picture: None,
+            painted: None,
+            loading: None,
+        }
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
-        self.follow(cx);
+        if visible {
+            self.follow(cx);
+        }
+    }
+
+    /// Has our wall at the bottom, at once if no picture was drawn yet.
+    fn turn(&mut self, cx: &mut Context<Self>) {
+        self.ours = reported_alliance(self.data.read(cx)).unwrap_or(self.ours);
+        if self.ours == self.bottom {
+            return;
+        }
+        if let Some(picture) = &self.picture {
+            let size = picture::size_of(picture);
+            self.load(self.ours, size, cx);
+        } else {
+            picture::prepare(self.ours);
+            self.bottom = self.ours;
+        }
+    }
+
+    fn load(&mut self, bottom: Alliance, size: (u32, u32), cx: &mut Context<Self>) {
+        if self.loading.is_some() {
+            return;
+        }
+        let loaded = cx.background_spawn(async move { picture::load(bottom, size) });
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let loaded = loaded.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = None;
+                if bottom == this.ours && loaded.is_some() {
+                    this.bottom = bottom;
+                    this.picture = loaded;
+                    if this.visible {
+                        cx.notify();
+                    }
+                }
+                this.follow(cx);
+            });
+        }));
+    }
+
+    fn paint_picture(&mut self, panel: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let scale = window.scale_factor();
+        let pixel = |v: Pixels| (f32::from(v) * scale - 0.5).ceil();
+        let width = (pixel(panel.right()) - pixel(panel.left())) as u32;
+        let size = picture::size_for(width, (pixel(panel.bottom()) - pixel(panel.top())) as u32);
+        if self.picture.is_none() {
+            self.picture = picture::first(self.bottom, size);
+        }
+        let Some(picture) = self.picture.clone() else { return };
+        if picture::size_of(&picture) != size {
+            self.load(self.bottom, size, cx);
+        }
+        let _ = window.paint_image(panel, panel, Corners::default(), picture.clone(), 0, false);
+        if let Some(old) = self.painted.replace(picture.clone()).filter(|old| old.id != picture.id) {
+            let _ = window.drop_image(old);
+        }
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
+        self.turn(cx);
         if !self.visible {
             return;
         }
         let data = self.data.read(cx);
-        let shown = Shown::of(data, &mut self.placed);
+        let shown = Shown::of(data, self.bottom, &mut self.placed);
         let live = data.dash.is_live();
         // What a lost link fades has not yet moved when the link is lost.
         if std::mem::replace(&mut self.live, live) != live || shown != self.shown {
@@ -276,9 +337,12 @@ impl FieldView {
 impl Render for FieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_frames(window, cx);
-        let (shown, picture, view) = (self.shown.clone(), self.picture.clone(), cx.entity_id());
+        let (shown, view) = (self.shown.clone(), cx.entity());
         let paint = move |panel, _, window: &mut Window, cx: &mut App| {
-            Picture::paint(&picture, panel, view, window, cx);
+            view.update(cx, |view, cx| {
+                debug_assert_eq!(view.bottom, shown.bottom);
+                view.paint_picture(panel, window, cx);
+            });
             paint(&shown, panel, window, cx);
         };
         canvas(|_, _, _| {}, paint).size_full()
@@ -502,6 +566,27 @@ fn paint(shown: &Shown, panel: Bounds<Pixels>, window: &mut Window, cx: &App) {
     });
 }
 
+/// Checks the colors beside both depots, whose places a mirrored picture would swap for carpet.
+#[cfg(test)]
+pub fn assert_picture(picture: &RenderImage, bottom: Alliance) {
+    let (width, height) = picture::size_of(picture);
+    let pixels = picture.as_bytes(0).unwrap();
+    let at = |x_m, y_m| {
+        let p = on_panel(bottom, x_m, y_m);
+        let col = (p.x / PANEL.width * width as f32) as usize;
+        let row = (p.y / PANEL.height * height as f32) as usize;
+        let bgra = &pixels[(row * width as usize + col) * 4..][..4];
+        [bgra[2], bgra[1], bgra[0]].map(i32::from)
+    };
+    let [r, g, b] = at(0.64, 5.96);
+    assert!(b > r + 80 && b > g + 80, "the blue depot is {:?} with {bottom:?} at the bottom", [r, g, b]);
+    let [r, g, b] = at(15.90, 2.11);
+    assert!(r > g + 80 && r > b + 80, "the red depot is {:?} with {bottom:?} at the bottom", [r, g, b]);
+    for carpet in [at(0.64, 2.11), at(15.90, 5.96)] {
+        assert!(carpet.iter().all(|v| *v < 60), "{carpet:?} with {bottom:?} at the bottom");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use dash_core::dash::Sample;
@@ -516,26 +601,84 @@ mod tests {
         assert!((a.x - x).abs() < 0.3 && (a.y - y).abs() < 0.3, "{a:?}, not {x}, {y}");
     }
 
+    fn seen(id: u8, sigma_5cm: u8, conf_pct: u8) -> DashRobot {
+        DashRobot {
+            id,
+            alliance: Bumper::Red,
+            x_cm: 500,
+            y_cm: 300,
+            vx_dmps: 0,
+            vy_dmps: 0,
+            heading_2deg: -128,
+            sigma_5cm,
+            conf_pct,
+            age_ds: 0,
+        }
+    }
+
     #[std::prelude::v1::test]
-    fn blue_is_at_the_top_and_the_field_is_not_mirrored() {
-        let (left, top) = (on_panel(0.0, 0.0).x, on_panel(0.0, 0.0).y);
-        close(on_panel(0.0, 0.0), 35.3, 35.4);
-        close(on_panel(16.541, 8.069), 604.7, 1202.6);
-        assert!(on_panel(1.0, 0.0).y > top, "away from the blue wall is down");
-        assert!(on_panel(0.0, 1.0).x > left, "a blue driver's left is the right of the screen");
+    fn our_wall_is_at_the_bottom_and_the_field_is_not_mirrored() {
+        let red = |x, y| on_panel(Alliance::Red, x, y);
+        close(red(0.0, 0.0), 35.3, 35.4);
+        close(red(16.541, 8.069), 604.7, 1202.6);
+        close(red(4.2, 2.6), 218.8, 331.7);
+        let blue = |x, y| on_panel(Alliance::Blue, x, y);
+        close(blue(0.0, 0.0), 604.7, 1202.6);
+        close(blue(16.541, 8.069), 35.3, 35.4);
+        close(blue(4.2, 2.6), 421.2, 906.3);
+        for bottom in Alliance::BOTH {
+            let (o, x, y) = (on_panel(bottom, 0.0, 0.0), on_panel(bottom, 1.0, 0.0), on_panel(bottom, 0.0, 1.0));
+            assert!((x.x - o.x) * (y.y - o.y) - (x.y - o.y) * (y.x - o.x) < 0.0, "{bottom:?} is seen from above");
+        }
     }
 
     /// Turning left is counterclockwise from above, and stays so on the screen.
     #[std::prelude::v1::test]
     fn headings_turn_the_right_way() {
-        let near = |d: Point<f32>, x: f32, y: f32| assert!((d.x - x).hypot(d.y - y) < 1e-6);
-        near(direction(0.0), 0.0, 1.0);
-        near(direction(FRAC_PI_2), 1.0, 0.0);
-        near(direction(PI), 0.0, -1.0);
-        let us = on_panel(3.0, 4.0);
-        let ahead = on_panel(3.0 + 0.6, 4.0 + 0.8);
-        let d = direction(0.8f32.atan2(0.6));
-        near(d, (ahead.x - us.x) / PX_PER_M as f32, (ahead.y - us.y) / PX_PER_M as f32);
+        let near = |d: Point<f32>, x: f32, y: f32| assert!((d.x - x).hypot(d.y - y) < STEP_RAD, "{d:?}, not {x}, {y}");
+        for (bottom, down) in [(Alliance::Red, 1.0), (Alliance::Blue, -1.0)] {
+            let drawn = |heading: f32| direction(heading_on_panel(bottom, f64::from(heading)));
+            near(drawn(0.0), 0.0, down);
+            near(drawn(FRAC_PI_2), down, 0.0);
+            near(drawn(PI), 0.0, -down);
+            let (us, ahead) = (on_panel(bottom, 3.0, 4.0), on_panel(bottom, 3.0 + 0.6, 4.0 + 0.8));
+            let px_per_m = PX_PER_M as f32;
+            near(drawn(0.8f32.atan2(0.6)), (ahead.x - us.x) / px_per_m, (ahead.y - us.y) / px_per_m);
+        }
+    }
+
+    #[std::prelude::v1::test]
+    fn everything_drawn_turns_around_together() {
+        let mut d = MockData::new(Scenario::Teleop);
+        d.put(Sample::Robots(vec![seen(1, 20, 90), DashRobot { x_cm: 1200, heading_2deg: 30, ..seen(2, 4, 90) }]));
+        let [red, blue] = Alliance::BOTH.map(|bottom| Shown::of(&d, bottom, &mut Placed::default()));
+        let turned = |a: Point<f32>, b: Point<f32>| close(b, PANEL.width - a.x, PANEL.height - a.y);
+        let faces_back = |a: f32, b: f32| assert!((b - a - PI).abs() <= STEP_RAD, "{a}, {b}");
+        let (us, us_turned) = (red.us.unwrap(), blue.us.unwrap());
+        close(us.at, 218.8, 331.7);
+        turned(us.at, us_turned.at);
+        faces_back(us.heading, us_turned.heading);
+        assert_eq!((red.path.len(), blue.path.len()), (16, 16));
+        for (a, b) in red.path.iter().zip(&blue.path) {
+            turned(*a, *b);
+        }
+        assert_eq!((red.others.len(), blue.others.len()), (2, 2));
+        for (a, b) in red.others.iter().zip(&blue.others) {
+            turned(a.at, b.at);
+            assert_eq!((a.color, a.halo, a.opacity), (b.color, b.halo, b.opacity));
+            assert_eq!(a.heading.is_some(), b.heading.is_some());
+            if let (Some(a), Some(b)) = (a.heading, b.heading) {
+                faces_back(a, b);
+            }
+        }
+        assert!(red.others[1].heading.is_some());
+    }
+
+    #[std::prelude::v1::test]
+    fn each_picture_has_the_depots_where_robots_beside_them_are_drawn() {
+        for bottom in Alliance::BOTH {
+            assert_picture(&picture::load(bottom, (640, 1238)).unwrap(), bottom);
+        }
     }
 
     #[std::prelude::v1::test]
@@ -555,7 +698,7 @@ mod tests {
         {
             let mut d = MockData::new(Scenario::Teleop);
             d.put_drive(state);
-            let shown = Shown::of(&d, &mut Placed::default());
+            let shown = Shown::of(&d, Alliance::Red, &mut Placed::default());
             assert_eq!(shown.path.len(), 16, "{state:?}");
             assert_eq!(shown.path_color(), color, "{state:?}");
         }
@@ -565,32 +708,22 @@ mod tests {
     fn our_robot_is_where_it_says_and_ghosted_once_that_is_old() {
         let mut d = MockData::new(Scenario::Teleop);
         d.put(Sample::Motion(DashMotion { x: 2.0, y: 6.0, heading: 1.0, localized: true, ..Default::default() }));
-        let us = |d: &MockData| Shown::of(d, &mut Placed::default()).us.unwrap();
-        close(us(&d).at, on_panel(2.0, 6.0).x, on_panel(2.0, 6.0).y);
+        let shown = |d: &MockData| Shown::of(d, Alliance::Red, &mut Placed::default());
+        let us = |d: &MockData| shown(d).us.unwrap();
+        close(us(&d).at, 458.7, 176.5);
         assert!(us(&d).live && (us(&d).heading - 1.0).abs() < STEP_RAD);
         d.dash.set_connected(false);
         assert!(!us(&d).live);
-        assert!(Shown::of(&d, &mut Placed::default()).path.is_empty());
-        assert_eq!(Shown::of(&MockData::new(Scenario::NoData), &mut Placed::default()), Shown::default());
+        assert!(shown(&d).path.is_empty());
+        let nothing = shown(&MockData::new(Scenario::NoData));
+        assert!(nothing.us.is_none() && nothing.path.is_empty() && nothing.others.is_empty());
     }
 
     #[std::prelude::v1::test]
     fn a_vaguer_robot_gets_a_wider_halo() {
         let mut d = MockData::new(Scenario::Teleop);
-        let at = |id, sigma_5cm, conf_pct| DashRobot {
-            id,
-            alliance: Alliance::Red,
-            x_cm: 500,
-            y_cm: 300,
-            vx_dmps: 0,
-            vy_dmps: 0,
-            heading_2deg: -128,
-            sigma_5cm,
-            conf_pct,
-            age_ds: 0,
-        };
-        d.put(Sample::Robots(vec![at(1, 2, 90), at(2, 10, 20)]));
-        let others = Shown::of(&d, &mut Placed::default()).others;
+        d.put(Sample::Robots(vec![seen(1, 2, 90), seen(2, 10, 20)]));
+        let others = Shown::of(&d, Alliance::Red, &mut Placed::default()).others;
         assert!(others[1].halo > 3.0 * others[0].halo);
         assert!(others[0].sure && !others[1].sure && others[1].opacity < others[0].opacity);
     }

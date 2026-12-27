@@ -28,14 +28,16 @@ started again; if it or the models are missing, only the log says so and the res
   The robot says who drives, FSD included; `--fixture` and `--replay` feed the same model. Autos are
   selected with one `/dash/cmd` per tap, each with a fresh nonce, and shown as confirmed only once
   the robot acknowledges it and reports the auto.
-- **Touchscreen home**: with no app open, the field from above (blue wall at the top) with the
-  robot, its path and the other robots, and the button that starts self driving
+- **Touchscreen home**: with no app open, the field from above with the robot, its path and the
+  other robots, our own wall at the bottom, and the button that starts self driving
   (`crates/app/src/touch/home.rs`). The button is blue only while the robot reports FSD. A tap
   sends one `fsd.engage` if the robot's `caps` have `FSD_ENGAGE` (bit 5) and the link is live,
   otherwise nothing; what the robot answers is only logged (`FsdService::engage`). A tap that waited
   more than 0.5 s inside the dashboard, because the app hung, sends nothing either
   (`ENGAGE_WITHIN`). While the robot drives itself a tap sends nothing. In a fixture the mock robot
-  answers. The field picture is made by `tools/field-top/bake.py`.
+  answers. The alliance is the last one the robot reported in `/dash/state`, kept through a lost
+  link; until there is one the red wall is at the bottom. The two field pictures are made by
+  `tools/field-top/bake.py`.
 - **Chimes**: two soft notes a whole tone up when an AI takes the robot (autonomous starts, FSD
   engages), and the same first note then a whole tone down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by

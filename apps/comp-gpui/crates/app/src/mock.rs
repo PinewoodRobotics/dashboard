@@ -335,8 +335,15 @@ impl MockData {
     pub fn put_drive(&mut self, state: DriveState) {
         let now = self.now_us();
         self.dash.step(now);
-        let state = DashState { drive: Drive::Known(state), is_red: Some(false) };
-        self.robot.report_drive(&mut self.dash, state, now);
+        let is_red = self.dash.robot().is_red.or(Some(false));
+        self.robot.report_drive(&mut self.dash, DashState { drive: Drive::Known(state), is_red }, now);
+    }
+
+    pub fn put_alliance(&mut self, is_red: Option<bool>) {
+        let now = self.now_us();
+        self.dash.step(now);
+        let drive = Drive::Known(self.dash.robot().state.unwrap_or(DriveState::Parked));
+        self.robot.report_drive(&mut self.dash, DashState { drive, is_red }, now);
     }
 
     pub fn connect_robot(&mut self, up: bool) {
