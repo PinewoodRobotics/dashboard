@@ -1,6 +1,7 @@
 //! The home screen: the field from above and the button that starts self-driving. Both are views
 //! of their own, so that one moving does not draw the other again.
 
+mod blur;
 pub(super) mod button;
 mod dither;
 pub(super) mod field;

@@ -440,19 +440,24 @@ impl Render for EngageButton {
         }
         let look = self.look();
         let pictures = self.pictures.clone();
-        let entity = cx.entity();
+        let (entity, words) = (cx.entity(), cx.entity());
         let start = press.clone();
         let tap = on_tap(move |_, cx| {
             let PressState { start: p, began, .. } = *start.read(cx);
             let when = input_time().unwrap_or_else(Instant::now);
             entity.update(cx, |this, cx| this.tapped(on_button(p), began, when, cx));
         });
-        let el = div()
-            .id("start-self-driving")
-            .relative()
-            .size_full()
-            .child(canvas(|_, _, _| {}, move |at, _, window, _| paint(&look, &pictures, at, window)).absolute().size_full())
-            .child(self.words.render(window));
+        let el = div().id("start-self-driving").relative().size_full().child(
+            canvas(
+                |_, _, _| {},
+                move |at, _, window, cx| {
+                    paint(&look, &pictures, at, window);
+                    words.update(cx, |this, cx| this.words.paint(at, window, cx));
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
         tappable(el, press, false, tap)
     }
 }

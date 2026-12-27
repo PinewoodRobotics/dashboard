@@ -292,3 +292,18 @@ fn a_lost_link_settles_to_a_still_button() {
     rig.ticks(100);
     assert_eq!(rig.draws(), before);
 }
+
+#[std::prelude::v1::test]
+fn changes_faster_than_the_label_can_follow_end_on_the_last_one() {
+    let mut live = driving_live(DriveState::Human);
+    for i in 0..9 {
+        live.rig.change(|d| if i % 2 == 0 { d.dash.set_connected(false) } else { d.relink(true) });
+        assert_eq!(says(&mut live.rig), if i % 2 == 0 { NOT_CONNECTED } else { START }, "at once");
+        draws_in(&mut live.rig, 70);
+        assert!(view(&mut live.rig).read_with(&live.rig.cx, |b, _| b.words.running()));
+    }
+    draws_in(&mut live.rig, 900);
+    assert_eq!(says(&mut live.rig), NOT_CONNECTED);
+    assert!(!view(&mut live.rig).read_with(&live.rig.cx, |b, _| b.words.running()));
+    assert_eq!(draws_in(&mut live.rig, 100), 0);
+}
