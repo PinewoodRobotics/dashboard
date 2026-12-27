@@ -277,7 +277,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "build-info",
- "camera-rig",
  "chrono",
  "dash-core",
  "embed-resource",

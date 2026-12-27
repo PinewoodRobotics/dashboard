@@ -1,14 +1,11 @@
-//! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for the HUD's tap-to-go and the
-//! stance, sent like `auto.select` to the live link or the mock robot.
+//! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for the stance, sent like
+//! `auto.select` to the live link or the mock robot.
 
 use std::time::Duration;
 
 use dash_core::dash::DashModel;
 use dash_core::dash::command::{CmdSink, Commander};
-use dash_core::dash::fsd::{
-    CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
-};
-use dash_core::field::frame;
+use dash_core::dash::fsd::{CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands};
 use gpui_kit::*;
 
 use crate::mock::MockData;
@@ -23,23 +20,6 @@ impl CmdSink for NoRobot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TapResult {
-    /// The robot has no FSD to send to, or this is a replay.
-    Ignored,
-    Unavailable(FsdAvailability),
-    OutsideField,
-    NotSent(FsdSendError),
-    Sent {
-        nonce: i64,
-        at: [f64; 2],
-    },
-}
-
-pub fn on_field([x, y]: [f64; 2]) -> bool {
-    (0.0..=frame::FIELD_LENGTH_M).contains(&x) && (0.0..=frame::FIELD_WIDTH_M).contains(&y)
-}
-
 pub struct FsdService {
     pub commands: FsdCommands,
     data: Entity<MockData>,
@@ -51,6 +31,10 @@ struct Handle(Entity<FsdService>);
 
 impl Global for Handle {}
 
+#[expect(
+    dead_code,
+    reason = "the stance plumbing stays, nothing on the dashboard sets it"
+)]
 pub fn try_service(cx: &App) -> Option<Entity<FsdService>> {
     cx.try_global::<Handle>().map(|h| h.0.clone())
 }
@@ -115,27 +99,6 @@ impl FsdService {
         cx.notify();
         out
     }
-
-    /// A tap on the field at `field` (blue-origin metres), `None` when it missed the floor.
-    pub fn tap(&mut self, field: Option<[f64; 2]>, cx: &mut Context<Self>) -> TapResult {
-        let d = self.data.read(cx);
-        if d.dash.fsd().is_none() || d.replay.is_some() {
-            return TapResult::Ignored;
-        }
-        match self.commands.availability(&d.dash, FsdCommandKind::Goto) {
-            FsdAvailability::Available => {}
-            a => return TapResult::Unavailable(a),
-        }
-        let Some(at) = field.filter(|&p| on_field(p)) else {
-            return TapResult::OutsideField;
-        };
-        match self.send(cx, |c, sink, m, now| {
-            c.fsd_goto(sink, m, at[0], at[1], None, now)
-        }) {
-            Ok(nonce) => TapResult::Sent { nonce, at },
-            Err(e) => TapResult::NotSent(e),
-        }
-    }
 }
 
 #[expect(
@@ -172,19 +135,5 @@ impl FsdService {
         self.released
             .filter(|(nonce, _)| self.commands.status(*nonce) == Some(CommandStatus::Pending))
             .map_or(echo, |(_, v)| v)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::on_field;
-
-    #[test]
-    fn the_field_is_the_blue_origin_rectangle() {
-        assert!(on_field([0.0, 0.0]));
-        assert!(on_field([16.5, 8.0]));
-        assert!(!on_field([-0.01, 4.0]));
-        assert!(!on_field([8.0, 8.1]));
-        assert!(!on_field([16.6, 4.0]));
     }
 }

@@ -3,7 +3,6 @@
 //! models are missing, and after a crash a shade over the last frame. A frame of the renderer
 //! cannot be drawn translucent, so covers fade away from over it.
 
-use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -54,11 +53,7 @@ impl Fade {
     }
 }
 
-/// Also told of every finger on the view: its id, phase and design pixels from the top left.
-pub type FingerHook = Rc<dyn Fn(u64, Phase, [f32; 2], &mut App)>;
-
 pub struct Scene {
-    pub on_finger: Option<FingerHook>,
     robot: Option<Entity<Robot3d>>,
     view: Option<Entity<View3d>>,
     has_still: bool,
@@ -72,7 +67,6 @@ impl Scene {
     pub fn new(cx: &mut App) -> Self {
         let robot = robot3d::try_get(cx);
         Self {
-            on_finger: None,
             view: robot.clone().map(|robot| robot3d::open_view(&robot, cx)),
             has_still: robot
                 .as_ref()
@@ -168,19 +162,10 @@ impl Scene {
                 d.child(layer().bg(alpha(BLACK, self.shade.0)))
             })
             .children(self.view.clone().map(|view| {
-                let hook = self.on_finger.clone();
                 input::finger_area("hud-3d", move |finger: &Finger, window, cx| {
                     let at = finger.pos / f32::from(window.rem_size()).max(0.0001);
                     view.read(cx)
                         .touch(finger.id, pointer_phase(finger.phase), at);
-                    if let Some(hook) = &hook {
-                        hook(
-                            finger.id,
-                            finger.phase,
-                            [f32::from(at.x), f32::from(at.y)],
-                            cx,
-                        );
-                    }
                 })
             }))
     }
@@ -197,7 +182,18 @@ fn pointer_phase(phase: Phase) -> PointerPhase {
 
 #[cfg(test)]
 mod tests {
+    use dash_core::dash::command::Commander;
+    use gpui_kit::{
+        AppContext, MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, TouchEvent,
+        TouchId, TouchPhase, point, px,
+    };
+    use host::godot::ProducerLink;
+    use host::view3d::View3d;
+
     use super::{Fade, STILL};
+    use crate::hud::HudScreen;
+    use crate::mock::{MockData, Scenario};
+    use crate::theme::HUD_DESIGN;
 
     #[test]
     fn a_fade_takes_its_time_and_ends() {
@@ -215,5 +211,59 @@ mod tests {
     #[test]
     fn the_still_decodes() {
         assert!(STILL.is_some());
+    }
+
+    #[test]
+    fn touching_or_clicking_the_view_sends_the_robot_nothing() {
+        let mut cx = TestAppContext::single();
+        let data = cx.update(|cx| {
+            gpui_kit::base::init(cx);
+            crate::input::init(cx);
+            let data = cx.new(|_| MockData::new(Scenario::Fsd));
+            crate::fsd::init(data.clone(), Commander::from_time(), cx);
+            data
+        });
+        let hud = cx.open_window(HUD_DESIGN.map(px), {
+            let data = data.clone();
+            |_, cx| {
+                let mut hud = HudScreen::new(data, cx);
+                let link = ProducerLink::default();
+                hud.scene.view =
+                    Some(cx.new(|_| View3d::new(1, protocol::Scene::HeadsUp, 60, link)));
+                hud
+            }
+        });
+        cx.run_until_parked();
+        let position = point(px(960.0), px(700.0));
+        let finger = |phase| {
+            PlatformInput::Touch(TouchEvent {
+                id: TouchId(1),
+                phase,
+                position,
+                predicted_position: None,
+                force: None,
+            })
+        };
+        let click = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        let release = MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        for event in [
+            finger(TouchPhase::Started),
+            finger(TouchPhase::Ended),
+            PlatformInput::MouseDown(click),
+            PlatformInput::MouseUp(release),
+        ] {
+            hud.update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.update(|cx| data.read(cx).robot.last_cmd.clone()), None);
     }
 }
