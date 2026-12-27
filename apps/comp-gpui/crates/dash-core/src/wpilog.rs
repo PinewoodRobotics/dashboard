@@ -2,6 +2,7 @@
 //! A file cut off mid-record, as when a robot loses power, reads up to the last whole record.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::ops::Range;
 
 use crate::nt::NtValue;
@@ -10,6 +11,7 @@ const MAGIC: &[u8] = b"WPILOG";
 const CONTROL_START: u8 = 0;
 const CONTROL_FINISH: u8 = 1;
 const CONTROL_SET_METADATA: u8 = 2;
+const READ_CHUNK: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -107,90 +109,34 @@ impl WpiLog {
     }
 
     pub fn parse(bytes: Vec<u8>) -> Result<Self, ReadError> {
-        if bytes.len() < 12 || &bytes[..6] != MAGIC {
-            return Err(ReadError::NotAWpilog);
-        }
-        let version = u16::from_le_bytes([bytes[6], bytes[7]]);
-        if version >> 8 != 1 {
-            return Err(ReadError::UnsupportedVersion(version));
-        }
-        let mut c = Cursor { b: &bytes, at: 8 };
-        let header = c.string().ok_or(ReadError::NotAWpilog)?;
-        let mut log = WpiLog {
+        let mut records = Vec::new();
+        let scanned = scan(&bytes[..], |_, r| {
+            let start = r.offset as usize;
+            records.push(Record {
+                entry: r.entry,
+                timestamp_us: r.timestamp_us,
+                payload: start..start + r.payload.len(),
+            });
+        });
+        let Summary {
             version,
             header,
-            entries: Vec::new(),
-            records: Vec::new(),
-            truncated: false,
-            skipped: 0,
-            bytes: Vec::new(),
-        };
-        let mut open: HashMap<u32, usize> = HashMap::new();
-        while c.at < bytes.len() {
-            let Some((id, timestamp_us, payload)) = next_record(&mut c) else {
-                log.truncated = true;
-                break;
-            };
-            if id != 0 {
-                match open.get(&id) {
-                    Some(&entry) => log.records.push(Record {
-                        entry,
-                        timestamp_us,
-                        payload,
-                    }),
-                    None => log.skipped += 1,
-                }
-                continue;
-            }
-            if log.control(&bytes, payload, &mut open).is_none() {
-                log.skipped += 1;
-            }
-        }
-        log.bytes = bytes;
-        Ok(log)
-    }
-
-    fn control(
-        &mut self,
-        bytes: &[u8],
-        payload: Range<usize>,
-        open: &mut HashMap<u32, usize>,
-    ) -> Option<()> {
-        let mut c = Cursor {
-            b: &bytes[..payload.end],
-            at: payload.start,
-        };
-        let kind = c.uint(1)? as u8;
-        let id = c.u32()?;
-        match kind {
-            CONTROL_START => {
-                let name = c.string()?;
-                let type_str = c.string()?;
-                let metadata = c.string()?;
-                if id == 0 {
-                    return None;
-                }
-                open.insert(id, self.entries.len());
-                self.entries.push(Entry {
-                    id,
-                    name,
-                    type_str,
-                    metadata,
-                });
-            }
-            CONTROL_FINISH => {
-                if c.at != payload.end {
-                    return None;
-                }
-                open.remove(&id)?;
-            }
-            CONTROL_SET_METADATA => {
-                let metadata = c.string()?;
-                self.entries[*open.get(&id)?].metadata = metadata;
-            }
-            _ => return None,
-        }
-        Some(())
+            entries,
+            truncated,
+            skipped,
+        } = scanned.map_err(|e| match e {
+            ScanError::Read(e) => e,
+            ScanError::Io(_) => unreachable!("reading from memory"),
+        })?;
+        Ok(Self {
+            bytes,
+            version,
+            header,
+            entries,
+            records,
+            truncated,
+            skipped,
+        })
     }
 
     pub fn payload(&self, r: &Record) -> &[u8] {
@@ -211,6 +157,203 @@ impl WpiLog {
 
     pub fn value(&self, r: &Record) -> Option<NtValue> {
         decode(&self.entry(r).type_str, self.payload(r))
+    }
+}
+
+#[derive(Debug)]
+pub enum ScanError {
+    Io(std::io::Error),
+    Read(ReadError),
+}
+
+impl From<std::io::Error> for ScanError {
+    fn from(e: std::io::Error) -> Self {
+        ScanError::Io(e)
+    }
+}
+
+impl From<ReadError> for ScanError {
+    fn from(e: ReadError) -> Self {
+        ScanError::Read(e)
+    }
+}
+
+impl From<ScanError> for std::io::Error {
+    fn from(e: ScanError) -> Self {
+        match e {
+            ScanError::Io(e) => e,
+            ScanError::Read(e) => std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+        }
+    }
+}
+
+/// A data record while its bytes are in memory.
+#[derive(Clone, Copy, Debug)]
+pub struct Scanned<'a> {
+    pub entry: usize,
+    pub timestamp_us: i64,
+    pub payload: &'a [u8],
+    /// Where the payload starts in the file.
+    pub offset: u64,
+}
+
+/// All of a log but its data records, as in [`WpiLog`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub version: u16,
+    pub header: String,
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+    pub skipped: usize,
+}
+
+/// Hands over each data record in file order, with the entries started so far, holding only a
+/// part of the file in memory.
+pub fn scan(
+    reader: impl Read,
+    on_record: impl FnMut(&[Entry], Scanned),
+) -> Result<Summary, ScanError> {
+    scan_in(reader, READ_CHUNK, on_record)
+}
+
+fn scan_in(
+    reader: impl Read,
+    chunk: usize,
+    mut on_record: impl FnMut(&[Entry], Scanned),
+) -> Result<Summary, ScanError> {
+    let mut w = Window {
+        reader,
+        chunk,
+        buf: Vec::new(),
+        at: 0,
+        dropped: 0,
+        ended: false,
+    };
+    let version = w
+        .next(|c| {
+            let r = c.take(12)?;
+            Some(<[u8; 12]>::try_from(&c.b[r]).expect("12 bytes"))
+        })?
+        .filter(|b| &b[..6] == MAGIC)
+        .map(|b| u16::from_le_bytes([b[6], b[7]]))
+        .ok_or(ReadError::NotAWpilog)?;
+    if version >> 8 != 1 {
+        return Err(ReadError::UnsupportedVersion(version).into());
+    }
+    w.at = 8;
+    let header = w.next(|c| c.string())?.ok_or(ReadError::NotAWpilog)?;
+    let mut entries = Entries::default();
+    let mut skipped = 0;
+    while let Some((id, timestamp_us, payload)) = w.next(next_record)? {
+        if id == 0 {
+            if entries.control(&w.buf, payload).is_none() {
+                skipped += 1;
+            }
+            continue;
+        }
+        match entries.open.get(&id) {
+            Some(&entry) => on_record(
+                &entries.list,
+                Scanned {
+                    entry,
+                    timestamp_us,
+                    offset: w.dropped + payload.start as u64,
+                    payload: &w.buf[payload],
+                },
+            ),
+            None => skipped += 1,
+        }
+    }
+    Ok(Summary {
+        version,
+        header,
+        entries: entries.list,
+        truncated: w.at < w.buf.len(),
+        skipped,
+    })
+}
+
+struct Window<R> {
+    reader: R,
+    chunk: usize,
+    buf: Vec<u8>,
+    at: usize,
+    /// Bytes of the file before `buf`.
+    dropped: u64,
+    ended: bool,
+}
+
+impl<R: Read> Window<R> {
+    /// Reads on until `f` has all it needs. `None` when the file ends first.
+    fn next<T>(&mut self, f: impl Fn(&mut Cursor) -> Option<T>) -> std::io::Result<Option<T>> {
+        loop {
+            let mut c = Cursor {
+                b: &self.buf,
+                at: self.at,
+            };
+            if let Some(v) = f(&mut c) {
+                self.at = c.at;
+                return Ok(Some(v));
+            }
+            if self.ended {
+                return Ok(None);
+            }
+            self.buf.drain(..self.at);
+            self.dropped += self.at as u64;
+            self.at = 0;
+            let more = self
+                .reader
+                .by_ref()
+                .take(self.chunk as u64)
+                .read_to_end(&mut self.buf)?;
+            self.ended = more == 0;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Entries {
+    list: Vec<Entry>,
+    open: HashMap<u32, usize>,
+}
+
+impl Entries {
+    fn control(&mut self, bytes: &[u8], payload: Range<usize>) -> Option<()> {
+        let mut c = Cursor {
+            b: &bytes[..payload.end],
+            at: payload.start,
+        };
+        let kind = c.uint(1)? as u8;
+        let id = c.u32()?;
+        match kind {
+            CONTROL_START => {
+                let name = c.string()?;
+                let type_str = c.string()?;
+                let metadata = c.string()?;
+                if id == 0 {
+                    return None;
+                }
+                self.open.insert(id, self.list.len());
+                self.list.push(Entry {
+                    id,
+                    name,
+                    type_str,
+                    metadata,
+                });
+            }
+            CONTROL_FINISH => {
+                if c.at != payload.end {
+                    return None;
+                }
+                self.open.remove(&id)?;
+            }
+            CONTROL_SET_METADATA => {
+                let metadata = c.string()?;
+                self.list[*self.open.get(&id)?].metadata = metadata;
+            }
+            _ => return None,
+        }
+        Some(())
     }
 }
 
@@ -421,6 +564,38 @@ mod tests {
             last = log.records.len();
         }
         assert_eq!(last, whole.records.len() - 1);
+    }
+
+    #[test]
+    fn small_reads_find_the_same_records() {
+        let bytes = small();
+        for cut in 0..=bytes.len() {
+            let cut = &bytes[..cut];
+            let whole = WpiLog::parse(cut.to_vec());
+            for chunk in [1, 2, 7, 64] {
+                let mut records = Vec::new();
+                let scanned = scan_in(cut, chunk, |entries, r| {
+                    assert!(r.entry < entries.len());
+                    let start = r.offset as usize;
+                    assert_eq!(r.payload, &cut[start..start + r.payload.len()]);
+                    records.push(Record {
+                        entry: r.entry,
+                        timestamp_us: r.timestamp_us,
+                        payload: start..start + r.payload.len(),
+                    });
+                });
+                match (&whole, scanned) {
+                    (Ok(log), Ok(s)) => {
+                        assert_eq!(records, log.records);
+                        assert_eq!(s.entries, log.entries);
+                        assert_eq!((s.version, &s.header), (log.version, &log.header));
+                        assert_eq!((s.truncated, s.skipped), (log.truncated, log.skipped));
+                    }
+                    (Err(a), Err(ScanError::Read(b))) => assert_eq!(*a, b),
+                    (a, b) => panic!("{a:?} but {b:?} in reads of {chunk}"),
+                }
+            }
+        }
     }
 
     #[test]
