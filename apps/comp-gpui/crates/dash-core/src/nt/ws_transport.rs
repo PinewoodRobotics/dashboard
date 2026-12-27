@@ -312,6 +312,11 @@ impl Worker {
         }
         self.serve(&mut ws);
         let _ = self.poller.delete(ws.get_ref());
+        drop(ws);
+        if cfg!(windows) {
+            // The kernel still holds the cancelled poll and its AFD handle until its completion is read.
+            let _ = self.poller.wait(&mut Events::new(), Some(Duration::from_millis(20)));
+        }
     }
 
     fn serve(&self, ws: &mut WebSocket<TcpStream>) {
