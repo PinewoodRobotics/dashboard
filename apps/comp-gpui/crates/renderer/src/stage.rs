@@ -236,7 +236,7 @@ pub struct RobotPose {
 }
 
 impl RobotPose {
-    /// The host sends no poses yet, so the robot drives the loop the Godot producer drives.
+    /// The host sends no poses yet, so the robot drives a loop.
     pub fn demo(seconds: f64) -> Self {
         let a = seconds * 0.25;
         Self {

@@ -85,8 +85,6 @@ mod win {
                 None::<&ID3D12PipelineState>,
             )?;
 
-            // Same flags and initial state as the bridge's legacy-barrier path, which matches what
-            // Godot's D3D12 driver assumes for an imported texture.
             let mut texture: Option<ID3D12Resource> = None;
             device
                 .CreateCommittedResource(
