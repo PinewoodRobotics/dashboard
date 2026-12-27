@@ -186,6 +186,8 @@ fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>,
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -196,8 +198,10 @@ mod tests {
         });
         nt.configure("127.0.0.1", 1, 1.0);
         nt.start();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        nt.pump(0);
-        assert_eq!(nt.diagnostics().host, "127.0.0.1");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while nt.diagnostics().host != "127.0.0.1" {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            nt.pump(0);
+        }
     }
 }
