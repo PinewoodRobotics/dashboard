@@ -73,6 +73,7 @@ pub struct MockRobot {
     pub answers: bool,
     inbox: Vec<(Vec<String>, Instant)>,
     applied: VecDeque<i64>,
+    engage_asked: Option<Instant>,
     pub last_cmd: Option<Vec<String>>,
 }
 
@@ -86,6 +87,7 @@ impl MockRobot {
             answers: true,
             inbox: Vec::new(),
             applied: VecDeque::new(),
+            engage_asked: None,
             last_cmd: None,
         }
     }
@@ -128,9 +130,19 @@ impl MockRobot {
         }
     }
 
+    /// The contract has no command for this yet, so only the fixtures' robot takes it.
+    pub fn engage(&mut self) {
+        self.engage_asked = Some(Instant::now());
+    }
+
     fn run(&mut self, m: &mut DashModel, at_us: i64) {
         if !self.answers {
             return;
+        }
+        if self.engage_asked.is_some_and(|at| at.elapsed() >= ANSWER_AFTER) {
+            self.engage_asked = None;
+            let is_red = m.robot().is_red;
+            m.apply(Sample::State(DashState { drive: Drive::Known(DriveState::Fsd), is_red }), at_us);
         }
         let (due, waiting) = std::mem::take(&mut self.inbox)
             .into_iter()

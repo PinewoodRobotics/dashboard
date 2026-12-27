@@ -13,11 +13,15 @@
 //! `touch-drag a b [ms]` are one-finger gestures; `pinch x,y FROM TO [ms]`
 //! spreads two fingers on a horizontal line through x,y from FROM to TO
 //! apart, and `pan2 a b [ms]` moves two fingers 80 apart from a to b.
+//!
+//! `drive human` and `drive fsd` have a fixture's robot report who drives.
 
 use std::time::Duration;
 
+use dash_core::dash::DriveState;
 use gpui_kit::*;
 
+use crate::mock::MockData;
 use crate::windows::ScreenKind;
 
 #[derive(Clone, Debug)]
@@ -29,6 +33,7 @@ pub enum Step {
     On(ScreenKind),
     Key(Keystroke),
     Touch(u64, TouchPhase, Point<f32>),
+    Drive(DriveState),
 }
 
 fn parse_keystroke(spec: &str) -> anyhow::Result<Keystroke> {
@@ -125,6 +130,8 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
         let parts: Vec<&str> = cmd.split_whitespace().collect();
         match parts.as_slice() {
             ["wait", ms] => out.push(Step::Wait(ms.parse()?)),
+            ["drive", "human"] => out.push(Step::Drive(DriveState::Human)),
+            ["drive", "fsd"] => out.push(Step::Drive(DriveState::Fsd)),
             ["on", "hud"] => out.push(Step::On(ScreenKind::Hud)),
             ["on", "touch"] => out.push(Step::On(ScreenKind::Touch)),
             ["down", p] => out.push(Step::Down(parse_point(p)?)),
@@ -186,7 +193,12 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
     Ok(out)
 }
 
-pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &mut App) {
+pub fn run(
+    windows: Vec<(ScreenKind, AnyWindowHandle)>,
+    steps: Vec<Step>,
+    data: Entity<MockData>,
+    cx: &mut App,
+) {
     let find = move |kind| windows.iter().find(|(k, _)| *k == kind).map(|(_, h)| *h);
     let Some(mut handle) = find(ScreenKind::Touch).or_else(|| find(ScreenKind::Hud)) else {
         return;
@@ -200,6 +212,16 @@ pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &m
                 cx.background_executor()
                     .timer(Duration::from_millis(ms))
                     .await;
+                continue;
+            }
+            if let Step::Drive(state) = step {
+                data.update(cx, |d, cx| {
+                    if d.nt_link.is_none() && d.replay.is_none() {
+                        d.put_drive(state);
+                        d.refresh_drive();
+                        cx.notify();
+                    }
+                });
                 continue;
             }
             if let Step::On(kind) = step {
@@ -261,7 +283,7 @@ pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &m
                         predicted_position: None,
                         force: None,
                     }),
-                    Step::Wait(_) | Step::On(_) | Step::Key(_) => unreachable!(),
+                    Step::Wait(_) | Step::On(_) | Step::Key(_) | Step::Drive(_) => unreachable!(),
                 };
                 window.dispatch_event(event, cx);
             });

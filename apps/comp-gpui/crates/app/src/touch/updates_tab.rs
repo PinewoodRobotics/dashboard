@@ -525,7 +525,7 @@ pub(super) fn render(
     ui: Entity<UiState>,
     cx: &mut Context<TouchScreen>,
 ) -> Div {
-    let connected = ts.shown.connected;
+    let connected = ts.shown.connected();
     let blocked = ts.shown.blocker;
     let state = updates::state(cx);
     let has_previous = updates::has_previous(cx);

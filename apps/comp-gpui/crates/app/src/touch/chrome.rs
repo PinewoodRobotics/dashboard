@@ -67,10 +67,12 @@ pub fn dock(
     cx: &mut Context<TouchScreen>,
 ) -> impl IntoElement {
     let n = ts.state.pinned.len();
+    let shown = ts.pins_shown();
     let icons: Vec<_> = ts
         .state
         .pinned
         .iter()
+        .take(if shown > 0.0 { n } else { 0 })
         .enumerate()
         .map(|(i, tab)| {
             let hit = Bounds::new(
@@ -101,7 +103,7 @@ pub fn dock(
             cx,
             LayoutState::go_home,
         ))
-        .children(icons)
+        .child(div().absolute().inset_0().opacity(shown).children(icons))
         .child(end_button(
             "dock-apps",
             W - END_W,

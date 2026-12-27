@@ -84,7 +84,7 @@ pub(super) fn render(
     let d = state.read(cx).drafts.clone();
     let save_error = state.read(cx).save_error.clone();
     let form = evaluate_form(&d, &saved);
-    let connected = ts.shown.connected;
+    let connected = ts.shown.connected();
 
     let set = |f: fn(&mut Drafts, String)| {
         let state = state.clone();

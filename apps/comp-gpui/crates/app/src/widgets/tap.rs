@@ -9,7 +9,7 @@ use crate::input::{self, Phase, TAP_SLOP};
 pub struct PressState {
     pub pressed: bool,
     tap_ready: bool,
-    start: Point<f32>,
+    pub start: Point<f32>,
 }
 
 pub fn press_state(

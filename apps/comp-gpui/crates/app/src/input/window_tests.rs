@@ -339,10 +339,11 @@ fn the_touchscreen_works_while_the_hud_is_held() {
         cx.run_until_parked();
     }
     assert_eq!(open_app(&mut cx, s.touch), None, "swiping down closes the app");
-    touch(&mut cx, s.touch, 2, Started, (360., 1868.));
+    touch(&mut cx, s.touch, 2, Started, (668., 1868.));
     touch(&mut cx, s.hud, 1, Moved, (950., 800.));
-    touch(&mut cx, s.touch, 2, Ended, (360., 1868.));
-    assert!(open_app(&mut cx, s.touch).is_some(), "a dock tap opens an app");
+    touch(&mut cx, s.touch, 2, Ended, (668., 1868.));
+    let tray = s.touch.update(&mut cx, |screen, _, _| screen.state.tray_open).unwrap();
+    assert!(tray, "the apps button opens the tray");
     touch(&mut cx, s.hud, 1, Ended, (950., 800.));
 }
 

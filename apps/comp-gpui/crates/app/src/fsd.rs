@@ -1,5 +1,5 @@
 //! The `fsd.*` commands of this dashboard, one [`FsdCommands`] for the stance, sent like
-//! `auto.select` to the live link or the mock robot.
+//! `auto.select` to the live link or the mock robot, and the request to start self-driving.
 
 use std::time::{Duration, Instant};
 
@@ -21,8 +21,17 @@ impl CmdSink for NoRobot {
     }
 }
 
+/// Why a request to start self-driving did not reach the robot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAsked {
+    /// dash/1.2 only engages with `fsd.goto`, which needs a target, or on the driver's own control.
+    NoCommand,
+}
+
 pub struct FsdService {
     pub commands: FsdCommands,
+    #[cfg(test)]
+    pub engage_requests: usize,
     data: Entity<MockData>,
     drag: Option<i8>,
     released: Option<(i64, i8)>,
@@ -32,10 +41,6 @@ struct Handle(Entity<FsdService>);
 
 impl Global for Handle {}
 
-#[expect(
-    dead_code,
-    reason = "the stance plumbing stays, nothing on the dashboard sets it"
-)]
 pub fn try_service(cx: &App) -> Option<Entity<FsdService>> {
     cx.try_global::<Handle>().map(|h| h.0.clone())
 }
@@ -45,6 +50,8 @@ pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
         cx.observe(&data, |_, _, cx| cx.notify()).detach();
         FsdService {
             commands: FsdCommands::new(commander),
+            #[cfg(test)]
+            engage_requests: 0,
             data,
             drag: None,
             released: None,
@@ -70,6 +77,25 @@ pub fn init(data: Entity<MockData>, commander: Commander, cx: &mut App) {
 }
 
 impl FsdService {
+    /// Asks the robot once to drive itself. Whether it does is only ever read from its state.
+    pub fn engage(&mut self, cx: &mut Context<Self>) -> Result<(), NotAsked> {
+        #[cfg(test)]
+        {
+            self.engage_requests += 1;
+        }
+        let asked = self.data.update(cx, |d, _| {
+            if d.nt_link.is_some() || d.replay.is_some() {
+                return Err(NotAsked::NoCommand);
+            }
+            d.robot.engage();
+            Ok(())
+        });
+        if let Err(why) = asked {
+            eprintln!("comp-gpui: start self driving: not sent, {why:?}");
+        }
+        asked
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         let before: Vec<i64> = self.commands.pending().map(|t| t.nonce).collect();
         let d = self.data.read(cx);

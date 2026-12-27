@@ -3,6 +3,9 @@ mod chrome;
 mod connection_tab;
 mod dnd;
 mod fade;
+mod home;
+#[cfg(test)]
+mod home_tests;
 mod howard_tab;
 mod layers;
 #[cfg(test)]
@@ -20,6 +23,7 @@ use std::time::Duration;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use dash_core::dash::Link;
 use dash_core::settings::LayoutSettings;
 pub use howard_tab::asset as howard_asset;
 pub use state::{LayoutState, SettingsPage, TabId};
@@ -38,9 +42,15 @@ const LAYOUT_FADE_S: f32 = 0.15;
 const AGES_EVERY: Duration = Duration::from_secs(30);
 
 /// Auto Select says so itself when the robot is gone, and its list needs the
-/// room the pill would cover.
-fn shows_pill(active: Option<TabId>, connected: bool) -> bool {
-    !connected && active != Some(TabId::Auto)
+/// room the pill would cover. The home screen also says when what its field
+/// shows is old or missing.
+fn pill(active: Option<TabId>, link: Link) -> Option<&'static str> {
+    let shows = match active {
+        None => link != Link::Live,
+        Some(TabId::Auto) => false,
+        Some(_) => link == Link::NoLink,
+    };
+    shows.then_some(link.text())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +73,7 @@ pub struct TouchStart {
 /// or an app above a dock that never leaves.
 pub struct TouchScreen {
     pub data: Entity<MockData>,
+    home: home::Home,
     shown: Shown,
     pub state: LayoutState,
     overlays: Vec<Layer>,
@@ -110,6 +121,7 @@ impl TouchScreen {
         .detach();
         let mut this = Self {
             shown: Shown::of(data.read(cx)),
+            home: home::Home::new(&data, cx),
             data,
             state: LayoutState::default(),
             overlays: Vec::new(),
@@ -159,7 +171,7 @@ impl TouchScreen {
         if shown == self.shown {
             return;
         }
-        if shown.connected != self.shown.connected || self.has_open(TabId::Settings) {
+        if shown.robot_link != self.shown.robot_link || self.has_open(TabId::Settings) {
             cx.notify();
         }
         self.shown = shown;
@@ -270,6 +282,13 @@ impl TouchScreen {
         self.tray_phase != TrayPhase::Hidden
     }
 
+    /// How much of the dock's own icons shows: none on the home screen, where the field and its
+    /// button stand alone and the tray has every app.
+    fn pins_shown(&self) -> f32 {
+        let open = self.app_tops.iter().map(|(_, top)| 1.0 - top / CLOSED);
+        open.fold(self.tray_t.value(), f32::max).clamp(0.0, 1.0)
+    }
+
     fn tray_top(&self) -> f32 {
         DOCK_TOP - chrome::tray_height(self.state.tray.len()) * self.tray_t.value()
     }
@@ -358,6 +377,8 @@ impl Render for TouchScreen {
         }
 
         self.app_tops = layers::tops(&self.overlays);
+        let covered = self.overlays.iter().any(|o| !o.exit && o.y.value() <= 0.0);
+        self.home.show(!covered, cx);
 
         let mut layers = div().absolute().top_0().left_0().size_full();
         for (o, (_, top)) in self.overlays.iter().zip(&self.app_tops) {
@@ -405,7 +426,7 @@ impl Render for TouchScreen {
             }
         });
 
-        let connected = self.shown.connected;
+        let pill = pill(self.state.active_tab, self.shown.robot_link);
         let root = div()
             .relative()
             .w(u(W))
@@ -416,6 +437,7 @@ impl Render for TouchScreen {
             .text_size(u(16.))
             .line_height(u(24.))
             .text_color(theme::WHITE)
+            .children(self.home.render())
             .child(layers)
             .when(self.catcher_visible(), |d| {
                 d.child(
@@ -434,12 +456,7 @@ impl Render for TouchScreen {
             .when(self.tray_visible(), |d| d.child(chrome::tray(self, cx)))
             .child(chrome::dock(self, window, cx))
             .children(dnd::ghost(self))
-            .when(shows_pill(self.state.active_tab, connected), |d| {
-                d.child(crate::widgets::status_pill(
-                    size(W, self.tray_top()),
-                    "NT Disconnected",
-                ))
-            })
+            .children(pill.map(|text| crate::widgets::status_pill(size(W, self.tray_top()), text)))
             .child(crate::touch_test::layer(
                 crate::windows::ScreenKind::Touch,
                 TOUCH_DESIGN,
@@ -457,13 +474,16 @@ impl Render for TouchScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{TabId, shows_pill};
+    use super::{Link, TabId, pill};
 
     #[test]
-    fn auto_select_hides_the_disconnected_pill() {
-        assert!(shows_pill(None, false));
-        assert!(shows_pill(Some(TabId::Settings), false));
-        assert!(!shows_pill(Some(TabId::Auto), false));
-        assert!(!shows_pill(None, true));
+    fn the_pill_says_what_is_wrong_where_nothing_else_does() {
+        for link in [Link::NoLink, Link::NoData, Link::Stale] {
+            assert_eq!(pill(None, link), Some(link.text()));
+            assert_eq!(pill(Some(TabId::Auto), link), None);
+        }
+        assert_eq!(pill(Some(TabId::Settings), Link::NoLink), Some("NT Disconnected"));
+        assert_eq!(pill(Some(TabId::Settings), Link::Stale), None);
+        assert_eq!(pill(None, Link::Live), None);
     }
 }
