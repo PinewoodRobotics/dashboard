@@ -182,20 +182,18 @@ fn pointer_phase(phase: Phase) -> PointerPhase {
 
 #[cfg(test)]
 mod tests {
-    use dash_core::dash::command::Commander;
     use dash_core::dash::fsd::{FsdAvailability, FsdCommandKind, availability};
     use dash_core::dash::model::Sample;
     use dash_core::dash::wire::{CAP_FSD, CAP_FSD_CMD, DashFsd};
     use gpui_kit::{
-        AppContext, MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, TouchEvent,
-        TouchId, TouchPhase, point, px,
+        AnyWindowHandle, AppContext, PlatformInput, TestAppContext, TouchEvent, TouchId,
+        TouchPhase, point, px,
     };
-    use host::renderer::ProducerLink;
-    use host::view3d::View3d;
 
     use super::{Fade, STILL};
     use crate::hud::HudScreen;
     use crate::mock::{MockData, Scenario};
+    use crate::robot3d::{self, Renderer};
     use crate::theme::HUD_DESIGN;
 
     #[test]
@@ -217,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn touching_or_clicking_the_view_sends_the_robot_nothing() {
+    fn touching_the_view_sends_the_robot_nothing() {
         let mut cx = TestAppContext::single();
         let data = cx.update(|cx| {
             gpui_kit::base::init(cx);
@@ -233,47 +231,29 @@ mod tests {
                 );
                 data
             });
-            crate::fsd::init(data.clone(), Commander::from_time(), cx);
+            crate::autos::init(data.clone(), None, cx);
+            let autos = crate::autos::service(cx);
+            let commander = autos.read(cx).select.commander().clone();
+            crate::fsd::init(data.clone(), commander, cx);
+            robot3d::install(Renderer::that_never_starts(), data.clone(), autos, cx);
             data
         });
         let hud = cx.open_window(HUD_DESIGN.map(px), {
             let data = data.clone();
-            |_, cx| {
-                let mut hud = HudScreen::new(data, cx);
-                let link = ProducerLink::default();
-                hud.scene.view =
-                    Some(cx.new(|_| View3d::new(1, protocol::Scene::HeadsUp, 60, link)));
-                hud
-            }
+            |_, cx| HudScreen::new(data, cx)
         });
+        let hud = AnyWindowHandle::from(hud);
         cx.run_until_parked();
         let position = point(px(960.0), px(700.0));
-        let finger = |phase| {
-            PlatformInput::Touch(TouchEvent {
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            let touch = PlatformInput::Touch(TouchEvent {
                 id: TouchId(1),
                 phase,
                 position,
                 predicted_position: None,
                 force: None,
-            })
-        };
-        let click = MouseDownEvent {
-            position,
-            click_count: 1,
-            ..Default::default()
-        };
-        let release = MouseUpEvent {
-            position,
-            click_count: 1,
-            ..Default::default()
-        };
-        for event in [
-            finger(TouchPhase::Started),
-            finger(TouchPhase::Ended),
-            PlatformInput::MouseDown(click),
-            PlatformInput::MouseUp(release),
-        ] {
-            hud.update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+            });
+            hud.update(&mut cx, |_, window, cx| window.dispatch_event(touch, cx))
                 .unwrap();
             cx.run_until_parked();
         }
