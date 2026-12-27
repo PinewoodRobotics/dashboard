@@ -190,7 +190,7 @@ mod tests {
         AppContext, MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, TouchEvent,
         TouchId, TouchPhase, point, px,
     };
-    use host::godot::ProducerLink;
+    use host::renderer::ProducerLink;
     use host::view3d::View3d;
 
     use super::{Fade, STILL};

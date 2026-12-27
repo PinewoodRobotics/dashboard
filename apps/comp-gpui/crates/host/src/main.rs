@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use host::bridge3d::Bridge3d;
-use host::godot::{GodotConfig, Renderer};
+use host::renderer::RendererConfig;
 use host::test_pattern::TestPattern;
 
 use crate::shell::{DRAWER_WIDTH, Layout, ShellOptions, open_shell_window};
@@ -14,11 +14,10 @@ gpui_kit::actions!(host, [Quit]);
 
 const USAGE: &str = "\
 host [options]
-  --renderer NAME       godot (default) or bevy, which runs comp-renderer from the host's folder
-  --test-pattern        show a host-written shared texture instead of Godot
+  --test-pattern        show a host-written shared texture instead of the 3D views
   --kiosk               robot view full-bleed at 1920x515 device pixels, like the touchscreen
   --heads-up            the field and robot scene at 1920x1080 device pixels, like the main
-                        display (needs --renderer bevy)
+                        display
   --demo-drive          feed the heads-up scene the simulated run of crates/drive-sim, looped
   --demo-peek           with --demo-drive: scripted fingers drag and pinch the heads-up view
   --fps N               robot view frame rate (default 120)
@@ -28,10 +27,9 @@ host [options]
   --demo-input          drive scripted pointer input (logged as `demo:` lines)
   --demo-touch          drive scripted touches over the robot view: rotate, pinch, two-finger pan
   --demo-resize         grow the window in steps like a live resize, then hold still
-  --no-idle-return      robot camera stays where it was dragged
   --log-stats SECS      print the overlay to stderr every SECS seconds
   --auto-drawer         toggle the drawer every 2 s
-  env GODOT_BIN, PWRUP_ROBOT_GLB, PWRUP_FIELD_GLB override the Godot binary and models";
+  env PWRUP_ROBOT_GLB, PWRUP_FIELD_GLB override the models";
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
     let index = args.iter().position(|a| a == key)?;
@@ -77,16 +75,7 @@ fn main() -> anyhow::Result<()> {
     let demo_drive = flag("--demo-drive");
     let demo_peek = flag("--demo-peek");
     let demo_resize = flag("--demo-resize");
-    let mut config = GodotConfig::from_env();
-    if let Some(name) = arg_value(&args, "--renderer") {
-        config.renderer = Renderer::parse(&name)?;
-    }
-    if layout == Layout::HeadsUp && config.renderer != Renderer::Bevy {
-        anyhow::bail!("--heads-up needs --renderer bevy");
-    }
-    if flag("--no-idle-return") {
-        config.extra_args.push("--no-idle-return".into());
-    }
+    let config = RendererConfig::from_env();
 
     #[cfg(windows)]
     host::win_log::install_stderr_logger();

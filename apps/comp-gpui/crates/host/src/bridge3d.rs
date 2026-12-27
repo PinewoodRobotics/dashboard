@@ -4,13 +4,12 @@ use anyhow::Result;
 use gpui_kit::*;
 use protocol::{DriveState, Robots, Scene, ToHost, ToProducer};
 
-use crate::godot::{GodotConfig, GodotEvent, GodotSupervisor, Renderer};
+use crate::renderer::{self, RendererConfig, RendererEvent, RendererSupervisor};
 use crate::view3d::View3d;
 
-/// The app's one Godot process and the views it renders, shared by every window.
+/// The app's one renderer process and the views it renders, shared by every window.
 pub struct Bridge3d {
-    renderer: Renderer,
-    supervisor: GodotSupervisor,
+    supervisor: RendererSupervisor,
     views: HashMap<u32, WeakEntity<View3d>>,
     next_id: u32,
     pid: Option<u32>,
@@ -26,34 +25,24 @@ pub struct Bridge3d {
 
 /// A renderer that is on its way up while there is no GPUI app yet to own its [`Bridge3d`].
 pub struct Launched {
-    renderer: Renderer,
-    supervisor: GodotSupervisor,
-    events: async_channel::Receiver<GodotEvent>,
+    supervisor: RendererSupervisor,
+    events: async_channel::Receiver<RendererEvent>,
 }
 
 impl Launched {
-    pub fn start(config: GodotConfig) -> Result<Self> {
-        let renderer = config.renderer;
-        let (supervisor, events) = GodotSupervisor::start(config)?;
-        Ok(Self {
-            renderer,
-            supervisor,
-            events,
-        })
+    pub fn start(config: RendererConfig) -> Result<Self> {
+        let (supervisor, events) = RendererSupervisor::start(config)?;
+        Ok(Self { supervisor, events })
     }
 }
 
 impl Bridge3d {
-    pub fn start(config: GodotConfig, cx: &mut App) -> Result<Entity<Self>> {
+    pub fn start(config: RendererConfig, cx: &mut App) -> Result<Entity<Self>> {
         Ok(Self::adopt(Launched::start(config)?, cx))
     }
 
     pub fn adopt(launched: Launched, cx: &mut App) -> Entity<Self> {
-        let Launched {
-            renderer,
-            supervisor,
-            events,
-        } = launched;
+        let Launched { supervisor, events } = launched;
         cx.new(|cx| {
             cx.spawn(async move |this: WeakEntity<Bridge3d>, cx: &mut AsyncApp| {
                 while let Ok(event) = events.recv().await {
@@ -67,7 +56,6 @@ impl Bridge3d {
             })
             .detach();
             Self {
-                renderer,
                 supervisor,
                 views: HashMap::new(),
                 next_id: 1,
@@ -158,7 +146,7 @@ impl Bridge3d {
     pub fn status_lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
             "{} pid {} restarts {}{}",
-            self.renderer.name().to_lowercase(),
+            renderer::NAME,
             self.pid
                 .map(|pid| pid.to_string())
                 .unwrap_or_else(|| "-".into()),
@@ -181,10 +169,10 @@ impl Bridge3d {
         }
     }
 
-    fn on_event(&mut self, event: GodotEvent, cx: &mut Context<Self>) {
-        let name = self.renderer.name();
+    fn on_event(&mut self, event: RendererEvent, cx: &mut Context<Self>) {
+        let name = renderer::NAME;
         match event {
-            GodotEvent::Connected { pid } => {
+            RendererEvent::Connected { pid } => {
                 eprintln!("bridge: {name} {pid} connected");
                 self.pid = Some(pid);
                 self.status.clear();
@@ -196,14 +184,14 @@ impl Bridge3d {
                     view.update(cx, |view, _| view.on_connected(pid)).ok();
                 }
             }
-            GodotEvent::Message(ToHost::Status { message }) => {
-                eprintln!("{}: {message}", name.to_lowercase());
+            RendererEvent::Message(ToHost::Status { message }) => {
+                eprintln!("{name}: {message}");
                 self.status.push(message);
                 if self.status.len() > 3 {
                     self.status.remove(0);
                 }
             }
-            GodotEvent::Message(message) => {
+            RendererEvent::Message(message) => {
                 let id = match &message {
                     ToHost::Surfaces { view, .. } | ToHost::Frame { view, .. } => *view,
                     ToHost::Status { .. } => return,
@@ -217,12 +205,12 @@ impl Bridge3d {
                 }
                 return;
             }
-            GodotEvent::Exited { pid, status } => {
+            RendererEvent::Exited { pid, status } => {
                 eprintln!("bridge: {name} {pid} exited ({status}); respawning");
                 self.restarts += 1;
                 self.lost_process(status, cx);
             }
-            GodotEvent::Failed(error) => {
+            RendererEvent::Failed(error) => {
                 if self.last_exit.as_ref() != Some(&error) {
                     eprintln!("bridge: {name} launch failed: {error}");
                 }

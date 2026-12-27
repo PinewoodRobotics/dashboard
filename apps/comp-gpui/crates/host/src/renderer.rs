@@ -1,122 +1,58 @@
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, BufReader, BufWriter};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use protocol::{ToHost, ToProducer};
 
 #[cfg(not(windows))]
-const DEFAULT_GODOT_BIN: &str = "/opt/homebrew/bin/godot";
+const BINARY: &str = "comp-renderer";
 #[cfg(windows)]
-const DEFAULT_GODOT_BIN: &str = "godot";
-#[cfg(not(windows))]
-const BRIDGE_LIB: &str = "libgodot_bridge.dylib";
-#[cfg(windows)]
-const BRIDGE_LIB: &str = "godot_bridge.dll";
-#[cfg(target_os = "macos")]
-const LAUNCH_HOOK_LIB: Option<&str> = Some("libgodot_launch_hook.dylib");
-#[cfg(not(target_os = "macos"))]
-const LAUNCH_HOOK_LIB: Option<&str> = None;
-#[cfg(not(windows))]
-const BEVY_BIN: &str = "comp-renderer";
-#[cfg(windows)]
-const BEVY_BIN: &str = "comp-renderer.exe";
+const BINARY: &str = "comp-renderer.exe";
+pub const NAME: &str = "comp-renderer";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The child process that renders the views. Both speak the same protocol.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Renderer {
-    Godot,
-    /// `crates/renderer`, built next to the host.
-    Bevy,
-}
-
-impl Renderer {
-    pub fn parse(name: &str) -> Result<Self> {
-        match name {
-            "godot" => Ok(Self::Godot),
-            "bevy" => Ok(Self::Bevy),
-            other => bail!("unknown renderer {other}; use godot or bevy"),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Godot => "Godot",
-            Self::Bevy => "comp-renderer",
-        }
-    }
-}
-
-pub struct GodotConfig {
-    pub renderer: Renderer,
+pub struct RendererConfig {
+    /// Built or packaged next to the host.
     pub binary: PathBuf,
-    pub project: PathBuf,
-    /// Where the bridge and launch hook dylibs were built: the host's own target profile dir.
-    pub lib_dir: PathBuf,
     pub robot_glb: PathBuf,
-    /// A lighter robot for Bevy's heads-up scene while its camera is not close.
+    /// A lighter robot for the heads-up scene while its camera is not close.
     pub robot_far_glb: Option<PathBuf>,
     pub field_glb: PathBuf,
     pub extra_args: Vec<String>,
 }
 
-impl GodotConfig {
+impl RendererConfig {
+    /// The models of a packaged build's `models` folder first, then `models/light`.
+    /// `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` still win.
     pub fn from_env() -> Self {
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lib_dir = std::env::current_exe()
+        let bin_dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default();
-        let env_path = |key: &str, fallback: PathBuf| {
-            std::env::var_os(key).map(PathBuf::from).unwrap_or(fallback)
-        };
+        let models = Models::find(
+            |key| std::env::var_os(key),
+            &bundled_model_dirs(&bin_dir),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        );
         Self {
-            renderer: Renderer::Godot,
-            binary: env_path("GODOT_BIN", PathBuf::from(DEFAULT_GODOT_BIN)),
-            project: app.join("godot"),
-            lib_dir,
-            robot_glb: env_path("PWRUP_ROBOT_GLB", app.join("models/light/robot-close.glb")),
-            robot_far_glb: None,
-            field_glb: env_path(
-                "PWRUP_FIELD_GLB",
-                app.join("../comp/cad-assets/field-2026.glb"),
-            ),
-            extra_args: std::env::var("PWRUP_GODOT_ARGS")
+            binary: bin_dir.join(BINARY),
+            robot_glb: models.robot,
+            robot_far_glb: models.robot_far,
+            field_glb: models.field,
+            extra_args: std::env::var("PWRUP_RENDERER_ARGS")
                 .map(|args| args.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default(),
         }
     }
 
-    /// comp-renderer with the lighter models: a packaged build's `models` folder first, then
-    /// `models/light`. `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` still win.
-    pub fn heads_up_from_env() -> Self {
-        let config = Self::from_env();
-        let models = HeadsUpModels::find(
-            |key| std::env::var_os(key),
-            &bundled_model_dirs(&config.lib_dir),
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        );
-        Self {
-            renderer: Renderer::Bevy,
-            robot_glb: models.robot,
-            robot_far_glb: models.robot_far,
-            field_glb: models.field,
-            ..config
-        }
-    }
-
     fn command(&self, port: u16) -> Command {
-        let mut command = match self.renderer {
-            Renderer::Godot => self.godot_command(),
-            Renderer::Bevy => Command::new(self.lib_dir.join(BEVY_BIN)),
-        };
+        let mut command = Command::new(&self.binary);
         command
             .args(["--port", &port.to_string()])
             .arg("--robot")
@@ -129,25 +65,6 @@ impl GodotConfig {
         command.args(&self.extra_args);
         #[cfg(windows)]
         hide_console(&mut command);
-        command
-    }
-
-    fn godot_command(&self) -> Command {
-        let mut command = Command::new(&self.binary);
-        command
-            .args(
-                std::env::var("GODOT_ARGS")
-                    .unwrap_or_default()
-                    .split_whitespace(),
-            )
-            .arg("--path")
-            .arg(&self.project)
-            .arg("--");
-        if let Some(hook) = LAUNCH_HOOK_LIB.map(|name| self.project.join("bin").join(name))
-            && hook.exists()
-        {
-            command.env("DYLD_INSERT_LIBRARIES", hook);
-        }
         command
     }
 }
@@ -169,13 +86,13 @@ fn bundled_model_dirs(exe_dir: &Path) -> [PathBuf; 2] {
 }
 
 #[derive(Debug, PartialEq)]
-struct HeadsUpModels {
+struct Models {
     robot: PathBuf,
     robot_far: Option<PathBuf>,
     field: PathBuf,
 }
 
-impl HeadsUpModels {
+impl Models {
     const LIGHT: [&str; 3] = ["robot-close.glb", "robot-drive.glb", "field.glb"];
 
     fn find(env: impl Fn(&str) -> Option<OsString>, bundled: &[PathBuf], app: &Path) -> Self {
@@ -205,14 +122,14 @@ impl HeadsUpModels {
     }
 }
 
-pub enum GodotEvent {
+pub enum RendererEvent {
     Connected { pid: u32 },
     Message(ToHost),
     Exited { pid: u32, status: String },
     Failed(String),
 }
 
-/// Write half of the current Godot connection; sends are dropped while Godot is down.
+/// Write half of the current renderer connection; sends are dropped while it is down.
 #[derive(Clone, Default)]
 pub struct ProducerLink(Arc<Mutex<Option<BufWriter<TcpStream>>>>);
 
@@ -235,19 +152,16 @@ impl ProducerLink {
     }
 }
 
-/// Keeps one Godot child alive: spawns it, forwards its messages, and respawns it whenever it
+/// Keeps one renderer child alive: spawns it, forwards its messages, and respawns it whenever it
 /// exits or its connection drops. Dropping the supervisor kills the child.
-pub struct GodotSupervisor {
+pub struct RendererSupervisor {
     link: ProducerLink,
     child: Arc<Mutex<Option<Child>>>,
     shutdown: Arc<AtomicBool>,
 }
 
-impl GodotSupervisor {
-    pub fn start(config: GodotConfig) -> Result<(Self, async_channel::Receiver<GodotEvent>)> {
-        if config.renderer == Renderer::Godot {
-            prepare_project(&config)?;
-        }
+impl RendererSupervisor {
+    pub fn start(config: RendererConfig) -> Result<(Self, async_channel::Receiver<RendererEvent>)> {
         let (tx, rx) = async_channel::unbounded();
         let supervisor = Self {
             link: ProducerLink::default(),
@@ -258,7 +172,7 @@ impl GodotSupervisor {
         let child = supervisor.child.clone();
         let shutdown = supervisor.shutdown.clone();
         std::thread::Builder::new()
-            .name("godot-supervisor".into())
+            .name("renderer-supervisor".into())
             .spawn(move || {
                 favor_this_thread();
                 supervise(config, link, child, shutdown, tx)
@@ -275,7 +189,7 @@ impl GodotSupervisor {
     }
 }
 
-impl Drop for GodotSupervisor {
+impl Drop for RendererSupervisor {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child.lock().unwrap().take() {
@@ -296,21 +210,21 @@ fn favor_this_thread() {
 }
 
 fn supervise(
-    config: GodotConfig,
+    config: RendererConfig,
     link: ProducerLink,
     child_slot: Arc<Mutex<Option<Child>>>,
     shutdown: Arc<AtomicBool>,
-    tx: async_channel::Sender<GodotEvent>,
+    tx: async_channel::Sender<RendererEvent>,
 ) {
     let mut quick_failures = 0u32;
     while !shutdown.load(Ordering::SeqCst) {
         let started = Instant::now();
         match run_once(&config, &link, &child_slot, &shutdown, &tx) {
             Ok((pid, status)) => {
-                let _ = tx.send_blocking(GodotEvent::Exited { pid, status });
+                let _ = tx.send_blocking(RendererEvent::Exited { pid, status });
             }
             Err(error) => {
-                let _ = tx.send_blocking(GodotEvent::Failed(format!("{error:#}")));
+                let _ = tx.send_blocking(RendererEvent::Failed(format!("{error:#}")));
             }
         }
         link.set(None);
@@ -329,11 +243,11 @@ fn supervise(
 }
 
 fn run_once(
-    config: &GodotConfig,
+    config: &RendererConfig,
     link: &ProducerLink,
     child_slot: &Mutex<Option<Child>>,
     shutdown: &AtomicBool,
-    tx: &async_channel::Sender<GodotEvent>,
+    tx: &async_channel::Sender<RendererEvent>,
 ) -> Result<(u32, String)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -347,7 +261,7 @@ fn run_once(
         kill(child_slot);
     }
 
-    let stream = accept_from_child(&listener, child_slot, config.renderer.name());
+    let stream = accept_from_child(&listener, child_slot);
     let stream = match stream {
         Ok(stream) => stream,
         Err(error) => {
@@ -357,10 +271,10 @@ fn run_once(
     };
     let _ = stream.set_nodelay(true);
     link.set(Some(BufWriter::new(stream.try_clone()?)));
-    let _ = tx.send_blocking(GodotEvent::Connected { pid });
+    let _ = tx.send_blocking(RendererEvent::Connected { pid });
     let mut reader = BufReader::new(stream);
     while let Ok(Some(message)) = protocol::read_message::<ToHost>(&mut reader) {
-        if tx.send_blocking(GodotEvent::Message(message)).is_err() {
+        if tx.send_blocking(RendererEvent::Message(message)).is_err() {
             break;
         }
     }
@@ -372,7 +286,6 @@ fn run_once(
 fn accept_from_child(
     listener: &TcpListener,
     child_slot: &Mutex<Option<Child>>,
-    name: &str,
 ) -> Result<TcpStream> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -388,10 +301,10 @@ fn accept_from_child(
         if let Some(child) = child_slot.lock().unwrap().as_mut()
             && let Some(status) = child.try_wait()?
         {
-            bail!("{name} exited before connecting: {status}");
+            bail!("{NAME} exited before connecting: {status}");
         }
         if Instant::now() > deadline {
-            bail!("{name} did not connect within {CONNECT_TIMEOUT:?}");
+            bail!("{NAME} did not connect within {CONNECT_TIMEOUT:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -414,99 +327,10 @@ fn kill(child_slot: &Mutex<Option<Child>>) -> String {
     status.to_string()
 }
 
-/// Copies the bridge and launch hook built alongside this host into the Godot project, so a
-/// debug host runs the debug bridge and a release host the release one, and runs Godot's import
-/// pass when the project's scripts are newer than its class cache.
-fn prepare_project(config: &GodotConfig) -> Result<()> {
-    let bin = config.project.join("bin");
-    fs::create_dir_all(&bin)?;
-    for name in std::iter::once(BRIDGE_LIB).chain(LAUNCH_HOOK_LIB) {
-        let source = config.lib_dir.join(name);
-        if !source.exists() {
-            bail!(
-                "{} is missing; build it with the host's profile, e.g. \
-                 `cargo build --release -p godot-bridge -p godot-launch-hook`",
-                source.display()
-            );
-        }
-        copy_if_changed(&source, &bin.join(name))?;
-    }
-
-    let cache = config.project.join(".godot/global_script_class_cache.cfg");
-    let needs_import = !config.project.join(".godot/extension_list.cfg").exists()
-        || newest_source_mtime(&config.project)? > mtime(&cache).unwrap_or(SystemTime::UNIX_EPOCH);
-    if needs_import {
-        let import = || {
-            Command::new(&config.binary)
-                .args(["--headless", "--import", "--path"])
-                .arg(&config.project)
-                .status()
-                .context("running the Godot import pass")
-        };
-        // Godot 4.7.2 crashes (SIGSEGV while loading the editor layout) on the first import of a
-        // project without a .godot directory; the second pass completes.
-        let mut status = import()?;
-        if !status.success() {
-            eprintln!("host: Godot import pass failed ({status}); retrying once");
-            status = import()?;
-        }
-        if !status.success() {
-            bail!("Godot import pass failed: {status}");
-        }
-        // Godot leaves an unchanged cache untouched, which would rerun the import every launch.
-        if let Ok(file) = fs::File::options().append(true).open(&cache) {
-            let _ = file.set_modified(SystemTime::now());
-        }
-    }
-    Ok(())
-}
-
-fn copy_if_changed(source: &Path, dest: &Path) -> Result<()> {
-    let same = match (fs::metadata(source), fs::metadata(dest)) {
-        (Ok(a), Ok(b)) => a.len() == b.len() && a.modified().ok() <= b.modified().ok(),
-        _ => false,
-    };
-    if same {
-        return Ok(());
-    }
-    // A running Godot may have the old copy mapped; replacing the directory entry leaves its
-    // inode intact where overwriting in place would not.
-    let mut temp = OsString::from(dest.as_os_str());
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    fs::copy(source, &temp).with_context(|| format!("copying {}", source.display()))?;
-    fs::rename(&temp, dest)?;
-    Ok(())
-}
-
-fn mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
-fn newest_source_mtime(dir: &Path) -> Result<SystemTime> {
-    let mut newest = SystemTime::UNIX_EPOCH;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') || name == "bin" {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            newest = newest.max(newest_source_mtime(&path)?);
-        } else if matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("gd" | "gdshader" | "gdshaderinc" | "tscn" | "godot" | "gdextension")
-        ) {
-            newest = newest.max(mtime(&path).unwrap_or(SystemTime::UNIX_EPOCH));
-        }
-    }
-    Ok(newest)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::fs;
 
     use super::*;
 
@@ -531,16 +355,16 @@ mod tests {
         }
 
         fn light(&self, dir: &str) {
-            self.touch(&HeadsUpModels::LIGHT.map(|name| format!("{dir}/{name}")));
+            self.touch(&Models::LIGHT.map(|name| format!("{dir}/{name}")));
         }
 
-        fn find(&self, env: &[(&str, &str)]) -> HeadsUpModels {
+        fn find(&self, env: &[(&str, &str)]) -> Models {
             let env: HashMap<String, OsString> = env
                 .iter()
                 .map(|(k, v)| (k.to_string(), OsString::from(v)))
                 .collect();
             let bundled = bundled_model_dirs(&self.0.join("bundle/MacOS"));
-            HeadsUpModels::find(|key| env.get(key).cloned(), &bundled, &self.0.join("app"))
+            Models::find(|key| env.get(key).cloned(), &bundled, &self.0.join("app"))
         }
 
         fn path(&self, path: &str) -> PathBuf {
