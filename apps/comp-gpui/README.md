@@ -193,15 +193,12 @@ run there.
 
 | Path | What it is |
 |---|---|
-| `crates/protocol` | Host <-> Godot messages: newline-delimited JSON over loopback TCP |
+| `crates/protocol` | Host <-> renderer messages: newline-delimited JSON over loopback TCP |
 | `crates/camera-rig` | Heads-up view camera as pure math: human, AI and parked framings and the moves between them |
 | `crates/host` | Library (`Bridge3d`, `View3d`) plus the spike shell binary `host` |
-| `crates/godot-bridge` | GDExtension: IOSurface / D3D12 rings, `texture_create_from_extension`, queue fence, socket |
-| `crates/godot-launch-hook` | Dylib injected into Godot: no Dock icon, no focus stealing, dies with the host (macOS) |
-| `crates/renderer` | `comp-renderer`: headless Bevy process that can stand in for Godot, see [Bevy renderer](#bevy-renderer) |
+| `crates/renderer` | `comp-renderer`: headless Bevy process that draws the views, see [Bevy renderer](#bevy-renderer) |
 | `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages, for the spike shell and the renderer examples; neither the dashboard nor the renderer library depends on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
-| `godot/` | Godot 4.7 project: producer loop, views, and its orbit, CAD lighting and material scripts |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased`, and builds the shaders once, on a background thread from launch, for all windows |
 | `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)) |
 | `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s, and the platform starts that shader build |
@@ -211,111 +208,56 @@ run there.
 
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
-cargo build --release -p host -p godot-bridge -p godot-launch-hook
+cargo build --release -p host -p renderer
 target/release/host                                    # spike layout: robot view, minimap inset, drawer
 target/release/host --kiosk                            # robot view at exactly 1920x515 device px
 target/release/host --help                             # all flags
 ```
 
-The host copies `libgodot_bridge.dylib` and `libgodot_launch_hook.dylib` from its own target
-directory (`target/debug` for a debug host, `target/release` for a release one) into
-`godot/bin/` before launching Godot, so build them with the same profile as the host. It runs
-Godot's import pass when the project's scripts are newer than its class cache.
+The host runs the `comp-renderer` next to itself, so build both with the same profile.
 
-Models default to `models/light/robot-close.glb` and `../comp/cad-assets/field-2026.glb`, loaded
-at runtime with GLTFDocument (the field's staged Fuel nodes are dropped, as in the web minimap).
-`PWRUP_ROBOT_GLB` and `PWRUP_FIELD_GLB` point elsewhere. `GODOT_BIN` overrides
-`/opt/homebrew/bin/godot`, `PWRUP_GODOT_ARGS` passes extra producer flags such as
-`--max-ahead N`, and `GODOT_ARGS` passes engine flags such as `--gpu-validation`.
+Models default to `robot-close.glb`, `robot-drive.glb` and `field.glb` in `models/light`, loaded at
+runtime. `PWRUP_ROBOT_GLB`, `PWRUP_ROBOT_DRIVE_GLB` and `PWRUP_FIELD_GLB` point elsewhere, and
+`PWRUP_RENDERER_ARGS` passes extra renderer flags such as `--max-ahead N`.
 
 ### How it works
 
-- **One Godot process** renders every view of every window. `Bridge3d` supervises it: spawns
-  it with the launch hook, forwards its messages to views, and respawns it when it exits. Each
+- **One renderer process** renders every view of every window. `Bridge3d` supervises it: spawns
+  it, forwards its messages to views, and respawns it when it exits. Each
   `View3d` keeps the CVPixelBuffer it is showing, so after a crash the last frame stays up, and
-  views reopen at their current size when the new process connects. Godot sends no frames for a
-  view until its models are loaded, so the old frame stays through the reload.
-- **Views** (`OpenView`, `Resize`, `SetActive`, `CloseView`) each own a SubViewport and a ring
-  of four global IOSurfaces. A Godot tick renders only the active views whose next frame is due,
-  so the robot view and the HUD minimap run at independent rates. One `force_draw` renders them,
-  each view's `texture_copy` into its ring slot is recorded, a second `force_draw` submits the
-  copies, and an empty command buffer's completion sends `Frame`. The host acks the frame it
-  paints; the producer never reuses the displayed or previously displayed slot.
+  views reopen at their current size when the new process connects. The renderer sends no frames for
+  a view until its models are loaded, so the old frame stays through the reload.
+- **Views** (`OpenView`, `Resize`, `SetActive`, `CloseView`) each own a ring of four shared
+  surfaces. A tick renders only the active views whose next frame is due, so the robot view and the
+  HUD minimap run at independent rates. `Frame` goes out once the GPU has finished the copy into the
+  ring slot. The host acks the frame it paints; the renderer never reuses the displayed or previously
+  displayed slot.
 - **Resize**: `View3d` measures its element in device pixels every frame. A change is
-  debounced 150 ms, then Godot builds a new surface generation at that size. Meanwhile the
+  debounced 150 ms, then the renderer builds a new surface generation at that size. Meanwhile the
   previous generation is drawn cropped to cover the element (aspect kept). Once settled the
   frame is exactly the element's size.
 - **Input**: a press on the view element (hit-tested, so GPUI content over it, such as the
   drawer, takes the press) captures the pointer until release. Mouse down/move/up, wheel (as
-  Chromium WheelEvent deltaY) and trackpad pinch become `Pointer` messages, which Godot turns
-  into InputEvents for the copied `OrbitInput.handle`, driving the copied `OrbitCamera` with its
-  OrbitControls damping, presets and idle return. `Pointer` carries `kind` (Mouse/Touch), `id`
-  and `phase`, and Godot already maps touches to InputEventScreenTouch/Drag; the host does not
-  produce touches yet. Each Pointer carries a host stamp that `Frame` echoes back.
+  Chromium WheelEvent deltaY), trackpad pinch and touches become `Pointer` messages, which move the
+  camera of the heads-up scene. `Pointer` carries `kind` (Mouse/Touch), `id` and `phase`, and a host
+  stamp that `Frame` echoes back.
 - **Timing at present**: the vendored renderer adds `set_surface_present_observer`, called from
   each drawable's presented handler with the surfaces it drew and `presentedTime`. Frame age is
-  measured from Godot's fence to that present, and input latency from the host stamp to it.
-
-### Measurements
-
-MacBook Pro M1 Pro (Metal, Apple7 GPU), Godot 4.7.2, release build, `--kiosk` (robot view
-1920x515 device px, MSAA 2x, driver robot view camera), HUD minimap view 716x436 px at 30 fps
-when on, scripted drag and wheel input during the run (`--demo-input`). Values are medians of
-the overlay over the last two thirds of 34 s runs.
-
-| Models | Views | Robot fps produced / shown | Godot CPU ms | Tick wall ms | GPU ms | Frame age at present ms | Input to present ms | Host fps |
-|---|---|---|---|---|---|---|---|---|
-| none (empty scene) | robot @120 | 120 / 95 | 0.4 | 1.8 | 1.7 | 19 | 26 | 120 |
-| raw GLTFDocument | robot @120 | 77 / 73 | 2.2 | 12.6 | 10.8 | 46 | 65 | 78 |
-| raw GLTFDocument | robot @120 + minimap @30 | 40 / 40 | 5.6 | 24.1 | 18.7 | 46 | 80 | 41 |
-| merged | robot @120 | 82 / 50 | 1.0 | 11.4 | 10.8 | 26 | 58 | 83 |
-| merged | robot @120 + minimap @30 | 51 / 51 | 1.7 | 19.1 | 17.8 | 46 | 75 | 51 |
-| merged | robot @60 | 60 / 48 | 1.1 | 11.7 | 10.8 | 43 | 58 | 60 |
-| merged | robot @60 + minimap @30 | 52 / 51 | 1.1 | 16.9 | 16.2 | 46 | 72 | 59 |
-
-With the minimap on it held 30 / 30 fps in every run, at 46 ms frame age; its GPU ms read
-20 to 23 because a tick that draws both views fences both.
-
-- *raw*: the earlier robot's `Robot-Full.glb`, decoded from Draco (2929 mesh instances, 3221 surfaces,
-  13.0 M triangles) and `field-2026.glb` (2473 instances, 2511 surfaces, 4.0 M triangles after
-  dropping Fuel). *merged*: the same triangles joined per rig node and material
-  (robot 7 instances / 127 surfaces, field 1 / 27).
-- **Godot CPU ms** is the CPU time of Godot's main thread during the tick
-  (`CLOCK_THREAD_CPUTIME_ID`). **Tick wall ms** is the same tick in wall time; the difference
-  is RenderingDevice waiting for the previous frame's GPU work. **GPU ms** is from the tick's
-  submit to the fence after the copies. Godot's own viewport GPU timestamps read 0 on Metal.
-- The scene is GPU bound on triangles: 13 M robot triangles cost about 10.8 ms at this size,
-  and the minimap draws the robot again. Merging meshes only saves CPU (draw calls), not GPU.
-  Robot LODs, or a decimated robot in the minimap, are the lever.
-- Frame age has a floor of about 19 ms even for an empty scene (the frame waits for GPUI's next
-  display-link frame, then for the present after it, at 120 Hz). When Godot keeps the GPU busy,
-  GPUI's frame queues behind Godot's work and age rises to about 45 ms.
-- Shown fps is below produced fps when Godot and GPUI run at similar unsynchronized rates and
-  two frames land between GPUI frames. Capping frames ahead (`--max-ahead 1`, Godot waits for
-  each ack) made it worse in a merged robot @120 run: 46 to 55 fps at 43 to 46 ms frame age,
-  against 86 to 88 fps at 9 ms ring-limited, so the default stays ring-limited.
-- Models load in about 3 s (merged robot) and 0.8 s (merged field), 3 to 7 s each raw. After
-  `kill -9` of Godot the host kept showing the last frames (overlay: `godot pid -`,
-  `restarts 1 (last exit: signal: 9 (SIGKILL))`), a new Godot started at once and resumed the
-  views after its models loaded, about 4 s later. `kill -9` of the host makes Godot exit
-  within 0.6 s.
+  measured from the renderer's fence to that present, and input latency from the host stamp to it.
 
 ### Bevy renderer
 
 ```sh
-cargo build --release -p host -p renderer
 export PWRUP_ROBOT_GLB=$PWD/models/light/robot-close.glb
 export PWRUP_FIELD_GLB=$PWD/models/light/field.glb
-target/release/host --renderer bevy                    # Godot stays the default
 cargo test --release -p renderer                       # shared slots, colors, resize; needs a GPU
 cargo run --release -p renderer --example fake_host -- robot 1920x515 120 8 robot.png \
   --robot $PWRUP_ROBOT_GLB --field $PWRUP_FIELD_GLB    # no window: one frame as PNG, and rates
 ```
 
-`comp-renderer` speaks the same protocol and fills the same IOSurface rings, so `Bridge3d` and
-`View3d` do not know which one runs (the overlay and log still say "godot"). `PWRUP_GODOT_ARGS`
-reaches it too: `--max-ahead N`, `--gpu-frames N` (frames queued on the GPU, default 2),
-`--color-bars` (test chart instead of the robot) and `--log-stats`.
+`PWRUP_RENDERER_ARGS` reaches `comp-renderer` through the host or the dashboard: `--max-ahead N`,
+`--gpu-frames N` (frames queued on the GPU, default 2), `--color-bars` (test chart instead of the
+robot) and `--log-stats`.
 
 Frames are timed to the host's paints. Each `Ack` says how long the frame waited before it was
 painted and the display's refresh interval, and the renderer moves its next frames, by at most
@@ -333,13 +275,13 @@ where the two clocks happened to sit, median 180, with a simulated lap and with 
 Timed to the paints it was 0 to 11 a minute, and 0 in both final runs.
 
 Its robot view, which the dashboard does not use, is a prototype. The camera is fixed at the Overview
-preset: pointer stamps are echoed, but input moves nothing. Materials are Bevy's standard ones, not the Godot project's CAD shader. GLB
+preset: pointer stamps are echoed, but input moves nothing. Materials are Bevy's standard ones. GLB
 files must be uncompressed (no Draco).
 
-On Windows it draws with Direct3D 12 into named shared textures, as the Godot bridge does. Extra
+On Windows it draws with Direct3D 12 into named shared textures. Extra
 pieces there:
 
-- `--debug-layer` (through `PWRUP_GODOT_ARGS` with the host) turns on Direct3D 12's own checks and
+- `--debug-layer` (through `PWRUP_RENDERER_ARGS` with the host) turns on Direct3D 12's own checks and
   prints what they find. It needs the Graphics Tools optional feature and says so if that is missing.
 - `dxcompiler.dll` and `dxil.dll` of the same architecture beside the exe make shaders compile with
   DXC, otherwise Windows' slower FXC is used. The choice is printed; `WGPU_DX12_COMPILER=fxc` forces it.
@@ -350,27 +292,25 @@ It has run in the dashboard on the team's Snapdragon laptop (see [Tried on the l
 The tests have run on x64 Windows 11 with the software GPU (WARP) only: `cargo test --release -p renderer`
 gives the right pixels there, but two of the tests also ask for frame rates WARP cannot reach.
 
-Same machine, models and settings as above, both renderers measured on 2026-12-19. Each value is the
-median of three runs' medians, renderers alternating, with other CPU work on the machine (load
-average 6 to 13).
+MacBook Pro M1 Pro (Metal, Apple7 GPU), release build, `--kiosk` (robot view 1920x515 device px,
+MSAA 2x), HUD minimap view 716x436 px at 30 fps when on, scripted drag and wheel input during the
+run (`--demo-input`), with an earlier robot model of 13.0 M triangles and a field of 4.0 M, both
+joined per rig node and material. Measured on 2026-12-19. Each value is the median of three runs'
+medians, with other CPU work on the machine (load average 6 to 13).
 
-| Renderer | Views | Robot fps produced / shown | Main thread CPU ms | Tick wall ms | GPU ms | Frame age at present ms | Input to present ms | Host fps |
-|---|---|---|---|---|---|---|---|---|
-| Bevy | robot @120 | 120 / 110 | 1.7 | 1.8 | 7.4 | 12 | 21 | 114 |
-| Godot | robot @120 | 87 / 46 | 0.5 | 11.1 | 10.9 | 2 | 23 | 87 |
-| Bevy | robot @120 + minimap @30 | 110 / 77 | 2.0 | 2.3 | 6.7 | 10 | 29 | 108 |
-| Godot | robot @120 + minimap @30 | 54 / 53 | 0.7 | 18.1 | 17.8 | 46 | 73 | 54 |
+| Views | Robot fps produced / shown | Main thread CPU ms | Tick wall ms | GPU ms | Frame age at present ms | Input to present ms | Host fps |
+|---|---|---|---|---|---|---|---|
+| robot @120 | 120 / 110 | 1.7 | 1.8 | 7.4 | 12 | 21 | 114 |
+| robot @120 + minimap @30 | 110 / 77 | 2.0 | 2.3 | 6.7 | 10 | 29 | 108 |
 
 - Shown fps and frame age here predate a fix to the overlay. Above roughly 60 fps it read shown fps
   too low and frame age far too low: it showed 4 to 15 ms where a trace of the heads-up view gave 46.
-- The minimap held 30 / 30 fps with both, at 46 to 48 ms frame age.
-- Bevy's GPU ms leaves out time spent queued behind its own previous frame. Godot's camera orbits
-  during the scripted input and Bevy's does not, so the two draw different angles.
-- Load, robot / field: Bevy 0.6 / 0.2 s (slowest 1.4 / 0.5), Godot 2.8 / 0.7 s (slowest 3.4 / 1.1).
-  Peak memory footprint: Bevy 1.8 to 1.9 GB, Godot 3.8 to 3.9 GB.
-- After `kill -9` the last frame stays up and new ones arrive 1.2 to 1.4 s later (Godot: 3.9 s).
+- The minimap held 30 / 30 fps, at 46 to 48 ms frame age.
+- GPU ms leaves out time spent queued behind the renderer's own previous frame.
+- Load, robot / field: 0.6 / 0.2 s (slowest 1.4 / 0.5). Peak memory footprint: 1.8 to 1.9 GB.
+- After `kill -9` the last frame stays up and new ones arrive 1.2 to 1.4 s later.
   The process has no window and no LaunchServices entry, so no Dock icon and no activation.
-- The host sometimes settles at 60 fps with a 43 ms frame age while Bevy produces 120. It held for
+- The host sometimes settles at 60 fps with a 43 ms frame age while the renderer produces 120. It held for
   one whole run before the schedules moved to one thread, and for 2 of 69 samples since.
   `--gpu-frames 1` did not show it, but produces 89 fps instead of 110 with the minimap on.
 
@@ -378,7 +318,7 @@ average 6 to 13).
 
 ```sh
 # with the two model variables above
-target/release/host --renderer bevy --heads-up --demo-drive    # 1920x1080, simulated run, looped
+target/release/host --heads-up --demo-drive                    # 1920x1080, simulated run, looped
 cargo run --release -p renderer --example render_run -- OUT_DIR --stills 5,11 \
   --robot $PWRUP_ROBOT_GLB --field $PWRUP_FIELD_GLB            # offscreen MP4 and PNGs; --red for red
 cargo run --release -p renderer --example driving_look -- OUT_DIR \
@@ -469,7 +409,7 @@ shell, `crates/app/src/robot3d.rs` in the dashboard.
   view turns all the way round. If the mode or alliance changes while a finger is down, the camera
   moves to the new view once the last one lifts.
 - `--demo-peek` with `--demo-drive` plays scripted touches through the window (`render_run --peek`
-  does so offscreen), and `PWRUP_GODOT_ARGS=--log-camera` prints the camera's angles every frame.
+  does so offscreen), and `PWRUP_RENDERER_ARGS=--log-camera` prints the camera's angles every frame.
 
 GPU ms per frame over the simulated run at 1920x1080, drawn back to back, median / p95 (M1 Pro,
 2026-12-20): 10.6 / 11.6 before this look, 7.7 / 8.6 with it. The table below is from before it.
@@ -498,8 +438,6 @@ The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, near
 - **Fixed 1280x720 view stretched to fill**: views render at their element's device-pixel size.
   A scripted resize from 2136x1274 to 2616x1464 showed generation 1 cropped while the window
   moved, then one new generation (2) at exactly 2616x1464.
-- **Bridge path hardcoded to the release build**: the host copies the bridge from its own
-  profile directory. A debug host ran with the debug bridge (same md5 in `godot/bin`).
 - **30 fps when inactive**: GPUI throttles it. `WindowOptions::inactive_frame_interval` defaults
   to 33.3 ms in gpui-pre's platform-independent `window.rs`, so Windows has it too. A host
   started from a terminal is also never activated (macOS cooperative activation), so it ran at
@@ -510,23 +448,12 @@ The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, near
   `PWRUP_GPUI_INACTIVE_THROTTLE=1` restores the default.
 - **Frame age measured at frame build**: now measured at present (above); the overlay falls
   back to paint time only when the renderer has reported no present.
-- **Dock icon flash**: Godot's OS constructor sets the Regular activation policy before any
-  GDExtension loads, and showing its main window runs an activation hack that makes the process
-  a foreground app again. `godot-launch-hook`, loaded with `DYLD_INSERT_LIBRARIES` (Godot.app
-  allows DYLD variables), turns Regular into Accessory and makes
-  `-[GodotApplication activateApplication]` a no-op before Godot's `main` runs. `lsappinfo`
-  sampled every 50 ms reads `Foreground` for the whole run without it and `UIElement` for the
-  whole run with it.
 
 ### Known limits
 
 - A window entirely covered by another gets no display-link frames, so it stops acking and
-  Godot stops rendering its views until it is uncovered. The second window opens offset from the
+  the renderer stops rendering its views until it is uncovered. The second window opens offset from the
   first for that reason.
-- The robot view's camera uses the DRIVER preset, which has pan off, so a two-finger
-  pan reaches Godot but only its pinch part moves the camera, as on the web driver view.
-- With Godot, Windows has run only in a Windows 11 ARM64 VM without a GPU; see below for what still
-  needs the laptop.
 
 ## Touch input
 
@@ -564,14 +491,14 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
   fling, sliders, selectors, the dock's long-press drag gate and text fields behave exactly as
   under `--mouse-as-touch`. A cancelled primary sends `Phase::Cancel` (a swipe snaps back).
   Other fingers do nothing, and none becomes primary until all are up, as in the Electron
-  dashboard. The touch test (`--touch-test`) shows every finger on both displays, numbered like
-  Godot's indices; a ring on the other display means the touch went to the wrong window.
+  dashboard. The touch test (`--touch-test`) shows every finger on both displays, numbered from
+  the lowest free index; a ring on the other display means the touch went to the wrong window.
 - **Multi-touch areas**: `input::finger_area(id, |finger, window, cx| ..)` fills its parent and gets
   every finger that starts on it, with its id, until it lifts or is cancelled. Those fingers never
   become mouse events, so the rest of the window still taps and scrolls with one finger meanwhile.
 - **3D host** (`crates/host/src/view3d.rs`): a touch that starts on a view is claimed and sent to
-  Godot as `Pointer { kind: Touch, id, phase }`; OrbitInput rotates with one finger and
-  pinch-zooms and pans with two.
+  the renderer as `Pointer { kind: Touch, id, phase }`; in the heads-up scene one finger turns the
+  view and two zoom it.
 
 `--mouse-as-touch` still tags mouse input as touch on machines without a touchscreen.
 
@@ -583,7 +510,7 @@ cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coor
 cargo test -p app --bin comp-gpui input::         # primary-touch routing, both windows, finger areas
 target/debug/comp-gpui --fixture=teleop --screen=touch --windowed --design-size \
   --script="touch-tap 316,1868; wait 600; touch-drag 360,300 360,1000 200; pinch 360,900 100 300"
-target/debug/host --demo-touch --no-idle-return   # one-finger rotate, pinch, two-finger pan
+target/debug/host --heads-up --demo-drive --demo-peek   # scripted one-finger turns and pinches
 ```
 
 Script touch steps (design pixels): `touch-down|touch-move|touch-up|touch-cancel ID x,y`,
@@ -663,8 +590,7 @@ Accessibility > Mouse pointer and touch) does not affect input and is left alone
    until the finger lifts, then works as before.
 8. Trigger a system gesture mid-drag (Notification Center from the edge, Mission Control): the
    drag cancels cleanly (slider settles, swipe snaps back) and the next touch works.
-9. In `host`, one finger rotates the robot, two fingers spread and pinch to zoom; drags that start
-   on the drawer do not move the camera.
+9. On the 3D view, one finger turns the view around the robot, two fingers spread and pinch to zoom.
 10. Mouse and trackpad clicks, drags, scrolling and pinch behave exactly as before.
 
 ## Windows
@@ -682,8 +608,7 @@ the checklist below is for the laptop and isolates one layer per step.
 - **Probe**: `win_share_probe` prints `pixel=ff0000ff`, both LUIDs match, `format=28`. With
   `--debug-layer`: no D3D11 messages; D3D12 reports two warnings, both benign: the probe's
   clear has no optimized clear value, and `CreateCommittedResource` ignores the `RENDER_TARGET`
-  initial state because simultaneous-access resources always start in `COMMON`. So the
-  legacy-barrier path below starts in `COMMON` in practice too.
+  initial state because simultaneous-access resources always start in `COMMON`.
 - **Dashboard**: every HUD fixture and touch tab (in the earlier landscape touch layout), at
   `--windowed --design-size`, matches the macOS screenshots except for glyph antialiasing
   (DirectWrite against Core Text): layout, Inter weights, Roboto Mono, SF Symbol SVGs, lucide
@@ -693,27 +618,11 @@ the checklist below is for the laptop and isolates one layer per step.
   Ctrl+Shift+Left, Ctrl+Backspace, Tab between fields. A click on an inactive dashboard window
   acts on the first click. Borderless dashboard windows still show their titles in the taskbar.
 - **3D host**: `--test-pattern` draws through GPUI's `OpenSharedResourceByName` path, drawer
-  toggling over it works. Godot connects, its D3D12 driver reports enhanced barriers (slots start
-  in `COMMON`), frames reach GPUI through the named shared textures with correct colors and
-  orientation, the view fills its element exactly, a live resize (`--demo-resize`) settles on a
-  new generation at the element's size, and `--second-window` gets its own view. Killing Godot
-  from outside keeps the last frame up, counts a restart and resumes; closing the host (Alt+F4)
-  ends Godot too. With `GODOT_ARGS=--gpu-validation` (D3D12SDKLayers loaded in Godot) and the
-  debug host (D3D11_3SDKLayers loaded), neither layer reported anything over about 1000 frames
-  and a resize; the only debug output was Godot failing to load an Agility SDK `D3D12Core.dll`,
-  after which it uses the system one.
-- **Godot's window**: never visible and never in the taskbar, sampled every 20 ms across seven
-  launches and respawns. Hiding it only from the script left a 64x64 window with a taskbar button
-  on screen for about 1.3 s per launch in the VM, hence the hook described below.
-- **What WARP could not show**: WARP crashes (`d3d10warp.dll`, access violation) as soon as
-  Godot 4.7.2's D3D12 renderer draws any 3D mesh, Forward+ or Mobile, even a lone `BoxMesh` in an
-  empty project without the bridge. Empty scenes and 2D canvas items render, so the VM runs used
-  a VM-only 2D overlay inside each SubViewport. The robot (13.0 M triangles) and field load, but
-  their pixels, orbit input and the minimap camera were not seen on Windows.
+  toggling over it works.
 
 ### Tried on the laptop
 
-The packaged ARM64 dashboard, whose 3D view is `comp-renderer` and not Godot, was tried by hand on the
+The packaged ARM64 dashboard, with its 3D view, was tried by hand on the
 team's Snapdragon laptop on 2026-12-20: touch, 3D and performance all worked. No frame rates, startup
 times or display setup were recorded, and the checklist below has no recorded run there.
 
@@ -742,44 +651,23 @@ the laptop.
 
 ### How it fits together
 
-- `godot-bridge/src/win.rs`: each ring slot is a committed `R8G8B8A8_UNORM` texture created on
-  Godot's own `ID3D12Device` with `D3D12_HEAP_FLAG_SHARED` and
+- `renderer/src/slot/win.rs`: each ring slot is a committed `R8G8B8A8_UNORM` texture created on the
+  renderer's `ID3D12Device` with `D3D12_HEAP_FLAG_SHARED` and
   `ALLOW_RENDER_TARGET | ALLOW_SIMULTANEOUS_ACCESS`, given a named NT handle
-  `Local\pwrup-p{godot pid}-v{view}-g{generation}-s{slot}` and imported with
-  `RenderingDevice.texture_create_from_extension`. Each tick Godot `texture_copy`s its viewport
-  into a free slot; the bridge signals an `ID3D12Fence` on Godot's main queue and a waiter
-  thread sends the `Frame` message after `SetEventOnCompletion` fires.
-- Godot 4.7.2's D3D12 driver records an imported texture as being in `RENDER_TARGET` state. With
-  legacy barriers it transitions from there, so the slot asks for `RENDER_TARGET`, though D3D12
-  creates every simultaneous-access resource in `COMMON` regardless (the debug layer says so).
-  With enhanced barriers (`D3D12_OPTIONS12.EnhancedBarriersSupported`) Godot skips barriers on
-  simultaneous-access textures entirely, so the slot is created in `COMMON` and relies on
-  implicit promotion. The VM took the enhanced path; which path ran is the first thing to check if
-  the debug layer complains on the laptop.
-- The name carries Godot's pid (not just view/generation/slot as first planned) because a
-  respawned Godot restarts generations at 1 and GPUI caches opened textures by name.
+  `Local\pwrup-p{renderer pid}-v{view}-g{generation}-s{slot}`. The renderer copies each view into a
+  free slot and sends the `Frame` message once an `ID3D12Fence` says the GPU is done.
+- The name carries the renderer's pid because a respawned renderer restarts generations at 1 and
+  GPUI caches opened textures by name.
 - `vendor/gpui-pre` + `vendor/gpui-pre-windows` (`vendor/patches/gpui-pre*.diff`):
   `surface(SharedTexture { name, size, opaque })` paints a `PaintSurface` carrying the name.
   `draw_surfaces` opens it once with `ID3D11Device1::OpenSharedResourceByName` on GPUI's D3D11
   device, caches texture + SRV by name (evicted after 60 frames unused), and draws it through the
-  polychrome sprite pipeline. `opaque` forces alpha to 1 in the shader because Godot leaves alpha 0
-  on background pixels.
+  polychrome sprite pipeline. `opaque` forces alpha to 1 in the shader, so background
+  pixels with alpha 0 do not show through.
 - `host`: `View3d` is shared with macOS; on Windows its slots are `SharedTexture`s named from
-  the connected Godot's pid, painted with `Window::paint_shared_texture`. `host/src/win/` holds
+  the connected renderer's pid, painted with `Window::paint_shared_texture`. `host/src/win/` holds
   the test pattern (a host-owned D3D11 texture shared by name, so `--test-pattern` goes through
   the same GPUI path) and a logger that routes GPUI's `log` output to stderr.
-- Godot's window never shows: the bridge initializes at the Core level and installs a
-  thread-local CBT hook that subclasses the `Engine` window as Godot creates it and strips
-  `SWP_SHOWWINDOW` from every position change, then removes the hook at the Scene level and
-  restores the window procedure before unloading. The script's `hide_window` still applies
-  `SW_HIDE` and `WS_EX_TOOLWINDOW` as a backstop. Rendering does not depend on the window: the
-  render loop is off and the script calls `RenderingServer.force_draw`.
-- Vulkan fallback: not built. If Godot's D3D12 driver turns out unusable on the laptop, the
-  equivalent is a `VkImage` with `VK_KHR_external_memory_win32` exported as an NT handle,
-  imported by GPUI's D3D11 with `OpenSharedResource1`, plus a `VK_KHR_external_semaphore_win32`
-  or a CPU wait on `vkWaitForFences` before sending `Frame`. `project.godot` currently pins
-  `rendering_device/driver.windows="d3d12"` with fallbacks off, and the bridge reports
-  "RenderingDevice is not D3D12" if that changes.
 
 ### Prerequisites
 
@@ -787,9 +675,6 @@ the laptop.
   Tools with "Desktop development with C++" and a Windows 11 SDK. The SDK provides `rc.exe` (GPUI
   embeds a manifest) and `fxc.exe` (a release build of GPUI compiles its HLSL with it; debug
   builds compile the shaders at runtime instead).
-- Godot 4.7.2 for Windows on ARM64 (or x86_64 on an Intel/AMD machine). Put `godot.exe` on
-  `PATH` or set `$env:GODOT_BIN = "C:\path\to\Godot_v4.7.2-stable_windows_arm64.exe"`.
-  Use the console build (`*_console.exe`) if you want Godot's output in the terminal.
 - For the debug layers: the "Graphics Tools" optional feature
   (`dism /online /add-capability /capabilityname:Tools.Graphics.DirectX~~~~0.0.1.0`, admin).
 - Optional: Sysinternals DebugView, to see D3D11 debug-layer output from GPUI debug builds
@@ -831,20 +716,17 @@ All commands run in PowerShell from `apps\comp-gpui`.
    Expect `producer d3d12 debug messages=0` and `consumer d3d11 debug messages=0`, or only
    `[D3D12_MESSAGE_SEVERITY_INFO]` lines. Any `CORRUPTION`, `ERROR` or `WARNING` about resource
    state, `ALLOW_SIMULTANEOUS_ACCESS` or shared handles must be fixed before going further: the
-   probe creates the texture exactly like the bridge's legacy-barrier path.
+   probe shares its texture the way the renderer does.
 
 2. **Build.**
 
    ```powershell
-   cargo build --release -p godot-bridge -p host
+   cargo build --release -p renderer -p host
    ```
 
-   Expect `target\release\godot_bridge.dll` and `target\release\host.exe`. If the host build
+   Expect `target\release\comp-renderer.exe` and `target\release\host.exe`. If the host build
    fails in `gpui-pre-windows`'s build script, `fxc.exe` was not found: install the Windows SDK
-   (a debug `cargo build -p host` skips fxc). The host copies `godot_bridge.dll` from its own
-   profile directory into `godot\bin\`, which `bridge.gdextension` loads for both arm64 and
-   x86_64. Godot locks that copy while it runs, so close the host before starting a rebuilt one.
-   The launch hook is macOS only and is not needed here.
+   (a debug `cargo build -p host` skips fxc).
 
 3. **GPUI side alone.**
 
@@ -859,58 +741,41 @@ All commands run in PowerShell from `apps\comp-gpui`.
    `[ERROR ...] opening shared texture Local\pwrup-host-test-<pid>: ...` (set
    `$env:RUST_LOG="debug"` for more).
 
-4. **Godot views.**
+4. **3D views.**
 
    ```powershell
    gh release download comp-gpui-models-v3 -D models\light
    cargo run --release -p host
    ```
 
-   The models are the same as on macOS (see [Running](#running)). The first run does a
-   `godot --headless --import` pass (it writes `godot\.godot`; delete that directory if the import
-   ran before `godot_bridge.dll` existed). Expect "waiting for Godot..." until the models load,
-   then the robot under the drawer and the field minimap inset, overlay `producer fps` near 120,
-   `godot cpu ms` (from `GetThreadTimes`) and `gpu ms (submit to fence)`, and
-   `frame age at paint ms` (there is no present observer on Windows). Drag and scroll on the
-   robot view should orbit and zoom it. Look for: no Godot window and no
-   Godot taskbar button at any point (each launch logs
-   `bridge: Godot's window is kept hidden from creation`), the host keeps
-   focus, `Get-Process godot*` shows one process, and it exits when the host closes.
+   The models are the same as on macOS (see [Running](#running)). Expect the robot under the drawer
+   and the field minimap inset once the models load, overlay `producer fps` near 120,
+   `renderer cpu ms` and `gpu ms (submit to fence)`, and `frame age at paint ms` (there is no present
+   observer on Windows). The host keeps focus, `Get-Process comp-renderer` shows one process, and it
+   exits when the host closes.
 
-5. **D3D12 debug layer on the imported textures.**
+5. **D3D12 debug layer on the shared textures.**
 
    ```powershell
-   $env:GODOT_ARGS = "--gpu-validation --verbose"
+   $env:PWRUP_RENDERER_ARGS = "--debug-layer"
    cargo run --release -p host
-   Remove-Item Env:GODOT_ARGS
+   Remove-Item Env:PWRUP_RENDERER_ARGS
    ```
 
-   `--gpu-validation` turns on Godot's D3D12 debug layer; with the console Godot build its
-   messages print in this terminal. The bridge prints
-   `bridge: d3d12 enhanced_barriers=<true|false> slots start in <COMMON|RENDER_TARGET>` once per
-   ring. Look for errors naming a `RESOURCE_STATE`, `BARRIER_LAYOUT`, `CopyTextureRegion` or
-   `ResourceBarrier` on the shared slots: those mean the slot's state does not match what
-   Godot's driver assumed (see "How it fits together"). Asking for a different initial state
-   changes nothing, because D3D12 starts simultaneous-access textures in `COMMON` regardless; on
-   the legacy path the bridge would instead have to transition each new slot to `RENDER_TARGET`
-   on Godot's queue before importing it.
-   Also run the debug host (`cargo run -p host`) with DebugView open to catch D3D11 messages
+   Look for errors naming a `RESOURCE_STATE`, `CopyTextureRegion` or `ResourceBarrier` on the shared
+   slots. Also run the debug host (`cargo run -p host`) with DebugView open to catch D3D11 messages
    from GPUI sampling the textures.
 
 6. **Real load and displays.** Move the window between the laptop panel and the external
    display, resize it, and note fps and frame age at 1920x1080 and at 1920x515 (the driver
-   station strip; `--kiosk` sizes the window to exactly 1920x515 device px). Then end Godot from
+   station strip; `--kiosk` sizes the window to exactly 1920x515 device px). Then end `comp-renderer` from
    Task Manager: the host should keep showing the last frame (GPUI keeps the opened texture while
    it is painted), the overlay should count a restart, and the views should resume once the new
-   Godot has loaded its models. The new process names its textures with its own pid, so GPUI
+   renderer has loaded its models. The new process names its textures with its own pid, so GPUI
    opens fresh ones. Also try `--second-window`.
 
 ### Still needs the laptop
 
-- **Godot on a real GPU**: 3D meshes through Godot's D3D12 renderer (the robot, field and minimap), orbit
-  and pinch input moving the camera, frame rates, frame age and GPU ms (VM numbers are WARP's and
-  meaningless), and the Adreno driver's own behavior: whether it offers enhanced barriers, and
-  the debug layers on real shared textures (checklist steps 1 and 5).
 - **Release builds of `host`**: only debug builds ran; a release build compiles the HLSL with `fxc.exe`.
 - **Touch details**: touch worked on the laptop, but step-by-step checks used injected fingers only, in a Windows 11 x64 VM
   (three displays, mixed scales, negative coordinates), while the windows still refused focus. A
@@ -918,8 +783,6 @@ All commands run in PowerShell from `apps\comp-gpui`.
 - **Two physical displays**: the VM now has two virtual monitors next to its main display, but
   fullscreen placement on the panel and the external display, re-tiling and moving windows
   between displays have no recorded check there or on the laptop.
-- **Godot's startup time**: a cold Godot in the VM sometimes needed more than the 30 s connect timeout,
-  so the supervisor killed it and retried; check first-launch time on the laptop.
 
 ### Known gaps
 
@@ -934,8 +797,5 @@ All commands run in PowerShell from `apps\comp-gpui`.
 - In the host shell, a click on the drawer button of an inactive window activated it without
   toggling the drawer in the VM (synthesized input); the dashboard acts on the first click.
 - No present observer: frame age and input latency are measured at paint, not at present.
-- No launch hook: Godot quits when the host's socket closes, but one whose script failed to
-  load, or that is still loading models, does not notice and can outlive a crashed host. A Job
-  object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` would close that gap.
 - The test pattern is written from the host's own D3D11 device with no keyed mutex, so it can
-  tear. Godot frames are fenced before the host sees them and need no cross-device sync.
+  tear. The renderer's frames are fenced before the host sees them and need no cross-device sync.

@@ -1,4 +1,4 @@
-//! When a Godot frame actually reaches the display. The patched renderer reports which surface
+//! When a 3D frame actually reaches the display. The patched renderer reports which surface
 //! buffers each presented drawable carried and when it was presented; views record which frame
 //! each buffer held when they painted it.
 

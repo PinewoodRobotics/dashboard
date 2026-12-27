@@ -1,5 +1,5 @@
 //! `--demo-input`: scripted pointer input dispatched through the window like real input, so
-//! hit testing, capture and the Godot round trip are all exercised. Each stage is logged as
+//! hit testing, capture and the renderer round trip are all exercised. Each stage is logged as
 //! `demo: <stage>` so an outside script can take screenshots in step.
 
 use std::time::{Duration, Instant};

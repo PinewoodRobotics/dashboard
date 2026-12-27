@@ -1645,7 +1645,7 @@ impl MetalRenderer {
 
 /// CVBuffer attachment key marking a `kCVPixelFormatType_32BGRA` buffer whose bytes are actually
 /// in R, G, B, A order. CoreVideo refuses IOSurfaces tagged `'RGBA'`, so producers that can only
-/// write RGBA8 (Godot's viewport textures) tag the surface `'BGRA'` and set this attachment.
+/// write RGBA8 tag the surface `'BGRA'` and set this attachment.
 pub const SURFACE_BYTES_ARE_RGBA_ATTACHMENT: &str = "GPUISurfaceBytesAreRGBA";
 
 fn surface_bytes_are_rgba(image_buffer: &CVPixelBuffer) -> bool {
