@@ -397,6 +397,15 @@ mod tests {
     }
 
     #[test]
+    fn an_instant_converts_to_the_servers_clock() {
+        let mut h = H::new();
+        let at = Instant::now();
+        h.connect();
+        let ahead = 9_000_000 - 1_000_500;
+        assert_eq!(h.nt.server_us_at(at), Some(Clock::real().us_at(at) + ahead));
+    }
+
+    #[test]
     fn an_unannounced_topic_is_reported() {
         let mut h = H::new();
         h.connect();

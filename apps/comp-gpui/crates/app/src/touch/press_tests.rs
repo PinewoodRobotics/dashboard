@@ -166,6 +166,14 @@ fn a_tap_that_is_not_sent_says_why() {
     assert_eq!((sent(&live).len(), says(&mut live.rig).as_str()), (0, "Too late, tap again"));
 
     let mut live = driving_live(DriveState::Human);
+    live.rig.data.update(&mut live.rig.cx, |d, _| d.clock.advance_s(0.7));
+    touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(400));
+    live.rig.change(|d| d.put(Sample::Motion(at(2.0, 3.0))));
+    let text = "Not sent, tap again";
+    assert_eq!((sent(&live).len(), says(&mut live.rig).as_str()), (0, text), "with the newest values still unread");
+    tap(&mut live);
+
+    let mut live = driving_live(DriveState::Human);
     live.rig.change(|d| {
         d.robot.caps = CAP_FSD;
         d.put(Sample::Hello(d.robot.hello()));

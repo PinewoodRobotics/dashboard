@@ -244,7 +244,15 @@ fn shape(words: SharedString, color: Hsla, on: Bounds<Pixels>, window: &Window) 
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
+    use ::gpui::{
+        FontMetrics, FontRun, LineLayout, NoopTextSystem, PlatformTextSystem, TestDispatcher, TextRenderingMode,
+    };
+    use anyhow::Result;
+
     use super::*;
+    use crate::theme::TOUCH_DESIGN;
 
     const FRAME: Duration = Duration::from_millis(5);
 
@@ -330,6 +338,109 @@ mod tests {
                 shown.sort_by(f32::total_cmp);
                 assert!(shown.iter().rev().nth(1).is_none_or(|second| *second < 0.55), "{shown:?}");
             }
+        }
+    }
+
+    const GLYPH: Size<i32> = Size { width: 12, height: 20 };
+
+    /// Every glyph is a full block.
+    struct Blocks;
+
+    impl PlatformTextSystem for Blocks {
+        fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> Result<()> {
+            Ok(())
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn font_id(&self, font: &Font) -> Result<FontId> {
+            NoopTextSystem.font_id(font)
+        }
+        fn font_metrics(&self, font: FontId) -> FontMetrics {
+            NoopTextSystem.font_metrics(font)
+        }
+        fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> Result<Bounds<f32>> {
+            NoopTextSystem.typographic_bounds(font, glyph)
+        }
+        fn advance(&self, font: FontId, glyph: GlyphId) -> Result<Size<f32>> {
+            NoopTextSystem.advance(font, glyph)
+        }
+        fn glyph_for_char(&self, font: FontId, ch: char) -> Option<GlyphId> {
+            NoopTextSystem.glyph_for_char(font, ch)
+        }
+        fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+            Ok(Bounds::new(point(DevicePixels(0), DevicePixels(-GLYPH.height)), GLYPH.map(DevicePixels)))
+        }
+        fn rasterize_glyph(
+            &self,
+            _: &RenderGlyphParams,
+            bounds: Bounds<DevicePixels>,
+        ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+            Ok((bounds.size, vec![255; (GLYPH.width * GLYPH.height) as usize]))
+        }
+        fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+            NoopTextSystem.layout_line(text, size, runs)
+        }
+        fn recommended_rendering_mode(&self, _: FontId, _: Pixels) -> TextRenderingMode {
+            TextRenderingMode::Grayscale
+        }
+    }
+
+    struct Label {
+        words: Words,
+        text: Text,
+    }
+
+    impl Render for Label {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.words.say(self.text.clone());
+            if self.words.running() {
+                window.request_animation_frame();
+            }
+            let label = cx.entity();
+            div().size_full().child(
+                canvas(|_, _, _| {}, move |at, _, window, cx| label.update(cx, |l, cx| l.words.paint(at, window, cx)))
+                    .absolute()
+                    .size_full(),
+            )
+        }
+    }
+
+    #[std::prelude::v1::test]
+    fn a_moving_text_is_painted_only_out_of_focus_and_a_resting_one_only_sharp() {
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(Blocks));
+        let window = cx.open_window(TOUCH_DESIGN.map(px), |window, _| {
+            window.set_rem_size(px(1.0));
+            Label { words: Words::new(Text::Start), text: Text::Start }
+        });
+        cx.run_until_parked();
+        let painted = |cx: &mut TestAppContext| -> Vec<Size<f32>> {
+            let sprites = window.update(cx, |_, window, _| window.painted_monochrome_sprites()).unwrap();
+            sprites.iter().map(|sprite| sprite.bounds.size.map(|v| v.0)).collect()
+        };
+        let glyph = GLYPH.map(|v| v as f32);
+        let glyphs = |text: &Text| vec![glyph; text.words().len()];
+        assert_eq!(painted(&mut cx), glyphs(&Text::Start));
+        for text in [Text::Stop, reason("Not stopped, use trim wheel"), Text::Start, Text::NotConnected] {
+            window
+                .update(&mut cx, |label, _, cx| {
+                    label.text = text.clone();
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let (mut frames, mut highest) = (0, 0.0_f32);
+            while window.update(&mut cx, |label, _, _| label.words.running()).unwrap() {
+                let masks = painted(&mut cx);
+                assert!(!masks.contains(&glyph), "{text:?} in frame {frames}");
+                highest = masks.iter().map(|mask| mask.height).fold(highest, f32::max);
+                frames += 1;
+                std::thread::sleep(FRAME);
+                window.update(&mut cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap();
+                cx.run_until_parked();
+            }
+            assert!(frames > 10 && highest > glyph.height + 4.0 * BLUR, "{frames} {highest}");
+            assert_eq!(painted(&mut cx), glyphs(&text));
         }
     }
 }

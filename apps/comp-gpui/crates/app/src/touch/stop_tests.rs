@@ -62,8 +62,11 @@ fn a_tap_on_blue_sends_one_cancel_and_the_gray_spreads_from_it_once_the_robot_st
 fn the_cancel_has_no_arguments_and_counts_as_sent_when_the_finger_went_down() {
     let mut live = driving_live(DriveState::Fsd);
     wait(400);
+    let waited = Duration::from_millis(300);
     let pressed = Clock::real().us_at(Instant::now()) - 300_000;
-    touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(300));
+    finger(&mut live.rig, TouchPhase::Started, BUTTON, waited);
+    wait(250);
+    finger(&mut live.rig, TouchPhase::Ended, BUTTON, waited);
     let cmds: Vec<_> = live
         .cmds
         .try_iter()
@@ -166,6 +169,58 @@ fn a_press_acts_only_on_the_color_it_began_on() {
     drive(&mut live, Fsd);
     touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(100));
     assert_eq!(sent(&live), NOTHING, "it was gray when the finger went down");
+}
+
+fn go_stale(live: &mut Live) {
+    live.rig.change(|d| d.clock.advance_s(0.6));
+    assert_eq!(button(&mut live.rig).0, Reported::Unknown);
+}
+
+fn hear(live: &mut Live) {
+    live.rig.change(|d| d.put(Sample::Motion(at(2.0, 3.0))));
+}
+
+#[std::prelude::v1::test]
+fn a_link_that_goes_stale_during_a_press_does_not_lose_the_stop() {
+    let down = |live: &mut Live| finger(&mut live.rig, TouchPhase::Started, BUTTON, Duration::ZERO);
+    let up = |live: &mut Live| finger(&mut live.rig, TouchPhase::Ended, BUTTON, Duration::ZERO);
+
+    let mut live = driving_live(DriveState::Fsd);
+    down(&mut live);
+    for _ in 0..2 {
+        go_stale(&mut live);
+        hear(&mut live);
+    }
+    up(&mut live);
+    assert_eq!(names(&live), ["fsd.cancel"]);
+
+    let mut live = driving_live(DriveState::Fsd);
+    down(&mut live);
+    go_stale(&mut live);
+    up(&mut live);
+    assert_eq!(names(&live), ["fsd.cancel"]);
+    wait(600);
+    assert_eq!(lit(&mut live.rig), 0.0);
+    hear(&mut live);
+    wait(450);
+    live.rig.ticks(10);
+    assert_eq!(says(&mut live.rig), "No answer, use trim wheel");
+
+    let mut live = driving_live(DriveState::Fsd);
+    go_stale(&mut live);
+    down(&mut live);
+    hear(&mut live);
+    up(&mut live);
+    assert_eq!(sent(&live), NOTHING, "it was gray when the finger went down");
+
+    let mut live = driving_live(DriveState::Fsd);
+    down(&mut live);
+    go_stale(&mut live);
+    drive(&mut live, DriveState::Human);
+    drive(&mut live, DriveState::Fsd);
+    hear(&mut live);
+    up(&mut live);
+    assert_eq!(sent(&live), NOTHING, "it drives itself anew");
 }
 
 #[std::prelude::v1::test]
@@ -285,6 +340,41 @@ fn a_stop_is_not_sent_again_once_it_worked_or_another_start_followed() {
         live.rig.change(|d| happens(d, nonce));
         go_on(&mut live, 3.0);
         assert_eq!(sent(&live), NOTHING);
+    }
+}
+
+#[std::prelude::v1::test]
+fn a_stop_overtaken_by_another_start_settles_and_says_only_what_failed() {
+    for (result, text) in [(AckResult::Applied, STOP), (AckResult::NotAllowed, NOT_STOPPED)] {
+        let mut live = driving_live(DriveState::Fsd);
+        let nonce = tap(&mut live);
+        live.rig.change(|d| {
+            d.put(Sample::Ack(Ack { nonce, result }));
+            d.put_drive(DriveState::Human);
+            d.put_drive(DriveState::Fsd);
+        });
+        live.rig.ticks(5);
+        lit(&mut live.rig);
+        wait(600);
+        assert_eq!(lit(&mut live.rig), 0.0, "{result:?}");
+        wait(500);
+        live.rig.ticks(5);
+        assert_eq!(says(&mut live.rig), text);
+    }
+}
+
+#[std::prelude::v1::test]
+fn a_press_on_a_color_that_comes_right_back_settles() {
+    use DriveState::{Fsd, Human};
+    for (from, to) in [(Human, Fsd), (Fsd, Human)] {
+        let mut live = driving_live(from);
+        tap(&mut live);
+        drive(&mut live, to);
+        wait(100);
+        drive(&mut live, from);
+        lit(&mut live.rig);
+        wait(600);
+        assert_eq!(lit(&mut live.rig), 0.0, "{from:?}");
     }
 }
 

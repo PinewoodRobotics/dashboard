@@ -148,17 +148,14 @@ impl FsdService {
         .into()
     }
 
-    /// `None` when the button says "Not connected" already.
-    pub fn why_not_sent(&self, error: FsdSendError, cx: &App) -> Option<SharedString> {
-        let text = match error {
+    pub fn why_not_sent(&self, error: FsdSendError, cx: &App) -> SharedString {
+        match error {
             _ if self.data.read(cx).replay.is_some() => "This is a replay",
             FsdSendError::TooLate => "Too late, tap again",
             FsdSendError::Unavailable(FsdAvailability::NotSupported) => NOT_SUPPORTED,
-            FsdSendError::Unavailable(FsdAvailability::NoLink | FsdAvailability::NoContract)
-            | FsdSendError::NotSent(NotSent::NoLink | NotSent::NoContract) => return None,
             _ => "Not sent, tap again",
-        };
-        Some(text.into())
+        }
+        .into()
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

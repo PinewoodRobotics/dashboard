@@ -39,6 +39,8 @@ const SETTLE_BLOCKS: f32 = 16.0;
 const SETTLE_S: f32 = 0.55;
 const PRESS_LIFT: f32 = 1.5;
 const PRESS_RING: f32 = 1.0;
+/// How many stretches of blue a press is looked up in.
+const BLUE_KEPT: usize = 16;
 /// A press whose release never arrives settles by itself after this long.
 const PRESS_HELD: Duration = Duration::from_millis(1500);
 
@@ -114,6 +116,8 @@ struct Ask {
     sent: Instant,
     /// Its answer has been shown, or can no longer be.
     settled: bool,
+    /// The self-driving it was to stop has ended, and the robot drives itself again.
+    over: bool,
 }
 
 struct Reason {
@@ -135,10 +139,8 @@ pub struct EngageButton {
     pub from: Point<f32>,
     /// The gray spreads from `from`, instead of the blue shrinking back to it.
     pub receding: bool,
-    /// Since when the robot is known to drive itself.
-    drives_since: Option<Instant>,
-    /// When the robot was last known to drive itself, before it stopped.
-    drove_until: Option<Instant>,
+    /// From when until when the robot was known to drive itself, the newest last.
+    blue: Vec<(Instant, Option<Instant>)>,
     /// The taps to start sent to the robot since it last drove itself.
     asked: Vec<Ask>,
     /// The taps to stop sent to the robot since it drives itself.
@@ -188,8 +190,7 @@ impl EngageButton {
             grown: Tween::new(if reported == Reported::On { 1.0 } else { 0.0 }).with_easing(ease_css),
             from: CENTER,
             receding: false,
-            drives_since: (reported == Reported::On).then(Instant::now),
-            drove_until: None,
+            blue: (reported == Reported::On).then(|| (Instant::now(), None)).into_iter().collect(),
             asked: Vec::new(),
             stops: Vec::new(),
             switched: None,
@@ -231,14 +232,17 @@ impl EngageButton {
             return;
         }
         self.can_stop = can_stop;
-        let other = std::mem::replace(&mut self.session, session) != session;
-        if std::mem::replace(&mut self.drive, drive) != drive || other || !live {
+        let was = std::mem::replace(&mut self.session, session);
+        let other = was != session;
+        if std::mem::replace(&mut self.drive, drive) != drive || other {
             self.reason = None;
         }
         if other {
             self.session_since = Instant::now();
-            if session.is_some() {
-                self.stops.clear();
+            match (was, session) {
+                (Some(_), Some(_)) => self.stops.iter_mut().for_each(|ask| ask.over = true),
+                (None, Some(_)) => self.stops.clear(),
+                _ => {}
             }
         }
         if std::mem::replace(&mut self.live, live) != live {
@@ -262,15 +266,25 @@ impl EngageButton {
         if reported == self.reported {
             return;
         }
-        if self.reported == Reported::On {
-            self.drove_until = Some(Instant::now());
+        if self.reported == Reported::On
+            && let Some((_, until)) = self.blue.last_mut()
+        {
+            *until = Some(Instant::now());
         }
         self.reported = reported;
         let on = reported == Reported::On;
-        self.drives_since = on.then(Instant::now);
+        if on {
+            self.blue.push((Instant::now(), None));
+            if self.blue.len() > BLUE_KEPT {
+                self.blue.remove(0);
+            }
+        }
         let tapped = match reported {
             Reported::On => self.switching_tap(|this| &mut this.asked, cx),
-            Reported::Off => self.switching_tap(|this| &mut this.stops, cx),
+            Reported::Off => {
+                self.stops.retain(|ask| !ask.over);
+                self.switching_tap(|this| &mut this.stops, cx)
+            }
             Reported::Unknown => None,
         };
         if on && self.grown.value() <= 0.0 {
@@ -321,13 +335,14 @@ impl EngageButton {
             let status = fsd.read(cx).commands.status(ask.nonce);
             let waits = match status {
                 Some(CommandStatus::Pending) if !on => true,
+                Some(CommandStatus::Applied) if ask.over => false,
                 Some(CommandStatus::Pending | CommandStatus::Applied) => ask.sent.elapsed() < patience,
                 _ => false,
             };
             if !waits {
                 ask.settled = true;
-                self.ripples.iter_mut().filter(|r| r.held == Held::Tap(ask.nonce)).for_each(Ripple::settle);
-                why = status.map(|status| match fsd.read(cx) {
+                let worked = ask.over && status == Some(CommandStatus::Applied);
+                why = status.filter(|_| !worked).map(|status| match fsd.read(cx) {
                     fsd if on => fsd.why_not_stopped(status),
                     fsd => fsd.why_not(status, cx),
                 });
@@ -381,21 +396,26 @@ impl EngageButton {
     }
 
     /// Starts or stops the robot, or does nothing if the button changed color from the press to
-    /// the release.
+    /// the release. A stop outlasts a link that went stale meanwhile, while the robot stays in the
+    /// stretch of self-driving that ran at the press.
     fn tapped(&mut self, at: Point<f32>, began: Option<Instant>, when: Instant, cx: &mut Context<Self>) {
         let Some(began) = began else {
             return;
         };
-        let stop = self.reported == Reported::On;
-        let changed = if stop { self.drives_since } else { self.drove_until };
+        let running = self.session.filter(|_| self.session_since < began);
+        let met = self.blue.iter().rev().find(|(from, _)| *from < began);
+        let stop = met.is_some_and(|(_, until)| match until {
+            None => true,
+            Some(until) => *until >= began && running.is_some(),
+        });
+        let start = self.blue.last().is_none_or(|(_, until)| until.is_some_and(|until| until < began));
         let double = self.switched.is_some_and(|lifted| began < lifted + DOUBLE_TAP);
-        if changed.is_some_and(|at| at >= began) || double || (stop && !self.can_stop) {
+        if !(start || stop) || double || (stop && !self.can_stop) {
             return;
         }
         let Some(fsd) = fsd::try_service(cx) else {
             return;
         };
-        let running = self.session.filter(|_| self.session_since < began);
         let sent = fsd.update(cx, |fsd, cx| match stop {
             true => fsd.cancel(began, running, cx),
             false => fsd.engage(when, cx),
@@ -404,17 +424,18 @@ impl EngageButton {
             Ok(nonce) => {
                 let asked = if stop { &mut self.stops } else { &mut self.asked };
                 asked.retain(|ask| ask.sent.elapsed() < ANSWERED);
-                asked.push(Ask { nonce, at, lifted: when, sent: Instant::now(), settled: false });
+                asked.push(Ask { nonce, at, lifted: when, sent: Instant::now(), settled: false, over: false });
                 match self.ripples.iter_mut().find(|r| matches!(r.held, Held::Finger(_))) {
                     Some(ripple) => ripple.held = Held::Tap(nonce),
-                    None => self.ripple(at, Held::Tap(nonce)),
+                    None if self.live => self.ripple(at, Held::Tap(nonce)),
+                    None => {}
                 }
             }
-            Err(error) => {
-                if let Some(text) = fsd.read(cx).why_not_sent(error, cx) {
-                    self.explain(text, cx);
-                }
+            Err(error) if self.live => {
+                let text = fsd.read(cx).why_not_sent(error, cx);
+                self.explain(text, cx);
             }
+            Err(_) => {}
         }
     }
 
@@ -432,14 +453,18 @@ impl EngageButton {
                 self.ripple(on_button(press.start), Held::Finger(Instant::now()));
             }
         }
+        let blue = self.grown.target() >= 1.0;
+        let waits = |nonce| self.asked.iter().chain(&self.stops).any(|ask| ask.nonce == nonce && !ask.settled);
         for ripple in &mut self.ripples {
-            if let Held::Finger(since) = ripple.held
-                && (!press.pressed || since.elapsed() >= PRESS_HELD)
-            {
+            let done = match ripple.held {
+                Held::Finger(since) => !press.pressed || since.elapsed() >= PRESS_HELD,
+                Held::Tap(nonce) => ripple.on_blue == blue && !waits(nonce),
+                Held::No => false,
+            };
+            if done {
                 ripple.settle();
             }
         }
-        let blue = self.grown.target() >= 1.0;
         let covered = |r: &Ripple| !self.grown.running() && r.on_blue != blue;
         self.ripples.retain(|r| !covered(r) && (r.held != Held::No || r.strength.running()));
         self.reason.take_if(|reason| reason.at.elapsed() >= REASON_SHOWN);

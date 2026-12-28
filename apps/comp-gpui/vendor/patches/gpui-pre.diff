@@ -250,7 +250,7 @@ index 1eea420..db3e20a 100644
          params: &RenderGlyphParams,
      ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
 diff --git a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
-index 4e2e1a7..a706c38 100644
+index 4e2e1a7..44c052b 100644
 --- a/gpui-pre/src/window.rs
 +++ b/gpui-pre/src/window.rs
 @@ -13,7 +13,7 @@ use crate::{
@@ -278,7 +278,20 @@ index 4e2e1a7..a706c38 100644
              touch_prediction_enabled: true,
              long_press_timer: None,
              long_press_capture: None,
-@@ -5079,32 +5081,9 @@ impl Window {
+@@ -3119,6 +3121,12 @@ impl Window {
+         self.rendered_frame.scene.underlines.clone()
+     }
+ 
++    /// Returns the glyphs and masks in the most recently rendered frame's scene.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn painted_monochrome_sprites(&self) -> Vec<MonochromeSprite> {
++        self.rendered_frame.scene.monochrome_sprites.clone()
++    }
++
+     /// Set the content size of the window.
+     pub fn resize(&mut self, size: Size<Pixels>) {
+         self.platform_window.resize(size);
+@@ -5079,32 +5087,9 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -314,7 +327,7 @@ index 4e2e1a7..a706c38 100644
  
          let raster_bounds = self.text_system().raster_bounds(&params)?;
          if !raster_bounds.is_zero() {
-@@ -5146,6 +5125,112 @@ impl Window {
+@@ -5146,6 +5131,112 @@ impl Window {
          Ok(())
      }
  
@@ -427,7 +440,7 @@ index 4e2e1a7..a706c38 100644
      fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
          if self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque {
              return false;
-@@ -5421,6 +5506,26 @@ impl Window {
+@@ -5421,6 +5512,26 @@ impl Window {
          });
      }
  
@@ -454,7 +467,7 @@ index 4e2e1a7..a706c38 100644
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          for frame_index in 0..data.frame_count() {
-@@ -6081,10 +6186,26 @@ impl Window {
+@@ -6081,10 +6192,26 @@ impl Window {
          self.touch_prediction_enabled = enabled;
      }
  
