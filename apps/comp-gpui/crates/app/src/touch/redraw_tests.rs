@@ -315,10 +315,13 @@ impl Live {
         let (tx, cmds) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         events
-            .send(vec![Event::Client(ClientEvent::State {
-                state: nt::State::Ready,
-                previous: nt::State::Syncing,
-            })])
+            .send(vec![
+                Event::Client(ClientEvent::State {
+                    state: nt::State::Ready,
+                    previous: nt::State::Syncing,
+                }),
+                Event::Diagnostics(Box::new(nt::Diagnostics { rtt_us: 2000, ..Default::default() })),
+            ])
             .unwrap();
         let link = NtLink::new(nt::NtService::new(tx, rx));
         link.borrow_mut().pump(0);

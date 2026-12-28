@@ -441,10 +441,22 @@ impl Nt4Client {
             return false;
         }
         let server_now = self.sync.server_now_us(self.clock.now_us());
-        let Some(p) = self.pubs.get_mut(&pubuid) else {
+        let Some(p) = self.pubs.get(&pubuid) else {
             return false;
         };
         let ts = server_now.max(p.last_ts + 1);
+        self.send_once_at(pubuid, value, ts)
+    }
+
+    /// [`Self::send_once`] with a server timestamp of the caller's. Sends nothing if the topic
+    /// already has a value as new from here, as the server would drop it.
+    pub fn send_once_at(&mut self, pubuid: i64, value: &NtValue, ts: i64) -> bool {
+        if self.state != State::Ready {
+            return false;
+        }
+        let Some(p) = self.pubs.get_mut(&pubuid).filter(|p| ts > p.last_ts) else {
+            return false;
+        };
         let Some(frame) = protocol::value_frame(pubuid, ts, &p.type_str, value) else {
             return false;
         };

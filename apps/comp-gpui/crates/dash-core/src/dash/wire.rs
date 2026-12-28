@@ -26,6 +26,7 @@ pub const FSD_GOTO: &str = "fsd.goto";
 pub const FSD_CLEAR: &str = "fsd.clear";
 pub const FSD_STANCE: &str = "fsd.stance";
 pub const FSD_ENGAGE: &str = "fsd.engage";
+pub const FSD_CANCEL: &str = "fsd.cancel";
 
 pub const CAP_FSD: i64 = 1;
 pub const CAP_ROBOTS: i64 = 2;
@@ -33,6 +34,7 @@ pub const CAP_FSD_CMD: i64 = 4;
 pub const CAP_PATH_META: i64 = 8;
 pub const CAP_REFUSALS: i64 = 16;
 pub const CAP_FSD_ENGAGE: i64 = 32;
+pub const CAP_FSD_CANCEL: i64 = 64;
 pub const NO_CLOCK: u16 = 65535;
 pub const MAX_ROBOTS: usize = 8;
 pub const NO_HEADING_MRAD: i16 = -32768;
@@ -169,6 +171,7 @@ impl Hello {
             path_meta: bit(CAP_PATH_META),
             refusals: bit(CAP_REFUSALS) && bit(CAP_FSD),
             fsd_engage: bit(CAP_FSD_ENGAGE) && bit(CAP_FSD_CMD) && bit(CAP_FSD),
+            fsd_cancel: bit(CAP_FSD_CANCEL) && bit(CAP_FSD_CMD) && bit(CAP_FSD),
             fsd_cmd_without_fsd: bit(CAP_FSD_CMD) && !bit(CAP_FSD),
             refusals_without_fsd: bit(CAP_REFUSALS) && !bit(CAP_FSD),
         }
@@ -191,6 +194,8 @@ pub struct Caps {
     pub refusals: bool,
     /// Bit 5: the robot accepts `fsd.engage`. False when `fsd_cmd` is.
     pub fsd_engage: bool,
+    /// Bit 6: the robot accepts `fsd.cancel`. False when `fsd_cmd` is.
+    pub fsd_cancel: bool,
     /// Bit 2 without bit 0: a contract fault.
     pub fsd_cmd_without_fsd: bool,
     /// Bit 4 without bit 0: a contract fault.
@@ -1426,6 +1431,17 @@ mod tests {
         assert!(caps(1 | 4 | 32).fsd_engage);
         for without_fsd_cmd in [32, 1 | 32, 4 | 32, 63 & !4] {
             assert!(!caps(without_fsd_cmd).fsd_engage, "{without_fsd_cmd}");
+        }
+        assert_eq!(
+            caps(127),
+            Caps {
+                fsd_cancel: true,
+                ..caps(63)
+            }
+        );
+        assert!(caps(1 | 4 | 64).fsd_cancel);
+        for without_fsd_cmd in [64, 1 | 64, 4 | 64, 127 & !4] {
+            assert!(!caps(without_fsd_cmd).fsd_cancel, "{without_fsd_cmd}");
         }
         assert_eq!(caps(15 | 1 << 40), caps(15), "reserved bits are ignored");
     }

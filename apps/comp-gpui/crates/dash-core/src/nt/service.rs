@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Instant;
 
 use super::client::{ClientEvent, Diagnostics, State, TopicValue};
+use super::clock::Clock;
 use super::protocol::{self, NtValue};
 use super::runner::{Command, Event};
 use super::topics::SubscriptionGroup;
@@ -213,6 +214,7 @@ impl NtService {
         type_str: &str,
         value: NtValue,
         send_by: Option<Instant>,
+        stamp_us: Option<i64>,
     ) -> bool {
         if self.read_only || !self.ready || !protocol::is_publishable(&value, type_str) {
             return false;
@@ -222,6 +224,7 @@ impl NtService {
             type_str: type_str.into(),
             value,
             send_by,
+            stamp_us,
         });
         true
     }
@@ -229,6 +232,11 @@ impl NtService {
     /// The NT clock's offset to the server's, `local - server`, once time sync has a sample.
     pub fn offset_us(&self) -> Option<i64> {
         (self.diagnostics.rtt_us >= 0).then_some(self.diagnostics.offset_us)
+    }
+
+    /// The server's clock at `at`, once time sync has a sample.
+    pub fn server_us_at(&self, at: Instant) -> Option<i64> {
+        self.offset_us().map(|offset| Clock::real().us_at(at) - offset)
     }
 }
 
@@ -240,7 +248,11 @@ impl Drop for NtService {
 
 impl CmdSink for NtService {
     fn send_cmd(&mut self, value: Vec<String>, send_by: Option<Instant>) -> bool {
-        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), send_by)
+        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), send_by, None)
+    }
+
+    fn send_cmd_as_of(&mut self, value: Vec<String>, stamp_us: i64) -> bool {
+        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), None, Some(stamp_us))
     }
 }
 
@@ -572,6 +584,27 @@ mod tests {
         };
         assert_eq!(engage("2", Instant::now()), 0);
         assert_eq!(engage("3", Instant::now() + Duration::from_secs(60)), 1);
+    }
+
+    #[test]
+    fn a_command_as_of_an_earlier_time_keeps_that_stamp_or_is_not_sent() {
+        let mut h = H::new();
+        h.connect();
+        let synced = 9_000_000 + 500;
+        let mut stamps = |cmd: &str, as_of: Option<i64>| {
+            let value = vec!["1".into(), cmd.into(), "x".into()];
+            assert!(match as_of {
+                Some(at) => h.nt.send_cmd_as_of(value, at),
+                None => h.nt.send_cmd(value, None),
+            });
+            h.poll();
+            let frames = h.t().sent_frames();
+            frames.iter().filter(|fr| fr[0] != M::Int(-1)).map(|fr| fr[1].clone()).collect::<Vec<_>>()
+        };
+        let pressed = M::Int(synced - 400_000);
+        assert_eq!(stamps("2", Some(synced - 400_000)), std::slice::from_ref(&pressed));
+        assert_eq!(stamps("3", None), [pressed.clone(), M::Int(synced)]);
+        assert_eq!(stamps("4", Some(synced - 1)), [pressed, M::Int(synced)], "the server would drop it");
     }
 
     #[test]

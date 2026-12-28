@@ -26,12 +26,13 @@ const FADE_IN_S: f32 = 0.24;
 const FAINT: f32 = 0.4;
 /// It comes in without a blur if the pictures of it take longer than this.
 const PATIENCE: Duration = Duration::from_millis(150);
-const KEPT: usize = 8;
+const KEPT: usize = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
     Start,
     Driving,
+    Stop,
     NotConnected,
     Reason(SharedString),
 }
@@ -41,6 +42,7 @@ impl Text {
         match self {
             Self::Start => "Start Self Driving".into(),
             Self::Driving => "Self Driving".into(),
+            Self::Stop => "Stop Self Driving".into(),
             Self::NotConnected => "Not connected".into(),
             Self::Reason(why) => why.clone(),
         }
@@ -167,7 +169,7 @@ impl Words {
     }
 
     pub fn paint(&mut self, on: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let mut texts = vec![Text::Start, Text::Driving, Text::NotConnected];
+        let mut texts = vec![Text::Start, Text::Driving, Text::Stop, Text::NotConnected];
         let lines = self.leaving.iter().chain([&self.label]);
         texts.extend(lines.map(|line| line.text.clone()).filter(|text| matches!(text, Text::Reason(_))));
         for text in &texts {
@@ -299,7 +301,7 @@ mod tests {
 
     #[std::prelude::v1::test]
     fn a_change_in_the_middle_of_another_goes_on_from_what_is_seen_to_the_last_text() {
-        let texts = [Text::Start, Text::NotConnected, Text::Driving, reason("Robot is disabled"), reason("No")];
+        let texts = [Text::Start, Text::NotConnected, Text::Stop, reason("Not stopped, use trim wheel"), reason("No")];
         for every in [6, 45, 110, 190, 290] {
             let mut words = Words::new(Text::Start);
             for i in 0..12 {
@@ -321,7 +323,7 @@ mod tests {
     #[std::prelude::v1::test]
     fn two_texts_are_never_both_plain() {
         let mut words = Words::new(Text::Start);
-        for (text, ms) in [(Text::NotConnected, 350), (Text::Start, 260), (Text::Driving, 130), (Text::Start, 400)] {
+        for (text, ms) in [(Text::NotConnected, 350), (Text::Start, 260), (Text::Stop, 130), (Text::Start, 400)] {
             for _ in 0..ms / 10 {
                 say(&mut words, text.clone(), 10);
                 let mut shown: Vec<f32> = seen(&words).iter().map(|(_, [.., shown])| *shown).collect();

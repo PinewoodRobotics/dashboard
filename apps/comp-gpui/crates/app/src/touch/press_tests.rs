@@ -17,17 +17,17 @@ const START: &str = "Start Self Driving";
 const NOT_CONNECTED: &str = "Not connected";
 const DISABLED: &str = "Robot is disabled";
 
-fn view(rig: &mut Rig) -> Entity<EngageButton> {
+pub(super) fn view(rig: &mut Rig) -> Entity<EngageButton> {
     rig.touch.update(&mut rig.cx, |t, _, _| t.home.button().clone()).unwrap()
 }
 
-fn says(rig: &mut Rig) -> String {
+pub(super) fn says(rig: &mut Rig) -> String {
     draw(rig);
     view(rig).read_with(&rig.cx, |b, _| b.words.says().to_string())
 }
 
 /// How strongly the button shows a press.
-fn lit(rig: &mut Rig) -> f32 {
+pub(super) fn lit(rig: &mut Rig) -> f32 {
     draw(rig);
     view(rig).read_with(&rig.cx, |b, _| b.marks().iter().map(|m| m.lift).fold(0.0, f32::max))
 }
@@ -37,7 +37,7 @@ fn draw(rig: &mut Rig) {
     rig.cx.run_until_parked();
 }
 
-fn wait(ms: u64) {
+pub(super) fn wait(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
@@ -129,7 +129,7 @@ fn a_reason_blocks_no_tap() {
     answer(&mut live, second, 6);
     assert_eq!(says(&mut live.rig), "No safe path right now", "the newest answer shows");
     live.rig.change(|d| d.put_drive(DriveState::Fsd));
-    assert_eq!(says(&mut live.rig), "Self Driving");
+    assert_eq!(says(&mut live.rig), "Stop Self Driving");
     assert_eq!(button(&mut live.rig).2, point(100.0, 30.0));
 }
 
@@ -255,7 +255,7 @@ fn a_press_without_a_release_does_not_stick() {
 }
 
 /// Draws of the button over this long, with a display of 60 frames a second.
-fn draws_in(rig: &mut Rig, ms: u64) -> usize {
+pub(super) fn draws_in(rig: &mut Rig, ms: u64) -> usize {
     let (until, mut drawn) = (Instant::now() + Duration::from_millis(ms), 0);
     while Instant::now() < until {
         wait(13);

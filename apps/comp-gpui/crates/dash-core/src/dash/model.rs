@@ -307,6 +307,8 @@ pub struct DashModel {
     state: Option<DriveState>,
     state_fresh: bool,
     states: VecDeque<(i64, DriveState)>,
+    fsd_sessions: u32,
+    heard_server_us: Option<i64>,
     is_red: Option<bool>,
     clock: Option<Timed<DashClock>>,
     clock_blend: Option<ClockBlend>,
@@ -398,6 +400,7 @@ impl DashModel {
         self.fsd_check = None;
         self.pending_end = None;
         self.subscribed_server_us = None;
+        self.heard_server_us = None;
         self.refusal_baseline = None;
         self.unknown_refusal_source = None;
         if connected {
@@ -538,6 +541,7 @@ impl DashModel {
         if !self.connected {
             return;
         }
+        self.heard_server_us = self.heard_server_us.max(Some(server_us));
         if let Sample::Hello(hello) = sample {
             self.take_hello(hello);
             return;
@@ -599,6 +603,9 @@ impl DashModel {
 
     fn take_state(&mut self, state: DriveState, at_us: i64, server_us: i64) {
         let was = self.reported_state();
+        if state == DriveState::Fsd && was != Some(DriveState::Fsd) {
+            self.fsd_sessions += 1;
+        }
         self.state = Some(state);
         self.state_fresh = true;
         self.states.push_back((server_us, state));
@@ -839,6 +846,16 @@ impl DashModel {
     /// The drive state, once the robot has sent it on this connection.
     pub fn reported_state(&self) -> Option<DriveState> {
         self.state.filter(|_| self.state_fresh)
+    }
+
+    /// Which stretch of FSD the robot reports now. One seen again after a reconnect counts as new.
+    pub fn fsd_session(&self) -> Option<u32> {
+        (self.reported_state() == Some(DriveState::Fsd)).then_some(self.fsd_sessions)
+    }
+
+    /// The newest NT server timestamp of a value from this connection.
+    pub fn heard_server_us(&self) -> Option<i64> {
+        self.heard_server_us
     }
 
     pub fn robot(&self) -> RobotView {
