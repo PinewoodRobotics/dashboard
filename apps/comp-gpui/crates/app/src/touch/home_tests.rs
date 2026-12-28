@@ -50,10 +50,14 @@ pub(super) fn touch_after(rig: &mut Rig, points: &[Point<f32>], waited: Duration
     }
 }
 
-/// What the button has been told, where its blue is headed and where from.
+/// What the button has been told, how blue it is to be, and from where that grows.
 pub(super) fn button(rig: &mut Rig) -> (Reported, f32, Point<f32>) {
     let button = rig.touch.update(&mut rig.cx, |t, _, _| t.home.button().clone()).unwrap();
-    button.read_with(&rig.cx, |b, _| (b.reported, b.grown.target(), b.from))
+    button.read_with(&rig.cx, |b, _| {
+        let last = b.fill.fronts().last().copied();
+        let blue = last.map_or(b.fill.blue(), |front| front.blue);
+        (b.reported, f32::from(u8::from(blue)), last.map_or(Point::default(), |front| front.from))
+    })
 }
 
 fn sent(live: &Live) -> usize {

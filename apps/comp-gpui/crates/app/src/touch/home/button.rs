@@ -11,16 +11,15 @@ use gpui_kit::*;
 
 use super::dither::{self, Grid, Look, Press};
 use super::field::FieldView;
+use super::fill::Fill;
 use super::words::{Text, Words};
 use super::{BUTTON, BUTTON_AT};
 use crate::anim::Tween;
 use crate::fsd;
 use crate::mock::MockData;
-use crate::theme::{ease_css, ease_out_css};
+use crate::theme::ease_out_css;
 use crate::widgets::{PressState, dpx, on_tap, press_state, tappable};
 
-const GROW_S: f32 = 0.8;
-const SHRINK_S: f32 = 0.5;
 const DIM_S: f32 = 0.5;
 const GRAY_FRAME: Duration = Duration::from_millis(100);
 const BLUE_FRAME: Duration = Duration::from_millis(50);
@@ -135,10 +134,7 @@ pub struct EngageButton {
     /// The stretch of self-driving that `stops` are for, and since when it is known.
     session: Option<u32>,
     session_since: Instant,
-    pub grown: Tween,
-    pub from: Point<f32>,
-    /// The gray spreads from `from`, instead of the blue shrinking back to it.
-    pub receding: bool,
+    pub fill: Fill,
     /// From when until when the robot was known to drive itself, the newest last.
     blue: Vec<(Instant, Option<Instant>)>,
     /// The taps to start sent to the robot since it last drove itself.
@@ -187,9 +183,7 @@ impl EngageButton {
             can_stop: d.dash.caps().fsd_cancel,
             session: d.dash.fsd_session(),
             session_since: Instant::now(),
-            grown: Tween::new(if reported == Reported::On { 1.0 } else { 0.0 }).with_easing(ease_css),
-            from: CENTER,
-            receding: false,
+            fill: Fill::new(reported == Reported::On),
             blue: (reported == Reported::On).then(|| (Instant::now(), None)).into_iter().collect(),
             asked: Vec::new(),
             stops: Vec::new(),
@@ -287,18 +281,10 @@ impl EngageButton {
             }
             Reported::Unknown => None,
         };
-        if on && self.grown.value() <= 0.0 {
-            self.from = tapped.unwrap_or(CENTER);
-            self.receding = false;
-        } else if let Some(at) = tapped.filter(|_| !on && self.grown.value() >= 1.0) {
-            self.from = at;
-            self.receding = true;
-        }
-        let to = if on { 1.0 } else { 0.0 };
-        if !self.visible {
-            self.grown.jump(to);
-        } else if self.grown.target() != to {
-            self.grown.retarget(to, if on { GROW_S } else { SHRINK_S });
+        if self.visible {
+            self.fill.grow(on, tapped.unwrap_or(CENTER));
+        } else {
+            self.fill.jump(on);
         }
     }
 
@@ -453,7 +439,8 @@ impl EngageButton {
                 self.ripple(on_button(press.start), Held::Finger(Instant::now()));
             }
         }
-        let blue = self.grown.target() >= 1.0;
+        self.fill.settle();
+        let blue = self.reported == Reported::On;
         let waits = |nonce| self.asked.iter().chain(&self.stops).any(|ask| ask.nonce == nonce && !ask.settled);
         for ripple in &mut self.ripples {
             let done = match ripple.held {
@@ -465,11 +452,11 @@ impl EngageButton {
                 ripple.settle();
             }
         }
-        let covered = |r: &Ripple| !self.grown.running() && r.on_blue != blue;
+        let covered = |r: &Ripple| !self.fill.running() && r.on_blue != blue;
         self.ripples.retain(|r| !covered(r) && (r.held != Held::No || r.strength.running()));
         self.reason.take_if(|reason| reason.at.elapsed() >= REASON_SHOWN);
         self.words.say(self.text());
-        self.grown.running()
+        self.fill.running()
             || self.dim.running()
             || self.words.running()
             || self.ripples.iter().any(|r| [r.front, r.ring, r.strength].iter().any(Tween::running))
@@ -478,6 +465,12 @@ impl EngageButton {
     #[cfg(test)]
     pub fn marks(&self) -> Vec<Press> {
         self.ripples.iter().map(Ripple::press).collect()
+    }
+
+    /// Which of the button's blocks are blue, row by row.
+    #[cfg(test)]
+    pub fn blue_blocks(&mut self, grid: &Grid) -> Vec<bool> {
+        dither::picture(&self.look(), grid).into_iter().map(dither::is_blue).collect()
     }
 
     fn look(&mut self) -> Look {
@@ -489,9 +482,8 @@ impl EngageButton {
         Look {
             gray_at: self.drifted * 0.7,
             blue_at: self.drifted * 1.6,
-            grown: self.grown.value(),
-            from: self.from,
-            receding: self.receding,
+            blue: self.fill.blue(),
+            fronts: self.fill.fronts(),
             presses: self.ripples.iter().map(Ripple::press).collect(),
             dim: self.dim.value(),
         }

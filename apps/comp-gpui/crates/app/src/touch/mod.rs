@@ -7,6 +7,8 @@ mod home;
 #[cfg(test)]
 mod engage_tests;
 #[cfg(test)]
+mod grow_tests;
+#[cfg(test)]
 mod home_tests;
 mod howard_tab;
 mod layers;

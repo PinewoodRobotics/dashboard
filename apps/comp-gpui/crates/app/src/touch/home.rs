@@ -3,8 +3,9 @@
 
 mod blur;
 pub(super) mod button;
-mod dither;
+pub(super) mod dither;
 pub(super) mod field;
+mod fill;
 mod picture;
 mod words;
 

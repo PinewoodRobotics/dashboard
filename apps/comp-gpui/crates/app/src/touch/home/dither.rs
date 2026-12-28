@@ -19,11 +19,13 @@ const COLORS: [Rgba; GRAY.len() + BLUE.len()] = [
     BLUE[4],
 ];
 
-/// How wide the edge of the growing blue is dithered, and its bright rim, in blocks.
+/// How wide the edge of a growing color is dithered, and the bright rim of the blue, in blocks.
 const EDGE: f32 = 34.0;
 const RIM: f32 = 9.0;
 /// The first and last blocks around the finger, skipped: a few alone look like a fault.
 const QUIET: f32 = 8.0;
+/// A [`Front`] spread no farther than this shows nothing yet, wherever on the button it starts.
+pub const UNSEEN: f32 = 0.035;
 const PRESS_EDGE: f32 = 24.0;
 /// How far the gray lights up ahead of the blue.
 const AHEAD: f32 = 14.0;
@@ -83,7 +85,7 @@ impl Grid {
 /// A finger's mark on the gray or on the blue, which spreads like the blue does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Press {
-    /// In design pixels of the button, as `Look::from`.
+    /// In design pixels of the button.
     pub from: Point<f32>,
     /// How far the edge is out, in blocks.
     pub front: f32,
@@ -94,16 +96,24 @@ pub struct Press {
     pub on_blue: bool,
 }
 
+/// A color that grows from a point, in design pixels of the button, over what was there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Front {
+    pub blue: bool,
+    pub from: Point<f32>,
+    /// 0 to 1, where it covers the button.
+    pub spread: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     /// Seconds of the drifting gradient.
     pub gray_at: f32,
     pub blue_at: f32,
-    /// How far the blue has grown, 0 to 1, from this point of the button in design pixels.
-    pub grown: f32,
-    pub from: Point<f32>,
-    /// The blue goes as the gray spreads from that point.
-    pub receding: bool,
+    /// Whether the button is blue under the fronts.
+    pub blue: bool,
+    /// Each over the ones before it.
+    pub fronts: Vec<Front>,
     pub presses: Vec<Press>,
     /// How far the gray has gone dark for want of a robot, 0 to 1.
     pub dim: f32,
@@ -168,10 +178,15 @@ impl Press {
 
 /// The color of every block, row by row, as indices into `COLORS`.
 pub fn picture(look: &Look, grid: &Grid) -> Vec<u8> {
-    let center = blocks(look.from);
-    let spread = if look.receding { 1.0 - look.grown } else { look.grown };
-    let front = (spread * (grid.reach(center) + EDGE + QUIET) - QUIET).max(0.0);
-    let ahead = front + (front * 0.4).min(AHEAD);
+    let edge = |front: &Front| {
+        let from = blocks(front.from);
+        let out = match front.spread {
+            1.0.. => f32::INFINITY,
+            spread => (spread * (grid.reach(from) + EDGE + QUIET) - QUIET).max(0.0),
+        };
+        (front.blue, from, out)
+    };
+    let fronts: Vec<(bool, Point<f32>, f32)> = look.fronts.iter().rev().map(edge).collect();
     let presses: Vec<(Point<f32>, Press)> = look.presses.iter().map(|p| (blocks(p.from), *p)).collect();
     let (gray, blue) = (Wave::new(grid, look.gray_at), Wave::new(grid, look.blue_at));
     let color_at = |row: usize, col: usize| {
@@ -184,38 +199,43 @@ pub fn picture(look: &Look, grid: &Grid) -> Vec<u8> {
             let marks = marks.map(|(at, press)| press.at(from(*at), threshold));
             marks.fold(0.0, |most: f32, mark| if mark.abs() > most.abs() { mark } else { most })
         };
-        let blue_shade = || {
-            let value = DEEP as f32 + blue.at(col, row) * (SHADES - 1) as f32 + pressed(true);
-            GRAY.len() + shade(value, BLUE.len())
-        };
-        if look.grown >= 1.0 {
-            return blue_shade();
-        }
-        let mut lift = pressed(false);
-        let away = from(center);
-        let behind = front - away - threshold * EDGE;
-        if look.receding && look.grown > 0.0 {
-            if behind < -RIM.min(front) {
-                return blue_shade();
-            }
-            if behind < 0.0 {
-                return COLORS.len() - 1;
-            }
-            lift = lift.max(AHEAD_LIFT * (1.0 - smooth(behind / AHEAD_EDGE)));
-        } else if look.grown > 0.0 {
-            if behind >= RIM {
-                return blue_shade();
-            }
+        let (mut is_blue, mut lift, mut rim) = (look.blue, pressed(false), false);
+        for &(over, center, front) in &fronts {
+            let away = from(center);
+            let behind = front - away - threshold * EDGE;
             if behind >= 0.0 {
-                return COLORS.len() - 1;
+                is_blue = over;
+                if over {
+                    rim |= behind < RIM;
+                } else {
+                    lift = lift.max(AHEAD_LIFT * (1.0 - smooth(behind / AHEAD_EDGE)));
+                }
+                break;
             }
-            lift = lift.max(AHEAD_LIFT * smooth((ahead - away) / AHEAD_EDGE));
+            if over {
+                let ahead = front + (front * 0.4).min(AHEAD);
+                lift = lift.max(AHEAD_LIFT * smooth((ahead - away) / AHEAD_EDGE));
+            } else {
+                rim |= behind >= -RIM.min(front);
+            }
+        }
+        if is_blue && rim {
+            return COLORS.len() - 1;
+        }
+        if is_blue {
+            let value = DEEP as f32 + blue.at(col, row) * (SHADES - 1) as f32 + pressed(true);
+            return GRAY.len() + shade(value, BLUE.len());
         }
         let value = gray.at(col, row) * (SHADES - 1) as f32 + lift - DIM * look.dim;
         shade(value, GRAY.len())
     };
     let cells = (0..grid.rows()).flat_map(|row| (0..grid.cols()).map(move |col| (row, col)));
     cells.map(|(row, col)| color_at(row, col) as u8).collect()
+}
+
+#[cfg(test)]
+pub fn is_blue(color: u8) -> bool {
+    usize::from(color) >= GRAY.len()
 }
 
 /// The picture's pixels in BGRA.
@@ -254,7 +274,11 @@ mod tests {
     }
 
     fn look(grown: f32, from: Point<f32>) -> Look {
-        Look { gray_at: 3.0, blue_at: 5.0, grown, from, receding: false, presses: Vec::new(), dim: 0.0 }
+        over(false, vec![Front { blue: true, from, spread: grown }])
+    }
+
+    fn over(blue: bool, fronts: Vec<Front>) -> Look {
+        Look { gray_at: 3.0, blue_at: 5.0, blue, fronts, presses: Vec::new(), dim: 0.0 }
     }
 
     fn pressed(grown: f32, front: f32) -> Look {
@@ -309,17 +333,57 @@ mod tests {
 
     #[test]
     fn the_gray_spreads_from_the_finger_until_no_blue_is_left() {
-        let receding = |grown: f32| picture(&Look { receding: true, ..look(grown, FINGER) }, &grid());
-        assert_eq!(receding(1.0), picture(&look(1.0, FINGER), &grid()));
-        assert_eq!(receding(0.0), picture(&look(0.0, FINGER), &grid()));
-        let mut before = blue(&receding(1.0));
-        for step in (0..20).rev() {
-            let cells = blue(&receding(step as f32 / 20.0));
+        let stopped = |spread: f32| picture(&over(true, vec![Front { blue: false, from: FINGER, spread }]), &grid());
+        assert_eq!(stopped(0.0), picture(&look(1.0, FINGER), &grid()));
+        assert_eq!(stopped(1.0), picture(&look(0.0, FINGER), &grid()));
+        let mut before = blue(&stopped(0.0));
+        for step in 1..=20 {
+            let cells = blue(&stopped(step as f32 / 20.0));
             assert!(cells.iter().all(|c| before.contains(c)), "at {step}");
             before = cells;
         }
-        let half = blue(&receding(0.5));
+        let half = blue(&stopped(0.5));
         assert!(half.contains(&(150, 13)) && !half.contains(&(25, 7)));
+    }
+
+    #[test]
+    fn a_color_grows_over_one_still_growing_without_a_jump() {
+        let other = point(400.0, 80.0);
+        for started in [true, false] {
+            let below = Front { blue: started, from: FINGER, spread: 0.6 };
+            let shown = |spread: f32| {
+                let front = Front { blue: !started, from: other, spread };
+                picture(&over(!started, vec![below, front]), &grid())
+            };
+            let alone = picture(&over(!started, vec![below]), &grid());
+            assert_eq!(shown(0.0), alone);
+            assert_eq!(shown(1.0), picture(&over(!started, Vec::new()), &grid()));
+            let old = |p: &[u8]| {
+                let cells = blue(p);
+                let all = (0..26).flat_map(|row| (0..160).map(move |col| (col, row)));
+                all.filter(|c| cells.contains(c) == started).collect::<Vec<_>>()
+            };
+            let mut before = old(&alone);
+            for step in 1..=20 {
+                let cells = old(&shown(step as f32 / 20.0));
+                assert!(cells.iter().all(|c| before.contains(c)), "{started} at {step}");
+                before = cells;
+            }
+        }
+    }
+
+    #[test]
+    fn a_front_that_counts_as_unseen_changes_nothing() {
+        for scale in [0.4, 1.0, 1.51] {
+            for from in [CENTER, FINGER, point(0.0, 0.0), point(640.0, 104.0)] {
+                for blue in [true, false] {
+                    let front = Front { blue, from, spread: UNSEEN };
+                    let grid = grid_at(scale);
+                    let without = picture(&over(!blue, Vec::new()), &grid);
+                    assert!(picture(&over(!blue, vec![front]), &grid) == without, "{scale} {from:?} {blue}");
+                }
+            }
+        }
     }
 
     #[test]

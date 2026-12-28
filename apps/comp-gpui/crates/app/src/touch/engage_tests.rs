@@ -251,11 +251,11 @@ fn a_tap_that_engaged_once_does_not_claim_the_next_engage() {
     let mut live = driving_live(DriveState::Human);
     let nonce = tap(&mut live);
     ack(&mut live, nonce, AckResult::Applied);
-    for (state, from) in [(DriveState::Fsd, TAPPED), (DriveState::Human, TAPPED)] {
+    for (state, from) in [(DriveState::Fsd, TAPPED), (DriveState::Human, CENTER)] {
         live.rig.change(|d| d.put_drive(state));
         assert_eq!(button(&mut live.rig).2, from);
+        std::thread::sleep(Duration::from_millis(850));
     }
-    std::thread::sleep(Duration::from_millis(550));
     live.rig.change(|d| d.put_drive(DriveState::Fsd));
     assert_eq!(button(&mut live.rig), (Reported::On, 1.0, CENTER));
 }

@@ -56,10 +56,6 @@ fn drive(live: &mut Live, state: DriveState) {
     live.rig.change(|d| d.put_drive(state));
 }
 
-fn receding(rig: &mut Rig) -> bool {
-    view(rig).read_with(&rig.cx, |b, _| b.receding)
-}
-
 fn go_on(live: &mut Live, seconds: f64) {
     for _ in 0..(seconds / 0.02).round() as usize {
         live.rig.change(|d| {
@@ -82,7 +78,6 @@ fn a_tap_on_blue_sends_one_cancel_and_the_gray_spreads_from_it_once_the_robot_st
     assert_eq!(says(&mut live.rig), STOP);
     drive(&mut live, DriveState::Human);
     assert_eq!(button(&mut live.rig), (Reported::Off, 0.0, TAPPED));
-    assert!(receding(&mut live.rig));
     assert_eq!(says(&mut live.rig), "Start Self Driving");
 }
 
@@ -189,18 +184,18 @@ fn a_robot_that_takes_no_cancel_is_sent_none_and_shows_no_press() {
 }
 
 #[std::prelude::v1::test]
-fn a_driver_who_takes_it_back_shrinks_the_blue_as_ever() {
+fn the_gray_spreads_from_the_center_after_a_takeover_or_a_refused_tap() {
     let mut live = driving_live(DriveState::Fsd);
+    wait(850);
     drive(&mut live, DriveState::Human);
     assert_eq!(button(&mut live.rig), (Reported::Off, 0.0, CENTER));
-    assert!(!receding(&mut live.rig));
 
     let mut live = driving_live(DriveState::Fsd);
     wait(850);
     let nonce = tap(&mut live);
     ack(&mut live, nonce, AckResult::NotAllowed);
     drive(&mut live, DriveState::Human);
-    assert!(!receding(&mut live.rig), "the robot refused that tap");
+    assert_eq!(button(&mut live.rig), (Reported::Off, 0.0, CENTER), "the robot refused that tap");
 }
 
 #[std::prelude::v1::test]
