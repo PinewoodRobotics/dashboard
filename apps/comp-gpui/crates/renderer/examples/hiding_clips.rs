@@ -1,6 +1,7 @@
 //! Renders clips of the robot going out of sight behind the field, frame by frame at a fixed time
 //! step: past the back of the hub, near the hub as a finger turns the camera around it, under the
-//! trench, and up to the driver station wall. Prints how long the frames took.
+//! trench, and up to the driver station wall. Prints how long the frames took, and with
+//! `--no-video` also from one to the next, as fast as they come.
 //!
 //! cargo run --release -p renderer --example hiding_clips -- OUT_DIR [--size 1920x1080]
 //!     [--only hub,pan,trench,wall] [--stills S,S,..] [--no-video] [--renderer PATH]
@@ -15,7 +16,7 @@ fn main() {
     use std::io::Write;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use common::FakeHost;
     use protocol::{
@@ -59,8 +60,8 @@ fn main() {
             seconds: 10.0,
             pose: |_| [5.85, 4.5, 0.3],
             turned: Some(|t| {
-                let around = ease(0.0, 1.0, t / 6.0);
-                around + 0.09 * (2.2 * (t - 6.0).max(0.0)).sin()
+                let around = ease(0.0, 1.13, t / 6.0);
+                around + 0.025 * (4.0 * (t - 6.0).max(0.0)).sin()
             }),
         },
         Clip {
@@ -159,10 +160,14 @@ fn main() {
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
         let frames = (clip.seconds * FPS) as usize;
-        let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
+        let (mut gpu_ms, mut cpu_ms, mut apart_ms) = (Vec::new(), Vec::new(), Vec::new());
+        let mut before = Instant::now();
         for index in 0..LEAD_IN + frames {
             let frame = host.frame(1, ring.generation, Duration::from_secs(60));
+            let now = Instant::now();
+            let apart = now - std::mem::replace(&mut before, now);
             if index >= LEAD_IN {
+                apart_ms.push(apart.as_secs_f32() * 1000.0);
                 let t = (index - LEAD_IN) as f64 / FPS;
                 gpu_ms.push(frame.gpu_ms);
                 cpu_ms.push(frame.cpu_ms);
@@ -190,7 +195,11 @@ fn main() {
             drop(encoder.stdin.take());
             assert!(encoder.wait().unwrap().success(), "ffmpeg failed");
         }
-        for (name, mut ms) in [("gpu", gpu_ms), ("main thread", cpu_ms)] {
+        let mut times = vec![("gpu", gpu_ms), ("main thread", cpu_ms)];
+        if !video {
+            times.push(("apart", apart_ms));
+        }
+        for (name, mut ms) in times {
             ms.sort_by(f32::total_cmp);
             let [median, late, most] =
                 [0.5, 0.95, 1.0].map(|share| ms[((ms.len() - 1) as f32 * share) as usize]);

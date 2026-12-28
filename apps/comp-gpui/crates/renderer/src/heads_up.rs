@@ -481,7 +481,7 @@ mod tests {
             } else {
                 clear_s + FRAME_S
             };
-            if clear_s > 0.7 {
+            if clear_s > 0.9 {
                 in_view += 1;
                 assert_eq!(lookout.opacity(0), 1.0, "{name}: {:?}", sight.eye);
             }

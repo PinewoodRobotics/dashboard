@@ -17,7 +17,7 @@ const FADES: (f32, f32) = (0.4, 0.2);
 const OUTLINES: (f32, f32) = (0.1, 0.05);
 const EASE_S: f32 = 0.3;
 /// How long the robot has to stay in view for a structure to come back or the outline to go.
-const HOLD_S: f32 = 0.35;
+const HOLD_S: f32 = 0.5;
 /// Lines of sight along each side of a square around the robot. More than half of them miss it.
 const LINES: usize = 18;
 /// Surfaces this near the camera give way to it, from not at all to entirely, as in `field.wesl`.
