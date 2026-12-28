@@ -18,6 +18,8 @@ const OUTLINES: (f32, f32) = (0.1, 0.05);
 const EASE_S: f32 = 0.3;
 /// How long the robot has to stay in view for a structure to come back or the outline to go.
 const HOLD_S: f32 = 0.5;
+/// The same for a structure that hides next to nothing of it any more.
+const CLEAR_HOLD_S: f32 = 0.1;
 /// Lines of sight along each side of a square around the robot. More than half of them miss it.
 const LINES: usize = 18;
 /// Surfaces this near the camera give way to it, from not at all to entirely, as in `field.wesl`.
@@ -100,12 +102,12 @@ struct Latch {
 }
 
 impl Latch {
-    fn step(&mut self, dt: f32, on: bool, off: bool) {
+    fn step(&mut self, dt: f32, on: bool, off: bool, hold_s: f32) {
         if on {
             self.is_on = true;
         }
         self.idle_s = if off && !on { self.idle_s + dt } else { 0.0 };
-        if self.idle_s >= HOLD_S {
+        if self.idle_s >= hold_s {
             self.is_on = false;
         }
         let goal = if self.is_on { 1.0 } else { 0.0 };
@@ -170,7 +172,7 @@ impl Lookout {
 
         let hidden = share(u32::MAX);
         self.outline
-            .step(dt, hidden >= OUTLINES.0, hidden < OUTLINES.1);
+            .step(dt, hidden >= OUTLINES.0, hidden < OUTLINES.1, HOLD_S);
 
         let mut solid = 0u32;
         for (index, watched) in self.watched.iter().enumerate() {
@@ -190,9 +192,10 @@ impl Lookout {
         }
         for (index, watched) in self.watched.iter_mut().enumerate() {
             let own = 1u32 << index;
-            let with_it_solid = share(solid | own);
-            let is_clear = with_it_solid < FADES.1 || share(own) < OUTLINES.1;
-            watched.fade.step(dt, fading & own != 0, is_clear);
+            let is_out_of_the_way = share(own) < OUTLINES.1;
+            let is_clear = is_out_of_the_way || share(solid | own) < FADES.1;
+            let hold_s = if is_out_of_the_way { CLEAR_HOLD_S } else { HOLD_S };
+            watched.fade.step(dt, fading & own != 0, is_clear, hold_s);
         }
     }
 

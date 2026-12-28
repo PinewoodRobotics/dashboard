@@ -481,11 +481,11 @@ mod tests {
             } else {
                 clear_s + FRAME_S
             };
-            if clear_s > 0.9 {
+            if clear_s > 0.45 {
                 in_view += 1;
                 assert_eq!(lookout.opacity(0), 1.0, "{name}: {:?}", sight.eye);
             }
-            faded += usize::from(lookout.opacity(0) < 0.5);
+            faded += usize::from(lookout.opacity(0) < 1.0);
         });
         assert!(in_view > 10_000 && faded > 50, "{in_view} {faded}");
     }
