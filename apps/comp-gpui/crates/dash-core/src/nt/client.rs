@@ -82,6 +82,8 @@ pub enum ClientEvent {
     Subscribed {
         server_us: i64,
     },
+    /// A value of [`Nt4Client::send_once`] or [`Nt4Client::send_once_at`] went out with this stamp.
+    Sent { name: Arc<str>, server_ts: i64 },
     /// One per binary packet, already coerced to each topic's type.
     Values(Vec<TopicValue>),
 }
@@ -449,19 +451,24 @@ impl Nt4Client {
     }
 
     /// [`Self::send_once`] with a server timestamp of the caller's. Sends nothing if the topic
-    /// already has a value as new from here, as the server would drop it.
+    /// already has a newer value from here, as the server would drop it.
     pub fn send_once_at(&mut self, pubuid: i64, value: &NtValue, ts: i64) -> bool {
         if self.state != State::Ready {
             return false;
         }
-        let Some(p) = self.pubs.get_mut(&pubuid).filter(|p| ts > p.last_ts) else {
+        let Some(p) = self.pubs.get_mut(&pubuid).filter(|p| ts >= p.last_ts) else {
             return false;
         };
         let Some(frame) = protocol::value_frame(pubuid, ts, &p.type_str, value) else {
             return false;
         };
         p.last_ts = ts;
-        self.send_binary(frame)
+        let name = p.name.as_str().into();
+        let sent = self.send_binary(frame);
+        if sent {
+            self.events.push(ClientEvent::Sent { name, server_ts: ts });
+        }
+        sent
     }
 
     /// Forgets the desired value so it is not re-sent on the next connection.

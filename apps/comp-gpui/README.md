@@ -37,8 +37,11 @@ started again; if it or the models are missing, only the log says so and the res
   button says "Stop Self Driving" and a tap sends one `fsd.cancel`, if `caps` have `FSD_CANCEL`
   (bit 6), however long the app hung (`FsdService::cancel`) and even if the link went stale during
   the press. It is stamped with the time the finger went down, so the robot refuses it if self
-  driving started after that. Without an ack after 0.3 s it is sent once more, only within the same
-  stretch of self driving (`FsdCommands::resend_cancel`). A press that began on the other color
+  driving started after that. NetworkTables drops a command stamped earlier than the newest one of
+  any dashboard, so behind a newer one it takes that one's stamp, once the robot's values show that
+  the same stretch of self driving lasted until then; it waits up to 0.3 s for that. Without an ack
+  after another 0.3 s it is sent once more, by the same rule and only within the same stretch
+  (`FsdCommands::send_due_cancel`). A press that began on the other color
   does nothing, and neither does one within 0.3 s of the tap that started or stopped the robot, the
   rest of a double tap (`DOUBLE_TAP`). A tap that starts or stops nothing says why on the button
   for 2.2 s. In a fixture the mock robot answers. The alliance is the last one the robot reported

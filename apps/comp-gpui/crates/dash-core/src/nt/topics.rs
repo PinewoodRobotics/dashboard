@@ -26,13 +26,14 @@ fn group(topics: &[&str], periodic: f64, all: bool, prefix: bool) -> Subscriptio
 }
 
 /// `state`, `fsd`, `fsd/refusal` and `ack` with `all`, so that a quick FSD, HUMAN, FSD, every FSD
-/// transition, every refusal and every ack arrive. `path` and its meta with `all` in one group, so
+/// transition, every refusal and every ack arrive. `cmd`, the commands of every dashboard, only for
+/// their timestamps ([`super::service::NtService::newest_cmd_us`]). `path` and its meta with `all` in one group, so
 /// that a latched safety code in a meta overtaken within one window is still seen and both halves
 /// of a pair come together.
 pub fn subscription_groups() -> Vec<SubscriptionGroup> {
     vec![
         group(
-            &[wire::STATE, wire::FSD, wire::FSD_REFUSAL, wire::ACK],
+            &[wire::STATE, wire::FSD, wire::FSD_REFUSAL, wire::ACK, wire::CMD],
             PERIODIC_FAST,
             true,
             false,
@@ -64,7 +65,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_robot_topic_once_at_its_period_and_never_the_command() {
+    fn every_topic_once_at_its_period() {
         let groups = subscription_groups();
         let topics: Vec<&str> = groups
             .iter()
@@ -83,10 +84,10 @@ mod tests {
             wire::AUTO_OPTIONS,
             wire::AUTO_SELECTED,
             wire::ACK,
+            wire::CMD,
         ] {
             assert_eq!(topics.iter().filter(|x| **x == t).count(), 1, "{t}");
         }
-        assert!(!topics.contains(&wire::CMD));
         assert!(groups[0].options.all && groups[0].options.periodic == Some(0.02));
         assert!(groups[0].topics.contains(&wire::FSD.to_owned()));
         assert!(groups[0].topics.contains(&wire::FSD_REFUSAL.to_owned()));

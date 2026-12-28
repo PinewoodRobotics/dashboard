@@ -306,7 +306,7 @@ fn ages_are_drawn_again_while_an_app_shows_them() {
 pub(super) struct Live {
     pub rig: Rig,
     pub cmds: Receiver<Command>,
-    _events: Sender<Vec<Event>>,
+    pub events: Sender<Vec<Event>>,
 }
 
 impl Live {
@@ -329,7 +329,7 @@ impl Live {
             d.nt_link = Some(link);
             d.put(Sample::Motion(at(2.0, 3.0)));
         });
-        Self { rig, cmds, _events: events }
+        Self { rig, cmds, events }
     }
 
     fn rest(&mut self) {

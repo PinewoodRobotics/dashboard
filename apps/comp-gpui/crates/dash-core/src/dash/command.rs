@@ -23,6 +23,12 @@ pub trait CmdSink {
     fn send_cmd_as_of(&mut self, _value: Vec<String>, _stamp_us: i64) -> bool {
         false
     }
+
+    /// The NT server timestamp of the newest `/dash/cmd` value known, whoever sent it. NT drops
+    /// one stamped earlier without a word.
+    fn newest_cmd_us(&self) -> Option<i64> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,44 +100,33 @@ impl Commander {
         if !model.is_live() {
             return Err(NotSent::NoLink);
         }
-        self.publish(model, name, args, now_us, |value| sink.send_cmd(value, send_by))
+        let sent = self.number(model, now_us)?;
+        if !sink.send_cmd(wire::encode_cmd(sent.boot_id, sent.nonce, name, args), send_by) {
+            return Err(NotSent::Refused);
+        }
+        Ok(sent)
     }
 
-    /// A command that counts as sent at `stamp_us` on the robot's clock. The link need not be
-    /// live, only connected: after a hang the robot's values may still wait inside the dashboard.
-    pub fn send_as_of(
-        &mut self,
-        sink: &mut dyn CmdSink,
-        model: &DashModel,
-        name: &str,
-        now_us: i64,
-        stamp_us: i64,
-    ) -> Result<Sent, NotSent> {
+    /// A command for [`send_as_of`]. The link need not be live, only connected: after a hang the
+    /// robot's values may still wait inside the dashboard.
+    pub fn prepare(&mut self, model: &DashModel, now_us: i64) -> Result<Sent, NotSent> {
         if !model.connected() {
             return Err(NotSent::NoLink);
         }
-        self.publish(model, name, &[], now_us, |value| sink.send_cmd_as_of(value, stamp_us))
+        self.number(model, now_us)
     }
 
-    fn publish(
-        &mut self,
-        model: &DashModel,
-        name: &str,
-        args: &[String],
-        now_us: i64,
-        put: impl FnOnce(Vec<String>) -> bool,
-    ) -> Result<Sent, NotSent> {
+    fn number(&mut self, model: &DashModel, now_us: i64) -> Result<Sent, NotSent> {
         let boot_id = model.hello().ok_or(NotSent::NoContract)?.boot_id;
-        let nonce = self.take_nonce();
-        if !put(wire::encode_cmd(boot_id, nonce, name, args)) {
-            return Err(NotSent::Refused);
-        }
-        Ok(Sent {
-            nonce,
-            boot_id,
-            at_us: now_us,
-        })
+        Ok(Sent { nonce: self.take_nonce(), boot_id, at_us: now_us })
     }
+}
+
+/// Sends a [`Commander::prepare`]d command so that it counts as sent at `stamp_us` on the robot's
+/// clock.
+pub fn send_as_of(sink: &mut dyn CmdSink, sent: &Sent, name: &str, stamp_us: i64) -> Result<(), NotSent> {
+    let value = wire::encode_cmd(sent.boot_id, sent.nonce, name, &[]);
+    sink.send_cmd_as_of(value, stamp_us).then_some(()).ok_or(NotSent::Refused)
 }
 
 /// An ack with the command's nonce wins; then a changed `boot_id`; then the timeout.

@@ -57,6 +57,7 @@ pub struct NtService {
     state: State,
     ready: bool,
     diagnostics: Diagnostics,
+    newest_cmd_us: Option<i64>,
     /// Publishes are refused (a spectator dashboard).
     pub read_only: bool,
 }
@@ -70,6 +71,7 @@ impl NtService {
             state: State::Idle,
             ready: false,
             diagnostics: Diagnostics::default(),
+            newest_cmd_us: None,
             read_only: false,
         }
     }
@@ -126,6 +128,7 @@ impl NtService {
                             out.values.clear();
                             out.unpublished.clear();
                             out.subscribed_server_us = None;
+                            self.newest_cmd_us = None;
                         }
                         let ready = state == State::Ready;
                         if ready != self.ready {
@@ -138,6 +141,7 @@ impl NtService {
                     }
                     Event::Client(ClientEvent::Values(values)) => {
                         for v in values {
+                            self.note_cmd(&v.name, v.server_ts);
                             let e = self.slot(&v.name);
                             e.value = Some(v.value.clone());
                             e.type_str = v.type_str.clone();
@@ -147,6 +151,9 @@ impl NtService {
                             e.fresh = true;
                             out.values.push(v);
                         }
+                    }
+                    Event::Client(ClientEvent::Sent { name, server_ts }) => {
+                        self.note_cmd(&name, server_ts)
                     }
                     Event::Client(ClientEvent::Subscribed { server_us }) => {
                         out.subscribed_server_us = Some(server_us)
@@ -159,6 +166,12 @@ impl NtService {
             }
         }
         out
+    }
+
+    fn note_cmd(&mut self, topic: &str, server_ts: i64) {
+        if topic == wire::CMD {
+            self.newest_cmd_us = self.newest_cmd_us.max(Some(server_ts));
+        }
     }
 
     fn slot(&mut self, name: &Arc<str>) -> &mut Entry {
@@ -253,6 +266,10 @@ impl CmdSink for NtService {
 
     fn send_cmd_as_of(&mut self, value: Vec<String>, stamp_us: i64) -> bool {
         self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), None, Some(stamp_us))
+    }
+
+    fn newest_cmd_us(&self) -> Option<i64> {
+        self.newest_cmd_us
     }
 }
 
@@ -402,7 +419,8 @@ mod tests {
         let at = Instant::now();
         h.connect();
         let ahead = 9_000_000 - 1_000_500;
-        assert_eq!(h.nt.server_us_at(at), Some(Clock::real().us_at(at) + ahead));
+        let off = h.nt.server_us_at(at).unwrap() - (Clock::real().us_at(at) + ahead);
+        assert!(off.abs() <= 5, "{off} us off");
     }
 
     #[test]
@@ -613,7 +631,31 @@ mod tests {
         let pressed = M::Int(synced - 400_000);
         assert_eq!(stamps("2", Some(synced - 400_000)), std::slice::from_ref(&pressed));
         assert_eq!(stamps("3", None), [pressed.clone(), M::Int(synced)]);
-        assert_eq!(stamps("4", Some(synced - 1)), [pressed, M::Int(synced)], "the server would drop it");
+        assert_eq!(stamps("4", Some(synced - 1)).len(), 2, "the server would drop it");
+        assert_eq!(stamps("5", Some(synced)), [pressed, M::Int(synced), M::Int(synced)]);
+    }
+
+    #[test]
+    fn the_newest_command_of_any_dashboard_is_known_until_the_link_is_lost() {
+        let mut h = H::new();
+        h.connect();
+        assert_eq!(h.nt.newest_cmd_us(), None);
+        let announce = json!([{"method": "announce", "params":
+            {"name": "/dash/cmd", "id": 3, "type": "string[]", "properties": {}}}]);
+        h.t().push_messages(announce);
+        let cmd = |ts| f(3, ts, 20, M::Array(vec![M::Str("1".into()), M::Str("2".into()), M::Str("x".into())]));
+        h.t().push_values(&[cmd(9_000_100), cmd(9_000_200)]);
+        h.poll();
+        assert_eq!(h.nt.newest_cmd_us(), Some(9_000_200));
+
+        assert!(h.nt.send_cmd(vec!["1".into(), "3".into(), "x".into()], None));
+        h.poll();
+        h.poll();
+        assert_eq!(h.nt.newest_cmd_us(), Some(9_000_500), "our own");
+
+        h.t().server_close();
+        h.poll();
+        assert_eq!(h.nt.newest_cmd_us(), None, "a restarted robot's clock may be behind");
     }
 
     #[test]

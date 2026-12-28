@@ -2,10 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use dash_core::dash::wire::{Ack, AckResult};
+use dash_core::dash::wire::{self, Ack, AckResult};
 use dash_core::dash::{DriveState, Sample};
-use dash_core::nt::Clock;
-use dash_core::nt::runner::Command;
+use dash_core::nt::client::{ClientEvent, TopicValue};
+use dash_core::nt::runner::{Command, Event};
+use dash_core::nt::{Clock, NtValue};
 use gpui_kit::*;
 
 use super::engage_tests::{CENTER, TAPPED, ack, reconnect, sent, tap};
@@ -22,6 +23,33 @@ const NOTHING: [[&str; 0]; 0] = [];
 
 fn names(live: &Live) -> Vec<String> {
     sent(live).into_iter().map(|cmd| cmd[2..].join(" ")).collect()
+}
+
+fn stamped(live: &Live) -> Vec<(Vec<String>, Option<i64>)> {
+    live.cmds
+        .try_iter()
+        .filter_map(|c| match c {
+            Command::Send { value: NtValue::StringArray(v), stamp_us, .. } => Some((v, stamp_us)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A command of another dashboard.
+fn overhear(live: &mut Live, name: &str, server_ts: i64) {
+    let value = NtValue::StringArray(["1", "2", name].map(String::from).to_vec());
+    let values = vec![TopicValue { name: wire::CMD.into(), type_str: wire::CMD_TYPE.into(), value, server_ts }];
+    live.events.send(vec![Event::Client(ClientEvent::Values(values))]).unwrap();
+    live.rig.change(|d| {
+        d.nt_link.as_ref().unwrap().borrow_mut().pump(0);
+    });
+}
+
+fn hear_as_of(live: &mut Live, server_us: i64) {
+    live.rig.change(|d| {
+        let now = d.now_us();
+        d.dash.apply_at(Sample::Motion(at(2.0, 3.0)), now, server_us);
+    });
 }
 
 fn drive(live: &mut Live, state: DriveState) {
@@ -67,19 +95,83 @@ fn the_cancel_has_no_arguments_and_counts_as_sent_when_the_finger_went_down() {
     finger(&mut live.rig, TouchPhase::Started, BUTTON, waited);
     wait(250);
     finger(&mut live.rig, TouchPhase::Ended, BUTTON, waited);
-    let cmds: Vec<_> = live
-        .cmds
-        .try_iter()
-        .filter_map(|c| match c {
-            Command::Send { value: dash_core::nt::NtValue::StringArray(v), stamp_us, .. } => Some((v, stamp_us)),
-            _ => None,
-        })
-        .collect();
+    let cmds = stamped(&live);
     let [(value, Some(stamp))] = &cmds[..] else {
         panic!("{cmds:?}");
     };
     assert_eq!((value.len(), value[2].as_str()), (3, "fsd.cancel"));
     assert!((stamp - pressed).abs() < 30_000, "{} us off", stamp - pressed);
+}
+
+#[std::prelude::v1::test]
+fn a_command_sent_during_the_press_does_not_lose_the_stop() {
+    for name in [wire::FSD_STANCE, wire::FSD_ENGAGE] {
+        let mut live = driving_live(DriveState::Fsd);
+        finger(&mut live.rig, TouchPhase::Started, BUTTON, Duration::ZERO);
+        let newest = Clock::real().now_us() + 1000;
+        overhear(&mut live, name, newest);
+        hear_as_of(&mut live, newest + 60_000_000);
+        finger(&mut live.rig, TouchPhase::Ended, BUTTON, Duration::ZERO);
+        let cmds = stamped(&live);
+        assert_eq!(cmds.len(), 1, "{name}");
+        assert_eq!((cmds[0].0[2].as_str(), cmds[0].1), (wire::FSD_CANCEL, Some(newest)), "{name}");
+    }
+}
+
+#[std::prelude::v1::test]
+fn a_stop_that_waits_never_reaches_another_start_and_says_that_it_failed() {
+    let ahead = Clock::real().now_us() + 60_000_000;
+    let mut live = driving_live(DriveState::Fsd);
+    overhear(&mut live, wire::FSD_STANCE, ahead);
+    touch(&mut live.rig, &[BUTTON]);
+    assert_eq!(sent(&live), NOTHING);
+    go_on(&mut live, 0.26);
+    assert_eq!(sent(&live), NOTHING);
+    go_on(&mut live, 0.1);
+    let cmds = stamped(&live);
+    assert_eq!((cmds.len(), cmds[0].0[2].as_str(), cmds[0].1), (1, wire::FSD_CANCEL, Some(ahead)));
+
+    let again: fn(&mut Live) = |live| {
+        drive(live, DriveState::Human);
+        drive(live, DriveState::Fsd);
+    };
+    let relinked: fn(&mut Live) = |live| {
+        reconnect(live, None);
+        drive(live, DriveState::Fsd);
+    };
+    for meanwhile in [again, relinked] {
+        let mut live = driving_live(DriveState::Fsd);
+        overhear(&mut live, wire::FSD_STANCE, ahead);
+        touch(&mut live.rig, &[BUTTON]);
+        meanwhile(&mut live);
+        go_on(&mut live, 3.0);
+        assert_eq!(sent(&live), NOTHING);
+        assert_eq!(button(&mut live.rig).0, Reported::On);
+    }
+
+    let mut live = driving_live(DriveState::Fsd);
+    overhear(&mut live, wire::FSD_STANCE, ahead);
+    touch(&mut live.rig, &[BUTTON]);
+    live.rig.change(|d| {
+        d.put_drive(DriveState::Human);
+        d.put_drive(DriveState::Fsd);
+    });
+    wait(1050);
+    live.rig.ticks(10);
+    assert_eq!(says(&mut live.rig), "No answer, use trim wheel");
+    assert_eq!(sent(&live), NOTHING);
+}
+
+#[std::prelude::v1::test]
+fn a_command_heard_on_connect_sends_nothing() {
+    let mut live = driving_live(DriveState::Fsd);
+    let now = Clock::real().now_us();
+    for name in [wire::FSD_CANCEL, wire::FSD_ENGAGE, wire::FSD_ENGAGE] {
+        overhear(&mut live, name, now);
+    }
+    go_on(&mut live, 1.0);
+    assert_eq!(sent(&live), NOTHING);
+    assert_eq!(button(&mut live.rig).0, Reported::On);
 }
 
 #[std::prelude::v1::test]

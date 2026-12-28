@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dash_core::dash::command::{CmdSink, Commander, NotSent};
 use dash_core::dash::fsd::{
-    CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
+    CancelSent, CommandStatus, FsdAvailability, FsdCommandKind, FsdCommands, FsdSendError,
 };
 use dash_core::dash::wire::{AckResult, EndReason};
 use dash_core::dash::{DashModel, DriveState, Link};
@@ -103,8 +103,10 @@ impl FsdService {
             Some(at) => self.put(cx, |c, sink, m, now| c.fsd_cancel(sink, m, at, running, now)),
             None => Err(FsdSendError::NotSent(NotSent::NoLink)),
         };
-        if let Err(why) = asked {
-            log(format_args!("fsd.cancel: not sent, {why:?}"));
+        match asked {
+            Ok(_) if self.commands.cancel_waits() => log("fsd.cancel: waits, a newer command was sent"),
+            Ok(_) => {}
+            Err(why) => log(format_args!("fsd.cancel: not sent, {why:?}")),
         }
         asked
     }
@@ -174,9 +176,13 @@ impl FsdService {
             cx.notify();
         }
         let d = self.data.read(cx);
-        if self.commands.cancel_overdue(&d.dash, d.now_us()) {
-            let resent = self.put(cx, |c, sink, m, now| c.resend_cancel(sink, m, now));
-            log(format_args!("fsd.cancel: no answer yet, sent again: {}", resent.is_some()));
+        let newest = d.nt_link.as_ref().and_then(|nt| nt.borrow().newest_cmd_us());
+        if self.commands.cancel_due(&d.dash, newest, d.now_us()).is_some() {
+            match self.put(cx, |c, sink, m, now| c.send_due_cancel(sink, m, now)) {
+                Some(CancelSent::Late) => log("fsd.cancel: sent after the wait"),
+                Some(CancelSent::Again) => log("fsd.cancel: no answer yet, sent again"),
+                None => log("fsd.cancel: not sent"),
+            }
         }
     }
 
