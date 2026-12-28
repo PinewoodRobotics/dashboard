@@ -3,6 +3,7 @@
 
 mod centerline;
 pub mod color_bars;
+mod cover;
 #[cfg(windows)]
 mod d3d12;
 #[cfg(any(windows, test))]

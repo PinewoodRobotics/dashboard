@@ -4,7 +4,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import package::renderer::look::{
-    CARPET_Y, background, bump_height, clay, dithered, fogged, from_srgb, ghosted, tone_mapped,
+    CARPET_Y, background, bump_height, clay, dithered, fogged, from_srgb, tone_mapped,
 };
 
 // Baked by `examples/bake_field_light.rs`: how open each cell of the field is toward +x, -x, +y
@@ -22,8 +22,6 @@ struct FieldState {
     robot: vec4<f32>,
     // How much of each structure shows, in the order of the bake.
     shown: array<vec4<f32>, 3>,
-    // The middle of the robot's box and its yaw, then half its size.
-    robot_box: array<vec4<f32>, 2>,
     // The middle of the robot's outline and how much it shows, the rotation from its frame to the
     // world, and half its size.
     outline: array<vec4<f32>, 3>,
@@ -48,17 +46,9 @@ const GLASS_ALPHA = 0.1;
 // While the field fades, the camera may pass right through it.
 const GONE_AT_M = 0.5;
 const WHOLE_AT_M = 1.5;
-// A structure that does not fade gives way only right before the camera.
+// Otherwise a structure gives way only right before the camera. As in `sight.rs`.
 const DISSOLVED_AT_M = 0.1;
-// As in `sight.rs`.
 const DISSOLVED_BEFORE_M = 0.25;
-// As in `sight.rs`.
-const EDGE_M = 0.15;
-const CLEAR_FROM_M = 0.1;
-const CLEAR_OVER_M = 0.5;
-const CLOSEST_STEPS = 10;
-// What is left of a surface where it has cleared for the robot.
-const CLEARED_OPACITY = 0.15;
 // As in `sight.rs`.
 const OUTLINE_CORNER_M = 0.06;
 const OUTLINE_BEFORE_M = 0.1;
@@ -67,7 +57,6 @@ const OUTLINE_WALL_M = 0.3;
 const OUTLINE_LINE = 0.9;
 const OUTLINE_FILL = 0.06;
 const OUTLINE_LINE_PX = 0.8;
-const OUTLINE_HIDDEN = vec2<f32>(0.3, 0.65);
 // The bumper green of `look.rs`.
 const GREEN = vec3<f32>(112.0, 205.0, 53.0) / 255.0;
 
@@ -80,8 +69,6 @@ const LAMPS_FALL_OFF = 0.16;
 // Around the robot the carpet is a little lighter, as if it drove under its own light.
 const ROBOT_LIGHT = 0.1;
 const ROBOT_LIGHT_M = vec2<f32>(2.5, 8.0);
-
-const FOOTPRINT = vec3<f32>(100.0, 104.0, 110.0) / 255.0;
 
 const ROBOT_HALF = 0.444;
 const ROBOT_CORNER = 0.06;
@@ -139,68 +126,14 @@ fn to_screen(color: vec3<f32>, world: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> 
     return dithered(fogged(tone_mapped(color), world), pixel);
 }
 
-// Whole parts fade through their mesh tag, which holds an opacity in its low 16 bits and how much
-// a structure clears where it covers the robot in its high 16 bits.
+// Whole parts fade through their mesh tag, which holds an opacity in its low 16 bits.
 fn opacity_of(instance: u32) -> f32 {
     return f32(get_tag(instance) & 0xffffu) / 65535.0;
 }
 
-fn clear_of(instance: u32) -> f32 {
-    return f32(get_tag(instance) >> 16u) / 65535.0;
-}
-
-// How far the robot's shadow follows the bumps up, in place of how much a structure clears.
+// How far the robot's shadow follows the bumps up, in the high 16 bits.
 fn raised_of(instance: u32) -> f32 {
-    return clear_of(instance);
-}
-
-fn distance_to_box(p: vec3<f32>, half: vec3<f32>) -> f32 {
-    let q = abs(p) - half;
-    return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
-}
-
-fn robot_local(v: vec3<f32>) -> vec3<f32> {
-    let yaw = state.robot_box[0].w;
-    let c = cos(yaw);
-    let s = sin(yaw);
-    return vec3(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
-}
-
-// How much of a surface at `world` clears away to show the robot behind it: where the robot's
-// box, a little grown, is behind it along the view, and by more than `CLEAR_FROM_M`.
-fn clearing(world: vec3<f32>) -> f32 {
-    let middle = state.robot_box[0].xyz;
-    let half = state.robot_box[1].xyz;
-    let to_point = world - view.world_position;
-    let point_at = length(to_point);
-    var way = robot_local(to_point / point_at);
-    way = select(way, vec3(1e-6), abs(way) < vec3(1e-6));
-    let origin = robot_local(view.world_position - middle);
-    let grown = half + EDGE_M;
-    let a = (-grown - origin) / way;
-    let b = (grown - origin) / way;
-    let near = min(a, b);
-    let far = max(a, b);
-    let enter = max(max(near.x, max(near.y, near.z)), 0.0);
-    let leave = min(far.x, min(far.y, far.z));
-    if enter > leave {
-        return 0.0;
-    }
-    var span = vec2(enter, leave);
-    for (var i = 0; i < CLOSEST_STEPS; i++) {
-        let third = (span.y - span.x) / 3.0;
-        let low = distance_to_box(origin + way * (span.x + third), half);
-        let high = distance_to_box(origin + way * (span.y - third), half);
-        if low < high {
-            span.y -= third;
-        } else {
-            span.x += third;
-        }
-    }
-    let closest = distance_to_box(origin + way * (0.5 * (span.x + span.y)), half);
-    let beside = 1.0 - smoothstep(0.0, EDGE_M, closest);
-    let in_front = smoothstep(CLEAR_FROM_M, CLEAR_FROM_M + CLEAR_OVER_M, enter - point_at);
-    return beside * in_front;
+    return f32(get_tag(instance) >> 16u) / 65535.0;
 }
 
 fn to_srgb(color: vec3<f32>) -> vec3<f32> {
@@ -265,9 +198,8 @@ fn in_front(at: f32, reach: f32) -> f32 {
 }
 
 // How much of the robot's outline a surface at `world` shows: where it stands in front of the
-// outline, or of the faint walls up from it, along the view. `hides` is how much the surface
-// hides what is behind it.
-fn outline(world: vec3<f32>, hides: f32) -> f32 {
+// outline, or of the faint walls up from it, along the view.
+fn outline(world: vec3<f32>) -> f32 {
     let half = state.outline[2].xy;
     let origin = outline_local(view.world_position - state.outline[0].xyz);
     let way = outline_local(world - view.world_position);
@@ -276,7 +208,7 @@ fn outline(world: vec3<f32>, hides: f32) -> f32 {
     // Before any branch, which would leave the rate of change undefined.
     // Toward the horizon it grows without bound, and would draw a line there.
     let pixel = clamp(fwidth(edge), 1e-5, 0.05);
-    if hides <= 0.0 || state.outline[0].w <= 0.0 {
+    if state.outline[0].w <= 0.0 {
         return 0.0;
     }
     let reach = length(way);
@@ -302,7 +234,7 @@ fn outline(world: vec3<f32>, hides: f32) -> f32 {
             }
         }
     }
-    return max(OUTLINE_LINE * line, OUTLINE_FILL * fill) * state.outline[0].w * hides;
+    return max(OUTLINE_LINE * line, OUTLINE_FILL * fill) * state.outline[0].w;
 }
 
 struct StructureVertex {
@@ -319,7 +251,6 @@ struct StructureFragment {
     @location(1) normal: vec3<f32>,
     @location(2) tint: vec4<f32>,
     @location(3) @interpolate(flat) opacity: f32,
-    @location(4) @interpolate(flat) clear: f32,
 }
 
 @vertex
@@ -331,7 +262,6 @@ fn structure_vertex(in: StructureVertex) -> StructureFragment {
     out.normal = in.normal.xyz;
     out.tint = vec4(from_srgb(in.tint.rgb), in.tint.a);
     out.opacity = opacity_of(in.instance);
-    out.clear = clear_of(in.instance);
     return out;
 }
 
@@ -354,27 +284,22 @@ fn structure_fragment(in: StructureFragment, @builtin(front_facing) is_front: bo
     var opacity = in.opacity;
     @if(GLASS)
     opacity *= GLASS_ALPHA;
+    var near = 1.0;
     @if(GHOST)
-    opacity *= smoothstep(DISSOLVED_AT_M, DISSOLVED_BEFORE_M, distance(in.world, view.world_position));
+    near = smoothstep(DISSOLVED_AT_M, DISSOLVED_BEFORE_M, distance(in.world, view.world_position));
     @if(FADING && !GHOST)
-    opacity *= smoothstep(GONE_AT_M, WHOLE_AT_M, distance(in.world, view.world_position));
+    near = smoothstep(GONE_AT_M, WHOLE_AT_M, distance(in.world, view.world_position));
+    opacity *= near;
     var shown = to_screen(color, in.world, in.clip.xy);
-    @if(GHOST)
-    {
-        var cleared = 0.0;
-        if in.clear > 0.0 {
-            cleared = in.clear * clearing(in.world);
-        }
-        opacity *= mix(1.0, CLEARED_OPACITY, cleared);
-        shown = mix(shown, ghosted(shown, in.world), max(cleared, 1.0 - in.opacity));
-    }
     @if(!GLASS)
     {
-        // Mixed as the screen shows it, so that the faint fill is as faint on dark parts as on
-        // light ones.
-        let shows = outline(in.world, smoothstep(OUTLINE_HIDDEN.x, OUTLINE_HIDDEN.y, opacity));
+        let shows = outline(in.world) * near;
         if shows > 0.0 {
-            shown = from_srgb(mix(to_srgb(shown), GREEN, shows));
+            // The outline is as strong on a surface that has faded as on a solid one.
+            opacity += (1.0 - opacity) * shows;
+            // Mixed as the screen shows it, so that the faint fill is as faint on dark parts as on
+            // light ones.
+            shown = from_srgb(mix(to_srgb(shown), GREEN, shows / opacity));
         }
     }
     return vec4(shown, opacity);
@@ -401,8 +326,6 @@ fn flat_vertex(@builtin(instance_index) instance: u32, @location(0) position: ve
     out.local = position.xz;
     out.opacity = opacity_of(instance);
     out.color = from_srgb(CARPET);
-    @if(FOOTPRINT)
-    out.color = from_srgb(FOOTPRINT);
     return out;
 }
 
@@ -419,12 +342,6 @@ fn floor_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
 fn sky_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
     let color = background(normalize(in.world - view.world_position));
     return vec4(dithered(color, in.clip.xy), 1.0);
-}
-
-@fragment
-fn footprint_fragment(in: FlatFragment) -> @location(0) vec4<f32> {
-    let color = clay(in.color, vec3(0.0, 1.0, 0.0), 1.0, 1.0);
-    return vec4(fogged(tone_mapped(color), in.world), in.opacity);
 }
 
 @fragment

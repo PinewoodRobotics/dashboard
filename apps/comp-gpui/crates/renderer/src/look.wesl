@@ -23,9 +23,6 @@ const ZENITH = vec3<f32>(0.0);
 // Across the carpet, from the camera.
 const FOG_FROM_M = 8.0;
 const FOG_REACH_M = 11.0;
-// A structure that has faded away keeps only this much of its own color, the rest is what lies
-// behind it far away, so that it never shows lighter than the background.
-const GHOST_OWN = 0.25;
 
 const CARPET_Y = -0.053;
 
@@ -80,10 +77,6 @@ fn fog(position: vec3<f32>) -> f32 {
 fn fogged(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     let direction = normalize(position - view.world_position);
     return mix(color, background(direction), fog(position));
-}
-
-fn ghosted(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
-    return mix(background(normalize(position - view.world_position)), color, GHOST_OWN);
 }
 
 // Breaks up the bands of a dark gradient. Less than half a step of 8-bit sRGB, so a color that
