@@ -19,9 +19,9 @@ pub const ENGAGE_WITHIN: Duration = Duration::from_millis(500);
 /// An `fsd.cancel` without an answer for this long is sent once more.
 pub const RESEND_CANCEL_US: i64 = 300_000;
 /// The resent one counts as sent this long before the robot's newest value. Values of different
-/// topics may overtake each other by a few robot loops, and it must not reach FSD that was started
+/// topics may overtake each other by a robot loop or two, and it must not reach FSD that was started
 /// again without this dashboard having heard of it.
-const OVERTAKEN_US: i64 = 100_000;
+const OVERTAKEN_US: i64 = 50_000;
 const KEPT: usize = 16;
 const CM_MAX: f64 = 32767.0;
 
@@ -328,16 +328,19 @@ impl FsdCommands {
 
     /// End FSD, asked for by a finger that went down at `pressed_us` on the robot's clock. The
     /// command counts as sent then, so the robot refuses it if FSD has started again since,
-    /// whether or not this dashboard has heard of that.
+    /// whether or not this dashboard has heard of that. `running` is the
+    /// [`DashModel::fsd_session`] known to have run at the press: only into that one is the
+    /// command ever resent.
     pub fn fsd_cancel(
         &mut self,
         sink: &mut dyn CmdSink,
         m: &DashModel,
         pressed_us: i64,
+        running: Option<u32>,
         now_us: i64,
     ) -> Result<i64, FsdSendError> {
         let nonce = self.send_cancel(sink, m, pressed_us, now_us)?;
-        self.cancel = m.fsd_session().zip(m.heard_server_us()).map(|(session, heard_us)| Cancel {
+        self.cancel = running.zip(m.heard_server_us()).map(|(session, heard_us)| Cancel {
             nonce,
             session,
             heard_us,
@@ -914,7 +917,7 @@ mod tests {
         let mut m = robot(CANCEL, DriveState::Fsd, true);
         go_on(&mut m, None, 1_100_000);
         let (mut wire, mut c) = (Wire::default(), FsdCommands::new(Commander::new(87)));
-        let nonce = c.fsd_cancel(&mut wire, &m, 1_000_000, 1_100_000).unwrap();
+        let nonce = c.fsd_cancel(&mut wire, &m, 1_000_000, m.fsd_session(), 1_100_000).unwrap();
         (m, wire, c, nonce)
     }
 
@@ -938,9 +941,9 @@ mod tests {
         m.step(5_000_000);
         assert!(!m.is_live());
         let (mut wire, mut c) = (Wire::default(), FsdCommands::new(Commander::new(0)));
-        assert!(c.fsd_cancel(&mut wire, &m, 0, 5_000_000).is_ok(), "stale after a hang");
+        assert!(c.fsd_cancel(&mut wire, &m, 0, None, 5_000_000).is_ok(), "stale after a hang");
         m.set_connected(false);
-        assert_eq!(c.fsd_cancel(&mut wire, &m, 0, 5_000_000), Err(FsdSendError::Unavailable(A::NoLink)));
+        assert_eq!(c.fsd_cancel(&mut wire, &m, 0, None, 5_000_000), Err(FsdSendError::Unavailable(A::NoLink)));
         assert_eq!(wire.sent.len(), 1);
     }
 
@@ -955,7 +958,7 @@ mod tests {
         }
         assert_eq!(resent, [(89, 1_400_000)]);
         assert_eq!(wire.sent[1], ["731204", "89", "fsd.cancel"]);
-        assert_eq!((wire.sent.len(), wire.stamps[1]), (2, 1_300_000));
+        assert_eq!((wire.sent.len(), wire.stamps[1]), (2, 1_350_000));
         assert_eq!(c.status(nonce), Some(CommandStatus::NoAnswer));
     }
 
@@ -1009,6 +1012,17 @@ mod tests {
                 assert_eq!(c.resend_cancel(&mut wire, &m, now), None, "{what}");
             }
             assert_eq!(wire.sent.len(), 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_pressed_before_this_stretch_of_fsd_is_not_resent() {
+        let (mut m, mut wire, mut c, _) = cancelled();
+        c.fsd_cancel(&mut wire, &m, 1_000_000, None, 1_100_000).unwrap();
+        for now in (1_120_000..3_000_000).step_by(20_000) {
+            go_on(&mut m, None, now);
+            c.update(&m, now);
+            assert_eq!(c.resend_cancel(&mut wire, &m, now), None);
         }
     }
 

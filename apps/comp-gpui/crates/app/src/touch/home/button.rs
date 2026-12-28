@@ -128,8 +128,9 @@ pub struct EngageButton {
     pub reported: Reported,
     /// Whether the robot takes `fsd.cancel`.
     can_stop: bool,
-    /// The stretch of self-driving that `stops` are for.
+    /// The stretch of self-driving that `stops` are for, and since when it is known.
     session: Option<u32>,
+    session_since: Instant,
     pub grown: Tween,
     pub from: Point<f32>,
     /// The gray spreads from `from`, instead of the blue shrinking back to it.
@@ -183,6 +184,7 @@ impl EngageButton {
             reported,
             can_stop: d.dash.caps().fsd_cancel,
             session: d.dash.fsd_session(),
+            session_since: Instant::now(),
             grown: Tween::new(if reported == Reported::On { 1.0 } else { 0.0 }).with_easing(ease_css),
             from: CENTER,
             receding: false,
@@ -233,8 +235,11 @@ impl EngageButton {
         if std::mem::replace(&mut self.drive, drive) != drive || other || !live {
             self.reason = None;
         }
-        if other && session.is_some() {
-            self.stops.clear();
+        if other {
+            self.session_since = Instant::now();
+            if session.is_some() {
+                self.stops.clear();
+            }
         }
         if std::mem::replace(&mut self.live, live) != live {
             let to = if live { 0.0 } else { 1.0 };
@@ -390,7 +395,12 @@ impl EngageButton {
         let Some(fsd) = fsd::try_service(cx) else {
             return;
         };
-        match fsd.update(cx, |fsd, cx| if stop { fsd.cancel(began, cx) } else { fsd.engage(when, cx) }) {
+        let running = self.session.filter(|_| self.session_since < began);
+        let sent = fsd.update(cx, |fsd, cx| match stop {
+            true => fsd.cancel(began, running, cx),
+            false => fsd.engage(when, cx),
+        });
+        match sent {
             Ok(nonce) => {
                 let asked = if stop { &mut self.stops } else { &mut self.asked };
                 asked.retain(|ask| ask.sent.elapsed() < ANSWERED);

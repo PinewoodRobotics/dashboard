@@ -91,11 +91,16 @@ impl FsdService {
         asked
     }
 
-    /// Asks the robot to stop driving itself, for a finger that went down at `pressed`, with the
-    /// nonce of the command.
-    pub fn cancel(&mut self, pressed: Instant, cx: &mut Context<Self>) -> Result<i64, FsdSendError> {
+    /// Asks the robot to stop driving itself, for a finger that went down at `pressed` while it
+    /// did so in `running`, if that is known, with the nonce of the command.
+    pub fn cancel(
+        &mut self,
+        pressed: Instant,
+        running: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Result<i64, FsdSendError> {
         let asked = match self.data.read(cx).robot_us_at(pressed) {
-            Some(at) => self.put(cx, |c, sink, m, now| c.fsd_cancel(sink, m, at, now)),
+            Some(at) => self.put(cx, |c, sink, m, now| c.fsd_cancel(sink, m, at, running, now)),
             None => Err(FsdSendError::NotSent(NotSent::NoLink)),
         };
         if let Err(why) = asked {

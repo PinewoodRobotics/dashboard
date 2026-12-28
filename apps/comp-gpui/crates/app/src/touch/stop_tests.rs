@@ -268,6 +268,20 @@ fn a_stop_is_not_sent_again_once_it_worked_or_another_start_followed() {
 }
 
 #[std::prelude::v1::test]
+fn a_press_overtaken_by_another_start_leaves_it_to_the_robot_and_is_not_sent_again() {
+    let mut live = driving_live(DriveState::Fsd);
+    wait(400);
+    live.rig.change(|d| {
+        d.put_drive(DriveState::Human);
+        d.put_drive(DriveState::Fsd);
+    });
+    touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(300));
+    assert_eq!(names(&live), ["fsd.cancel"], "as of the press, which the robot compares with the start");
+    go_on(&mut live, 3.0);
+    assert_eq!(sent(&live), NOTHING);
+}
+
+#[std::prelude::v1::test]
 fn a_press_on_blue_shows_and_settles() {
     let mut live = driving_live(DriveState::Fsd);
     finger(&mut live.rig, TouchPhase::Started, BUTTON, Duration::ZERO);
@@ -296,7 +310,7 @@ fn the_mock_robot_starts_and_stops_and_refuses_a_stop_from_before_the_start() {
     touch(&mut rig, &[BUTTON]);
     assert_eq!(settle(&mut rig), Reported::On);
     let early = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
-    rig.cx.update(|cx| crate::fsd::try_service(cx).unwrap().update(cx, |s, cx| s.cancel(early, cx))).unwrap();
+    rig.cx.update(|cx| crate::fsd::try_service(cx).unwrap().update(cx, |s, cx| s.cancel(early, None, cx))).unwrap();
     assert_eq!(settle(&mut rig), Reported::On);
     touch(&mut rig, &[BUTTON]);
     assert_eq!(settle(&mut rig), Reported::Off);
