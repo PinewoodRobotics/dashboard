@@ -14,6 +14,8 @@ use renderer::color_bars::{PATCHES, patch_center};
 
 const RENDERER: &str = env!("CARGO_BIN_EXE_comp-renderer");
 const TIMEOUT: Duration = Duration::from_secs(20);
+const BLUE: [u8; 3] = [51, 108, 224];
+const GRAY: [u8; 3] = [162, 166, 171];
 
 fn assert_bars(image: &Image) {
     for (index, [r, g, b]) in PATCHES.into_iter().enumerate() {
@@ -243,9 +245,7 @@ fn exits_when_the_host_goes_away() {
 
 #[test]
 fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
-    const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
-    const GRAY: [u8; 3] = [0xa3, 0xa7, 0xad];
-    const CLEAR: [u8; 3] = [0x0b, 0x0d, 0x12];
+    const CLEAR: [u8; 3] = [0, 0, 0];
     let flags = ["--max-ahead", "1", "--step-hz", "10"].map(String::from);
     let mut host = FakeHost::launch(RENDERER, &flags);
     let drive = |mode| {
@@ -289,7 +289,6 @@ fn the_planned_path_is_blue_under_ai_gray_under_human_and_gone_when_parked() {
 
 #[test]
 fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
-    const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
     const HZ: f64 = 60.0;
     let flags = ["--max-ahead", "1", "--step-hz", "60"].map(String::from);
     let mut host = FakeHost::launch(RENDERER, &flags);
@@ -360,8 +359,6 @@ fn the_path_neither_flickers_nor_shakes_while_it_is_replanned() {
 
 #[test]
 fn a_finger_turns_the_heads_up_view_until_it_lifts_even_across_a_driver_change() {
-    const BLUE: [u8; 3] = [0x1a, 0x73, 0xff];
-    const GRAY: [u8; 3] = [0xa3, 0xa7, 0xad];
     let flags = ["--max-ahead", "1", "--step-hz", "30"].map(String::from);
     let mut host = FakeHost::launch(RENDERER, &flags);
     let drive = |mode| {

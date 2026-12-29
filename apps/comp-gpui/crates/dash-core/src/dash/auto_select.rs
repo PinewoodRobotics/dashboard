@@ -239,7 +239,7 @@ impl AutoSelect {
         let args = [wire_name(&choice)];
         let sent = self
             .commander
-            .send(sink, m, wire::AUTO_SELECT, &args, now_us);
+            .send(sink, m, wire::AUTO_SELECT, &args, now_us, None);
         self.restarted_from = None;
         self.attempt = Some(Attempt {
             choice,
@@ -403,7 +403,7 @@ mod tests {
     }
 
     impl CmdSink for Robot {
-        fn send_cmd(&mut self, value: Vec<String>) -> bool {
+        fn send_cmd(&mut self, value: Vec<String>, _: Option<std::time::Instant>) -> bool {
             if self.last_cmd.as_ref() != Some(&value) {
                 self.inbox.push(value.clone());
                 self.delivered += 1;

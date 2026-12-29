@@ -13,11 +13,19 @@
 //! `touch-drag a b [ms]` are one-finger gestures; `pinch x,y FROM TO [ms]`
 //! spreads two fingers on a horizontal line through x,y from FROM to TO
 //! apart, and `pan2 a b [ms]` moves two fingers 80 apart from a to b.
+//!
+//! `drive human`, `drive fsd` and `drive parked` have a fixture's robot report who drives, and
+//! `alliance red` and `alliance blue` its alliance. `link down` and `link up` drop and restore its
+//! connection. `answer CODE` has it answer every command with that ack code, `answer none` with
+//! nothing and `answer all` as a robot would.
 
 use std::time::Duration;
 
+use dash_core::dash::DriveState;
+use dash_core::playback::Alliance;
 use gpui_kit::*;
 
+use crate::mock::{Answers, MockData};
 use crate::windows::ScreenKind;
 
 #[derive(Clone, Debug)]
@@ -29,6 +37,10 @@ pub enum Step {
     On(ScreenKind),
     Key(Keystroke),
     Touch(u64, TouchPhase, Point<f32>),
+    Drive(DriveState),
+    Alliance(Alliance),
+    Link(bool),
+    Answer(Answers),
 }
 
 fn parse_keystroke(spec: &str) -> anyhow::Result<Keystroke> {
@@ -125,6 +137,16 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
         let parts: Vec<&str> = cmd.split_whitespace().collect();
         match parts.as_slice() {
             ["wait", ms] => out.push(Step::Wait(ms.parse()?)),
+            ["drive", "human"] => out.push(Step::Drive(DriveState::Human)),
+            ["drive", "fsd"] => out.push(Step::Drive(DriveState::Fsd)),
+            ["drive", "parked"] => out.push(Step::Drive(DriveState::Parked)),
+            ["link", "up"] => out.push(Step::Link(true)),
+            ["link", "down"] => out.push(Step::Link(false)),
+            ["answer", "all"] => out.push(Step::Answer(Answers::Robot)),
+            ["answer", "none"] => out.push(Step::Answer(Answers::Nothing)),
+            ["answer", code] => out.push(Step::Answer(Answers::Always(code.parse()?))),
+            ["alliance", "red"] => out.push(Step::Alliance(Alliance::Red)),
+            ["alliance", "blue"] => out.push(Step::Alliance(Alliance::Blue)),
             ["on", "hud"] => out.push(Step::On(ScreenKind::Hud)),
             ["on", "touch"] => out.push(Step::On(ScreenKind::Touch)),
             ["down", p] => out.push(Step::Down(parse_point(p)?)),
@@ -186,7 +208,12 @@ pub fn parse(script: &str) -> anyhow::Result<Vec<Step>> {
     Ok(out)
 }
 
-pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &mut App) {
+pub fn run(
+    windows: Vec<(ScreenKind, AnyWindowHandle)>,
+    steps: Vec<Step>,
+    data: Entity<MockData>,
+    cx: &mut App,
+) {
     let find = move |kind| windows.iter().find(|(k, _)| *k == kind).map(|(_, h)| *h);
     let Some(mut handle) = find(ScreenKind::Touch).or_else(|| find(ScreenKind::Hud)) else {
         return;
@@ -200,6 +227,22 @@ pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &m
                 cx.background_executor()
                     .timer(Duration::from_millis(ms))
                     .await;
+                continue;
+            }
+            if let Step::Drive(_) | Step::Alliance(_) | Step::Link(_) | Step::Answer(_) = step {
+                data.update(cx, |d, cx| {
+                    if d.nt_link.is_none() && d.replay.is_none() {
+                        match step {
+                            Step::Drive(state) => d.put_drive(state),
+                            Step::Alliance(alliance) => d.put_alliance(Some(alliance.is_red())),
+                            Step::Answer(answers) => d.robot.answers = answers,
+                            Step::Link(up) => d.relink(up),
+                            _ => {}
+                        }
+                        d.refresh_drive();
+                        cx.notify();
+                    }
+                });
                 continue;
             }
             if let Step::On(kind) = step {
@@ -261,7 +304,9 @@ pub fn run(windows: Vec<(ScreenKind, AnyWindowHandle)>, steps: Vec<Step>, cx: &m
                         predicted_position: None,
                         force: None,
                     }),
-                    Step::Wait(_) | Step::On(_) | Step::Key(_) => unreachable!(),
+                    Step::Wait(_) | Step::On(_) | Step::Key(_) | Step::Drive(_) | Step::Alliance(_) | Step::Link(_) | Step::Answer(_) => {
+                        unreachable!()
+                    },
                 };
                 window.dispatch_event(event, cx);
             });

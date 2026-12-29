@@ -310,7 +310,7 @@ fn run() -> anyhow::Result<()> {
                 debug_overlay::open(first.window_id(), cx);
             }
             if !args.script.is_empty() {
-                dev_script::run(opened, args.script.clone(), cx);
+                dev_script::run(opened, args.script.clone(), data.clone(), cx);
             }
             cx.activate(true);
         });

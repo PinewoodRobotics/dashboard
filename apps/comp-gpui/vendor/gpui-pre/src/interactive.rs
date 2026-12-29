@@ -147,6 +147,26 @@ impl InputEvent for TouchEvent {
 }
 impl MouseEvent for TouchEvent {}
 
+thread_local! {
+    static INPUT_TIME: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// When the input event being dispatched happened, by the platform's clock, however long it then
+/// waited for this thread. `None` when the platform does not say, and outside input dispatch.
+pub fn input_time() -> Option<std::time::Instant> {
+    INPUT_TIME.get()
+}
+
+/// Platforms dispatch each input event through this, with the time since it happened.
+pub fn with_input_age<R>(age: Option<std::time::Duration>, dispatch: impl FnOnce() -> R) -> R {
+    let time = age.and_then(|age| std::time::Instant::now().checked_sub(age));
+    let outer = INPUT_TIME.replace(time);
+    let result = dispatch();
+    INPUT_TIME.set(outer);
+    result
+}
+
 /// A mouse down event from the platform
 #[derive(Clone, Debug, Default)]
 pub struct MouseDownEvent {

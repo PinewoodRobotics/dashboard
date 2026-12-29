@@ -28,6 +28,25 @@ started again; if it or the models are missing, only the log says so and the res
   The robot says who drives, FSD included; `--fixture` and `--replay` feed the same model. Autos are
   selected with one `/dash/cmd` per tap, each with a fresh nonce, and shown as confirmed only once
   the robot acknowledges it and reports the auto.
+- **Touchscreen home**: with no app open, the field from above with the robot, its path and the
+  other robots, our own wall at the bottom, and the button that starts and stops self driving
+  (`crates/app/src/touch/home.rs`). The button is blue only while the robot reports FSD. A tap
+  sends one `fsd.engage` if the robot's `caps` have `FSD_ENGAGE` (bit 5) and the link is live,
+  otherwise nothing (`FsdService::engage`). A tap that waited more than 0.5 s inside the dashboard,
+  because the app hung, sends nothing either (`ENGAGE_WITHIN`). While the robot drives itself the
+  button says "Stop Self Driving" and a tap sends one `fsd.cancel`, if `caps` have `FSD_CANCEL`
+  (bit 6), however long the app hung (`FsdService::cancel`) and even if the link went stale during
+  the press. It is stamped with the time the finger went down, so the robot refuses it if self
+  driving started after that. NetworkTables drops a command stamped earlier than the newest one of
+  any dashboard, so behind a newer one it takes that one's stamp, once the robot's values show that
+  the same stretch of self driving lasted until then; it waits up to 0.3 s for that. Without an ack
+  after another 0.3 s it is sent once more, by the same rule and only within the same stretch
+  (`FsdCommands::send_due_cancel`). A press that began on the other color
+  does nothing, and neither does one within 0.3 s of the tap that started or stopped the robot, the
+  rest of a double tap (`DOUBLE_TAP`). A tap that starts or stops nothing says why on the button
+  for 2.2 s. In a fixture the mock robot answers. The alliance is the last one the robot reported
+  in `/dash/state`, kept through a lost link; until there is one the red wall is at the bottom. The
+  two field pictures are made by `tools/field-top/bake.py`.
 - **Chimes**: two soft notes a whole tone up when an AI takes the robot (autonomous starts, FSD
   engages), and the same first note then a whole tone down when a driver takes it back from the AI. None at launch, on a reconnect or while parked.
   The sound is made in `crates/dash-core/src/chime.rs` and played on its own thread by
@@ -200,7 +219,7 @@ run there.
 | `crates/drive-sim` | Simulated mode, pose and planner for the heads-up view, as protocol messages, for the spike shell and the renderer examples; neither the dashboard nor the renderer library depends on it |
 | `crates/probes` | Phase 1 IOSurface probe, `win_share_probe` for D3D12 to D3D11 sharing |
 | `vendor/gpui-pre-apple` | gpui-pre-apple 0.3.12 with `vendor/patches/gpui-pre-apple.diff` applied; the diff also drops macOS font-smoothing dilation, so text rasterizes like Chrome with `-webkit-font-smoothing: antialiased`, and builds the shaders once, on a background thread from launch, for all windows |
-| `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)) |
+| `vendor/gpui-pre`, `vendor/gpui-pre-windows` | 0.3.12 with `vendor/patches/gpui-pre.diff` and `gpui-pre-windows.diff`: `surface()` draws named shared textures on Windows; raw `TouchEvent`s reach window listeners, which can claim a touch from GPUI's gesture recognizer, and Windows touches become them (see [Touch input](#touch-input)); `Window::paint_mask` paints coverage the app made through the glyph shaders, and `glyph_placement` and a public `rasterize_glyph` give it that of the text itself, for the blurred label of the Start Self Driving button |
 | `vendor/gpui-pre-macos` | gpui-pre-macos 0.3.12 with `vendor/patches/gpui-pre-macos.diff`: direct touches from touch displays and Sidecar on macOS 27 become `TouchEvent`s, and the platform starts that shader build |
 | `vendor/bevy_render` | bevy_render 0.20.1 with `vendor/patches/bevy_render.diff`: on macOS the pipelines a frame needs compile in parallel, on all but three cores, instead of one after another; the frame still waits for them |
 
@@ -460,7 +479,9 @@ The robot's 13.0 M triangles are most of the GPU time: 7.4 to 8.0 ms alone, near
 Platforms report touches as GPUI `TouchEvent`s (id, phase, position). The patched core hands
 every one to window listeners (`window.on_mouse_event(|e: &TouchEvent, ..|)`) before its own
 gesture recognizer, and a listener that calls `prevent_default()` on `Started` claims that touch,
-so GPUI synthesizes no taps, scrolls or long presses from it.
+so GPUI synthesizes no taps, scrolls or long presses from it. During the dispatch of a touch or a
+click, `input_time()` is when it happened by the platform's clock (`NSEvent.timestamp`,
+`GetMessageTime`), so a listener can tell how long it waited for a busy UI thread.
 
 - **macOS 27**: AppKit delivers direct touches (touch displays, Sidecar iPads on iPadOS 27) only
   to gesture recognizers; `NSResponder`'s `touches*WithEvent:` never see them. When
@@ -506,6 +527,7 @@ so GPUI synthesizes no taps, scrolls or long presses from it.
 
 ```sh
 cargo test -p gpui-pre-macos --lib direct_touch   # NSTouch translation against mock touches
+cargo test -p gpui-pre-macos --lib events_age     # how long an NSEvent waited
 cargo test -p touch-inject --test pointer_touch   # WM_POINTER tracking and coordinates, any platform
 cargo test -p app --bin comp-gpui input::         # primary-touch routing, both windows, finger areas
 target/debug/comp-gpui --fixture=teleop --screen=touch --windowed --design-size \

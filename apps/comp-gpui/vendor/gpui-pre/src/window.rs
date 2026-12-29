@@ -13,7 +13,7 @@ use crate::{
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
-    Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
+    Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Mask, Modifiers, ModifiersChangedEvent,
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
@@ -3121,6 +3121,12 @@ impl Window {
         self.rendered_frame.scene.underlines.clone()
     }
 
+    /// Returns the glyphs and masks in the most recently rendered frame's scene.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_monochrome_sprites(&self) -> Vec<MonochromeSprite> {
+        self.rendered_frame.scene.monochrome_sprites.clone()
+    }
+
     /// Set the content size of the window.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);
@@ -5081,32 +5087,9 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
-        let scale_factor = self.scale_factor();
-        let glyph_origin = origin.scale(scale_factor);
-
-        let quantized_origin = Point::new(
-            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
-                / SUBPIXEL_VARIANTS_X as f32,
-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
-                / SUBPIXEL_VARIANTS_Y as f32,
-        );
-        let subpixel_variant = Point::new(
-            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
-            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
-        );
-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
-        let dilation = self.text_system().glyph_dilation_for_color(color);
-        let params = RenderGlyphParams {
-            font_id,
-            glyph_id,
-            font_size,
-            subpixel_variant,
-            scale_factor,
-            is_emoji: false,
-            subpixel_rendering,
-            dilation,
-        };
+        let (integer_origin, params) =
+            self.glyph_placement(origin, font_id, glyph_id, font_size, color);
+        let subpixel_rendering = params.subpixel_rendering;
 
         let raster_bounds = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
@@ -5146,6 +5129,112 @@ impl Window {
             }
         }
         Ok(())
+    }
+
+    /// Where [`Self::paint_glyph`] puts a glyph, in pixels of the display, and how it rasterizes it.
+    /// The glyph's raster bounds are relative to that point.
+    pub fn glyph_placement(
+        &self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+    ) -> (Point<ScaledPixels>, RenderGlyphParams) {
+        let scale_factor = self.scale_factor();
+        let glyph_origin = origin.scale(scale_factor);
+
+        let quantized_origin = Point::new(
+            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                / SUBPIXEL_VARIANTS_X as f32,
+            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+                / SUBPIXEL_VARIANTS_Y as f32,
+        );
+        let subpixel_variant = Point::new(
+            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+        );
+        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        let dilation = self.text_system().glyph_dilation_for_color(color);
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant,
+            scale_factor,
+            is_emoji: false,
+            subpixel_rendering,
+            dilation,
+        };
+        (integer_origin, params)
+    }
+
+    /// Paints a mask stretched over `bounds`, which need not be whole pixels of the display. The
+    /// outermost pixels of the mask are only blended into the ones beside them, so that nothing
+    /// of its neighbors in the atlas shows.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_mask(
+        &mut self,
+        bounds: Bounds<ScaledPixels>,
+        mask: &Mask,
+        color: Hsla,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let (width, height) = (mask.size.width.0, mask.size.height.0);
+        if width <= 2 || height <= 2 {
+            return Ok(());
+        }
+        let mut tile = self
+            .sprite_atlas
+            .get_or_insert_with(mask.params.clone().into(), &mut || {
+                Ok(Some((mask.size, Cow::Borrowed(&mask.bytes))))
+            })?
+            .expect("Callback above only returns Some");
+        tile.bounds = tile.bounds.dilate(DevicePixels(-1));
+        let texel = size(
+            bounds.size.width.0 / width as f32,
+            bounds.size.height.0 / height as f32,
+        );
+        let bounds = Bounds {
+            origin: bounds.origin + point(ScaledPixels(texel.width), ScaledPixels(texel.height)),
+            size: size(
+                ScaledPixels(texel.width * (width - 2) as f32),
+                ScaledPixels(texel.height * (height - 2) as f32),
+            ),
+        };
+        let content_mask = self.snapped_content_mask();
+        let color = color.opacity(self.element_opacity());
+        let transformation = TransformationMatrix::unit();
+        if mask.params.subpixel {
+            self.next_frame.scene.insert_primitive(SubpixelSprite {
+                order: 0,
+                pad: 0,
+                bounds,
+                content_mask,
+                color,
+                tile,
+                transformation,
+            });
+        } else {
+            self.next_frame.scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                pad: 0,
+                bounds,
+                content_mask,
+                color,
+                tile,
+                transformation,
+            });
+        }
+        Ok(())
+    }
+
+    /// Removes a mask from the sprite atlas.
+    pub fn drop_mask(&mut self, mask: &Mask) {
+        self.sprite_atlas.remove(&mask.params.clone().into());
     }
 
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {

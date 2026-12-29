@@ -359,7 +359,7 @@ pub(super) fn render(
 
     page(
         ("visual-page", key),
-        ts.shown.connected,
+        ts.shown.connected(),
         header(
             Some(if has_changes {
                 (Tone::Warn, "Unsaved changes".into())

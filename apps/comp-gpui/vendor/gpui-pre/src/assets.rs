@@ -39,6 +39,40 @@ pub struct RenderImageParams {
     pub frame_index: usize,
 }
 
+#[derive(PartialEq, Eq, Hash, Clone)]
+#[expect(missing_docs)]
+pub struct MaskParams {
+    pub mask_id: usize,
+    pub subpixel: bool,
+}
+
+/// Coverage for [`Window::paint_mask`](crate::Window::paint_mask) to paint in one color, through
+/// the same shaders as glyphs.
+pub struct Mask {
+    pub(crate) params: MaskParams,
+    pub(crate) size: Size<DevicePixels>,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl Mask {
+    /// `bytes` are as [`TextSystem::rasterize_glyph`](crate::TextSystem::rasterize_glyph) gives
+    /// them, four a pixel if `subpixel`.
+    pub fn new(size: Size<DevicePixels>, subpixel: bool, bytes: Vec<u8>) -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+        let pixels = size.width.0 as usize * size.height.0 as usize;
+        assert_eq!(bytes.len(), pixels * if subpixel { 4 } else { 1 });
+        Self {
+            params: MaskParams {
+                mask_id: NEXT_ID.fetch_add(1, SeqCst),
+                subpixel,
+            },
+            size,
+            bytes,
+        }
+    }
+}
+
 /// A cached and processed image, in BGRA format
 pub struct RenderImage {
     /// The ID associated with this image

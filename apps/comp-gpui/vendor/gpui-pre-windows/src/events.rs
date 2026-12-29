@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{cell::Cell, rc::Rc, sync::atomic::Ordering, time::Duration};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -6,7 +6,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::SystemServices::*,
+        System::{SystemInformation::GetTickCount, SystemServices::*},
         UI::{
             Controls::*,
             HiDpi::*,
@@ -135,13 +135,17 @@ impl WindowsWindowInner {
             WM_NCMBUTTONUP => {
                 self.handle_nc_mouse_up_msg(handle, MouseButton::Middle, wparam, lparam)
             }
-            WM_LBUTTONDOWN => self.handle_mouse_down_msg(handle, MouseButton::Left, lparam),
+            WM_LBUTTONDOWN => with_input_age(message_age(), || {
+                self.handle_mouse_down_msg(handle, MouseButton::Left, lparam)
+            }),
             WM_RBUTTONDOWN => self.handle_mouse_down_msg(handle, MouseButton::Right, lparam),
             WM_MBUTTONDOWN => self.handle_mouse_down_msg(handle, MouseButton::Middle, lparam),
             WM_XBUTTONDOWN => {
                 self.handle_xbutton_msg(handle, wparam, lparam, Self::handle_mouse_down_msg)
             }
-            WM_LBUTTONUP => self.handle_mouse_up_msg(handle, MouseButton::Left, lparam),
+            WM_LBUTTONUP => with_input_age(message_age(), || {
+                self.handle_mouse_up_msg(handle, MouseButton::Left, lparam)
+            }),
             WM_RBUTTONUP => self.handle_mouse_up_msg(handle, MouseButton::Right, lparam),
             WM_MBUTTONUP => self.handle_mouse_up_msg(handle, MouseButton::Middle, lparam),
             WM_XBUTTONUP => {
@@ -482,7 +486,7 @@ impl WindowsWindowInner {
             .borrow_mut()
             .translate(pointer_id, phase, &samples);
         self.state.pending_touches.borrow_mut().extend(events);
-        self.dispatch_pending_touches();
+        with_input_age(message_age(), || self.dispatch_pending_touches());
         Some(0)
     }
 
@@ -1905,6 +1909,13 @@ fn pointer_type(pointer_id: u32) -> Option<POINTER_INPUT_TYPE> {
 
 /// The physical screen positions coalesced into the current message of a
 /// pointer, newest first.
+/// The time the message being handled has waited since Windows queued it. Both clocks count
+/// milliseconds from startup and wrap, and a message can be stamped a tick ahead.
+fn message_age() -> Option<Duration> {
+    let waited = unsafe { (GetTickCount() as i32).wrapping_sub(GetMessageTime()) };
+    Some(Duration::from_millis(waited.max(0) as u64))
+}
+
 fn pointer_history(pointer_id: u32) -> Option<Vec<POINT>> {
     let mut count = 0;
     unsafe { GetPointerInfoHistory(pointer_id, &mut count, None) }.ok()?;

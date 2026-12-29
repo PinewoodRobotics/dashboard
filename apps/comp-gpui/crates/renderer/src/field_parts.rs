@@ -9,16 +9,18 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
 
+use crate::cover::Cover;
 use crate::field_holes;
-use crate::field_places::{
-    BUMP_ENDS_M, Kind, PLACES, STRUCTURES, WALL_FROM_M, kind_of, place_of, tower_at,
-};
+use crate::field_places::{PLACES, STRUCTURES, WALL_FROM_M, place_of, tower_at};
 use crate::look;
 
 pub const ATTRIBUTE_NORMAL: MeshVertexAttribute =
     MeshVertexAttribute::new("PackedNormal", 0x5d1c_0b1a_77e0, VertexFormat::Snorm8x4);
 pub const ATTRIBUTE_TINT: MeshVertexAttribute =
     MeshVertexAttribute::new("Tint", 0x5d1c_0b1a_77e1, VertexFormat::Unorm8x4);
+
+/// Where every piece is drawn, from the frame it is cut in, which has the carpet at y = 0.
+pub const PLACED_AT: Vec3 = Vec3::new(0.0, look::CARPET_Y, 0.0);
 
 /// The end of a bump, from its ridge and above the carpet.
 const BUMP_RIDGE_X_M: f32 = 3.645;
@@ -97,42 +99,6 @@ fn joined(p: Vec3, ends: &[(f32, f32)]) -> Vec3 {
         .iter()
         .find(|(end, _)| (p.x.abs() - end).abs() < END_WITHIN_M);
     end.map_or(p, |&(_, to)| p.with_x(to.copysign(p.x)))
-}
-
-/// Of the hub without its poles, and of a trench its foot and its beam, without the sign on it: the
-/// least and the greatest |x|, y and |z|.
-const HUB_BODY_M: [[f32; 2]; 3] = [[3.04, 4.25], [0.0, 1.83], [0.0, 0.6]];
-const TRENCH_FOOT_M: [[f32; 2]; 3] = [[3.05, 4.24], [0.0, 0.4], [2.45, 2.76]];
-const TRENCH_BEAM_M: [[f32; 2]; 3] = [[3.44, 3.85], [0.46, 0.74], [2.45, 4.12]];
-/// The solid middle of the wall at positive x; the other wall is this one turned half around. It
-/// really ends at 8.33 and 1.99. The rest makes up for how deep `sight.rs` wants a line of sight
-/// inside, and for the front of a robot being hidden before its middle.
-const WALL_PANEL_M: [[f32; 2]; 3] = [[8.25, 8.65], [0.0, 2.25], [-0.92, 0.34]];
-
-/// The blocks that stand for a structure with these bounds where it may hide a robot.
-pub fn bodies_of(kind: Kind, low: Vec3, high: Vec3) -> Vec<(Vec3, Vec3)> {
-    let middle = low.midpoint(high);
-    let half = middle.x.signum();
-    let side = if kind == Kind::Wall {
-        half
-    } else {
-        middle.z.signum()
-    };
-    let place = |[x, y, z]: [[f32; 2]; 3]| {
-        let [near, far] = [0, 1].map(|end| Vec3::new(x[end], y[end], z[end]));
-        let sides = Vec3::new(half, 1.0, side);
-        let (a, b) = (near * sides, far * sides);
-        (a.min(b), a.max(b))
-    };
-    match kind {
-        Kind::Hub => {
-            let (low, high) = place(HUB_BODY_M);
-            vec![(low.with_z(-HUB_BODY_M[2][1]), high.with_z(HUB_BODY_M[2][1]))]
-        }
-        Kind::Trench => vec![place(TRENCH_FOOT_M), place(TRENCH_BEAM_M)],
-        Kind::Tower => vec![(low, high)],
-        Kind::Wall => vec![(low, high), place(WALL_PANEL_M)],
-    }
 }
 
 /// The solid bodies of a mesh among the legs of the tower. Where the legs meet the wall, position
@@ -224,6 +190,12 @@ impl Surface {
         Some(points.fold((first, first), |(low, high), p| (low.min(p), high.max(p))))
     }
 
+    fn cover(&self) -> Cover {
+        let corners = |t: &[u32; 3]| t.map(|i| PLACED_AT + Vec3::from(self.positions[i as usize]));
+        let triangles = self.indices.as_chunks::<3>().0;
+        Cover::new(triangles.iter().map(corners).collect())
+    }
+
     fn finish(self) -> Option<Piece> {
         let (low, high) = self.bounds()?;
         let mesh = Mesh::new(
@@ -254,20 +226,12 @@ pub struct Part {
     pub glass: Option<Piece>,
 }
 
-pub struct Structure {
-    /// Below `STRUCTURES`, as the light bake numbers the structures.
+pub struct FieldPart {
+    /// Below `STRUCTURES`, a structure as the light bake numbers them.
     pub place: usize,
-    pub kind: Kind,
-    pub low: Vec3,
-    pub high: Vec3,
-    /// The parts of it that can hide a robot.
-    pub bodies: Vec<(Vec3, Vec3)>,
     pub part: Part,
-}
-
-pub struct FieldParts {
-    pub structures: Vec<Structure>,
-    pub rest: Vec<Part>,
+    /// Of what is solid in it, where it is drawn.
+    pub cover: Cover,
 }
 
 #[derive(Default)]
@@ -418,50 +382,27 @@ impl Cutter {
         }
     }
 
-    pub fn finish(mut self) -> FieldParts {
+    pub fn finish(mut self) -> Vec<FieldPart> {
         self.close_bumps();
-        let mut structures = Vec::new();
-        let mut rest = Vec::new();
-        for (place, (solid, glass)) in self.solid.into_iter().zip(self.glass).enumerate() {
-            let bounds = match (solid.bounds(), glass.bounds()) {
-                (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-                (a, b) => a.or(b),
-            };
-            let Some((mut low, mut high)) = bounds else {
-                continue;
-            };
-            if place < STRUCTURES && kind_of(place) == Kind::Trench {
-                // Without what it takes along from inside the bump, which blocks no view.
-                if low.z > 0.0 {
-                    low.z = low.z.max(BUMP_ENDS_M);
-                } else {
-                    high.z = high.z.min(-BUMP_ENDS_M);
-                }
-            }
-            let part = Part {
+        let surfaces = self.solid.into_iter().zip(self.glass).enumerate();
+        let parts = surfaces.map(|(place, (solid, glass))| FieldPart {
+            place,
+            cover: solid.cover(),
+            part: Part {
                 solid: solid.finish(),
                 glass: glass.finish(),
-            };
-            if place < STRUCTURES {
-                structures.push(Structure {
-                    place,
-                    kind: kind_of(place),
-                    low,
-                    high,
-                    bodies: bodies_of(kind_of(place), low, high),
-                    part,
-                });
-            } else {
-                rest.push(part);
-            }
-        }
-        FieldParts { structures, rest }
+            },
+        });
+        parts
+            .filter(|FieldPart { part, .. }| part.solid.is_some() || part.glass.is_some())
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field_places::{Kind, kind_of};
 
     #[test]
     fn both_halves_of_the_field_are_cut_alike_and_apart() {
@@ -524,6 +465,22 @@ mod tests {
         }
         assert!(bodies.is_leg(leg) && bodies.is_leg(foot));
         assert!(!bodies.is_leg(plate));
+    }
+
+    #[test]
+    fn a_piece_hides_what_is_behind_it_where_it_is_drawn() {
+        let mut wall = Surface::default();
+        let corners = [(0.0, -1.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+        wall.push_flat(&corners.map(|(y, z)| Vec3::new(0.0, y, z)), Vec3::X, [0; 3]);
+        let cover = wall.cover();
+        for (edge, inward) in [(0.0, 0.01), (1.0, -0.01)] {
+            let blocks = |height: f32| {
+                let at = |x: f32| Vec3::new(x, look::CARPET_Y + height, 0.0);
+                cover.blocks(at(2.0), at(-2.0))
+            };
+            assert!(blocks(edge + inward), "just inside the edge at {edge}");
+            assert!(!blocks(edge - inward), "just outside the edge at {edge}");
+        }
     }
 
     #[test]

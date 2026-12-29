@@ -5,8 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::Instant;
 
 use super::client::{ClientEvent, Diagnostics, State, TopicValue};
+use super::clock::Clock;
 use super::protocol::{self, NtValue};
 use super::runner::{Command, Event};
 use super::topics::SubscriptionGroup;
@@ -55,6 +57,7 @@ pub struct NtService {
     state: State,
     ready: bool,
     diagnostics: Diagnostics,
+    newest_cmd_us: Option<i64>,
     /// Publishes are refused (a spectator dashboard).
     pub read_only: bool,
 }
@@ -68,6 +71,7 @@ impl NtService {
             state: State::Idle,
             ready: false,
             diagnostics: Diagnostics::default(),
+            newest_cmd_us: None,
             read_only: false,
         }
     }
@@ -124,6 +128,7 @@ impl NtService {
                             out.values.clear();
                             out.unpublished.clear();
                             out.subscribed_server_us = None;
+                            self.newest_cmd_us = None;
                         }
                         let ready = state == State::Ready;
                         if ready != self.ready {
@@ -136,6 +141,7 @@ impl NtService {
                     }
                     Event::Client(ClientEvent::Values(values)) => {
                         for v in values {
+                            self.note_cmd(&v.name, v.server_ts);
                             let e = self.slot(&v.name);
                             e.value = Some(v.value.clone());
                             e.type_str = v.type_str.clone();
@@ -145,6 +151,9 @@ impl NtService {
                             e.fresh = true;
                             out.values.push(v);
                         }
+                    }
+                    Event::Client(ClientEvent::Sent { name, server_ts }) => {
+                        self.note_cmd(&name, server_ts)
                     }
                     Event::Client(ClientEvent::Subscribed { server_us }) => {
                         out.subscribed_server_us = Some(server_us)
@@ -157,6 +166,12 @@ impl NtService {
             }
         }
         out
+    }
+
+    fn note_cmd(&mut self, topic: &str, server_ts: i64) {
+        if topic == wire::CMD {
+            self.newest_cmd_us = self.newest_cmd_us.max(Some(server_ts));
+        }
     }
 
     fn slot(&mut self, name: &Arc<str>) -> &mut Entry {
@@ -206,7 +221,14 @@ impl NtService {
 
     /// A value sent once, now, and never again: not after a reconnect either. False when
     /// read-only, not connected, or the value does not fit the type.
-    pub fn send_event(&mut self, topic: &str, type_str: &str, value: NtValue) -> bool {
+    pub fn send_event(
+        &mut self,
+        topic: &str,
+        type_str: &str,
+        value: NtValue,
+        send_by: Option<Instant>,
+        stamp_us: Option<i64>,
+    ) -> bool {
         if self.read_only || !self.ready || !protocol::is_publishable(&value, type_str) {
             return false;
         }
@@ -214,6 +236,8 @@ impl NtService {
             topic: topic.into(),
             type_str: type_str.into(),
             value,
+            send_by,
+            stamp_us,
         });
         true
     }
@@ -221,6 +245,11 @@ impl NtService {
     /// The NT clock's offset to the server's, `local - server`, once time sync has a sample.
     pub fn offset_us(&self) -> Option<i64> {
         (self.diagnostics.rtt_us >= 0).then_some(self.diagnostics.offset_us)
+    }
+
+    /// The server's clock at `at`, once time sync has a sample.
+    pub fn server_us_at(&self, at: Instant) -> Option<i64> {
+        self.offset_us().map(|offset| Clock::real().us_at(at) - offset)
     }
 }
 
@@ -231,8 +260,16 @@ impl Drop for NtService {
 }
 
 impl CmdSink for NtService {
-    fn send_cmd(&mut self, value: Vec<String>) -> bool {
-        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value))
+    fn send_cmd(&mut self, value: Vec<String>, send_by: Option<Instant>) -> bool {
+        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), send_by, None)
+    }
+
+    fn send_cmd_as_of(&mut self, value: Vec<String>, stamp_us: i64) -> bool {
+        self.send_event(wire::CMD, wire::CMD_TYPE, NtValue::StringArray(value), None, Some(stamp_us))
+    }
+
+    fn newest_cmd_us(&self) -> Option<i64> {
+        self.newest_cmd_us
     }
 }
 
@@ -241,6 +278,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -376,6 +414,16 @@ mod tests {
     }
 
     #[test]
+    fn an_instant_converts_to_the_servers_clock() {
+        let mut h = H::new();
+        let at = Instant::now();
+        h.connect();
+        let ahead = 9_000_000 - 1_000_500;
+        let off = h.nt.server_us_at(at).unwrap() - (Clock::real().us_at(at) + ahead);
+        assert!(off.abs() <= 5, "{off} us off");
+    }
+
+    #[test]
     fn an_unannounced_topic_is_reported() {
         let mut h = H::new();
         h.connect();
@@ -463,7 +511,7 @@ mod tests {
                 "2".into(),
                 "auto.select".into(),
                 "A".into()
-            ]),
+            ], None),
             "not connected"
         );
         h.connect();
@@ -472,7 +520,7 @@ mod tests {
             "3".into(),
             "auto.select".into(),
             "A".into()
-        ]));
+        ], None));
         h.poll();
         let publishes: Vec<_> = h
             .t()
@@ -518,10 +566,103 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_stamped_when_sent_in_the_servers_clock() {
+        let mut h = H::new();
+        h.connect();
+        let mut stamp = |after_us: i64, nonce: &str| {
+            h.clock.advance_us(after_us);
+            assert!(h.nt.send_cmd(vec!["1".into(), nonce.into(), "fsd.engage".into()], None));
+            h.poll();
+            let frames = h.t().sent_frames();
+            let last = frames.iter().rfind(|fr| fr[0] != M::Int(-1)).unwrap();
+            last[1].clone()
+        };
+        let synced = 9_000_000 + 500;
+        assert_eq!(stamp(0, "2"), M::Int(synced));
+        assert_eq!(stamp(700_000, "3"), M::Int(synced + 700_000));
+
+        h.t().server_close();
+        h.poll();
+        h.clock.advance_us(1_000_000);
+        h.poll();
+        h.t().server_accept();
+        h.poll();
+        let probe = h.t().sent_frames()[0].clone();
+        h.clock.advance_us(2000);
+        h.t().push_values(&[f(-1, 40_000, 2, probe[3].clone())]);
+        h.poll();
+        h.clock.advance_us(300_000);
+        assert!(h.nt.send_cmd(vec!["1".into(), "4".into(), "fsd.engage".into()], None));
+        h.poll();
+        let sent: Vec<_> = h.t().sent_frames().into_iter().filter(|fr| fr[0] != M::Int(-1)).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0][1], M::Int(40_000 + 1000 + 300_000), "a restarted robot's clock");
+    }
+
+    #[test]
+    fn a_command_past_its_time_is_dropped_before_it_is_stamped() {
+        let mut h = H::new();
+        h.connect();
+        let mut engage = |nonce: &str, send_by| {
+            assert!(h.nt.send_cmd(vec!["1".into(), nonce.into(), "fsd.engage".into()], Some(send_by)));
+            std::thread::sleep(Duration::from_millis(5));
+            h.poll();
+            h.t().sent_frames().iter().filter(|fr| fr[0] != M::Int(-1)).count()
+        };
+        assert_eq!(engage("2", Instant::now()), 0);
+        assert_eq!(engage("3", Instant::now() + Duration::from_secs(60)), 1);
+    }
+
+    #[test]
+    fn a_command_as_of_an_earlier_time_keeps_that_stamp_or_is_not_sent() {
+        let mut h = H::new();
+        h.connect();
+        let synced = 9_000_000 + 500;
+        let mut stamps = |cmd: &str, as_of: Option<i64>| {
+            let value = vec!["1".into(), cmd.into(), "x".into()];
+            assert!(match as_of {
+                Some(at) => h.nt.send_cmd_as_of(value, at),
+                None => h.nt.send_cmd(value, None),
+            });
+            h.poll();
+            let frames = h.t().sent_frames();
+            frames.iter().filter(|fr| fr[0] != M::Int(-1)).map(|fr| fr[1].clone()).collect::<Vec<_>>()
+        };
+        let pressed = M::Int(synced - 400_000);
+        assert_eq!(stamps("2", Some(synced - 400_000)), std::slice::from_ref(&pressed));
+        assert_eq!(stamps("3", None), [pressed.clone(), M::Int(synced)]);
+        assert_eq!(stamps("4", Some(synced - 1)).len(), 2, "the server would drop it");
+        assert_eq!(stamps("5", Some(synced)), [pressed, M::Int(synced), M::Int(synced)]);
+    }
+
+    #[test]
+    fn the_newest_command_of_any_dashboard_is_known_until_the_link_is_lost() {
+        let mut h = H::new();
+        h.connect();
+        assert_eq!(h.nt.newest_cmd_us(), None);
+        let announce = json!([{"method": "announce", "params":
+            {"name": "/dash/cmd", "id": 3, "type": "string[]", "properties": {}}}]);
+        h.t().push_messages(announce);
+        let cmd = |ts| f(3, ts, 20, M::Array(vec![M::Str("1".into()), M::Str("2".into()), M::Str("x".into())]));
+        h.t().push_values(&[cmd(9_000_100), cmd(9_000_200)]);
+        h.poll();
+        assert_eq!(h.nt.newest_cmd_us(), Some(9_000_200));
+
+        assert!(h.nt.send_cmd(vec!["1".into(), "3".into(), "x".into()], None));
+        h.poll();
+        h.poll();
+        assert_eq!(h.nt.newest_cmd_us(), Some(9_000_500), "our own");
+
+        h.t().server_close();
+        h.poll();
+        assert_eq!(h.nt.newest_cmd_us(), None, "a restarted robot's clock may be behind");
+    }
+
+    #[test]
     fn read_only_refuses_commands() {
         let mut h = H::new();
         h.connect();
         h.nt.read_only = true;
-        assert!(!h.nt.send_cmd(vec!["1".into()]));
+        assert!(!h.nt.send_cmd(vec!["1".into()], None));
     }
 }

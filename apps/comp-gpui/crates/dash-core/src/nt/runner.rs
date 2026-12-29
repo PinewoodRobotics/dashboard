@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Map;
 
@@ -24,9 +24,16 @@ pub enum Command {
     Reconnect,
     /// Replaces every subscription.
     Subscribe(Vec<SubscriptionGroup>),
-    /// One event value, sent only if connected and never again; a publisher of another type on
-    /// the same topic is replaced.
-    Send { topic: String, type_str: String, value: NtValue },
+    /// One event value, sent only if connected and not past `send_by`, and never again; a
+    /// publisher of another type on the same topic is replaced. `stamp_us` is its server timestamp
+    /// if that is not when it is sent.
+    Send {
+        topic: String,
+        type_str: String,
+        value: NtValue,
+        send_by: Option<Instant>,
+        stamp_us: Option<i64>,
+    },
     Wake,
     Shutdown,
 }
@@ -72,7 +79,8 @@ impl Driver {
                     .map(|g| c.subscribe(g.topics, g.options))
                     .collect();
             }
-            Command::Send { topic, type_str, value } => {
+            Command::Send { send_by: Some(by), .. } if Instant::now() > by => {}
+            Command::Send { topic, type_str, value, stamp_us, .. } => {
                 let uid = match self.pubs.get(&topic) {
                     Some((uid, t)) if *t == type_str => *uid,
                     old => {
@@ -84,7 +92,10 @@ impl Driver {
                         uid
                     }
                 };
-                c.send_once(uid, &value);
+                match stamp_us {
+                    Some(ts) => c.send_once_at(uid, &value, ts),
+                    None => c.send_once(uid, &value),
+                };
             }
             Command::Wake | Command::Shutdown => {}
         }
@@ -186,8 +197,6 @@ fn run(mut driver: Driver, cmd_rx: Receiver<Command>, ev_tx: Sender<Vec<Event>>,
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
 
     #[test]

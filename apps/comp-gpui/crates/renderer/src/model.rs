@@ -18,7 +18,7 @@ use bevy::prelude::{
 };
 use gltf::binary::Glb;
 
-use crate::field_parts::{Cutter, FieldParts};
+use crate::field_parts::{Cutter, FieldPart};
 
 /// The staged Fuel game pieces, hidden in the web minimap too.
 const FUEL_PREFIX: &str = "GE-26900";
@@ -58,7 +58,7 @@ pub struct LoadedModel {
     meshes: Vec<Vec<LoadedPart>>,
     materials: Vec<StandardMaterial>,
     material_names: Vec<Option<String>>,
-    field_parts: Option<FieldParts>,
+    field_parts: Option<Vec<FieldPart>>,
     started: Instant,
     summary: String,
 }
@@ -143,7 +143,7 @@ fn cut_field(
     nodes: &[Node],
     meshes: &[Vec<LoadedPart>],
     materials: &[StandardMaterial],
-) -> FieldParts {
+) -> Vec<FieldPart> {
     let mut cutter = Cutter::default();
     let mut to_field: Vec<Mat4> = Vec::with_capacity(nodes.len());
     for node in nodes {
@@ -221,7 +221,7 @@ pub struct Model {
     nodes: Vec<Node>,
     materials: Vec<Handle<StandardMaterial>>,
     material_names: Vec<Option<String>>,
-    field_parts: Option<FieldParts>,
+    field_parts: Option<Vec<FieldPart>>,
     meshes: Vec<Vec<Part>>,
     started: Instant,
     summary: String,
@@ -324,7 +324,7 @@ impl Model {
     }
 
     /// The field cut up for the heads-up scene, once.
-    pub fn take_field_parts(&mut self) -> Option<FieldParts> {
+    pub fn take_field_parts(&mut self) -> Option<Vec<FieldPart>> {
         self.field_parts.take()
     }
 

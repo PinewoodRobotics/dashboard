@@ -16,14 +16,14 @@ use dash_core::dash::{DashModel, DriveState, Sample};
 use dash_core::playback::StartPoseLevel;
 use gpui_kit::*;
 
-use crate::mock::{MockData, base_autos};
+use crate::mock::{Answers, MockData, base_autos};
 use crate::wake::Signal;
 
 /// A recorded run takes no commands.
 struct NoRobot;
 
 impl CmdSink for NoRobot {
-    fn send_cmd(&mut self, _: Vec<String>) -> bool {
+    fn send_cmd(&mut self, _: Vec<String>, _: Option<std::time::Instant>) -> bool {
         false
     }
 }
@@ -161,7 +161,7 @@ impl Fixture {
     }
 
     fn apply(&self, d: &mut MockData) {
-        d.robot.answers = self.answers;
+        d.robot.answers = if self.answers { Answers::Robot } else { Answers::Nothing };
         if let Some(options) = &self.options {
             d.robot.options = options.clone();
         }
@@ -437,9 +437,11 @@ impl AutoService {
         let inputs = self.data.update(cx, |d, cx| {
             let auto_before = d.dash.auto_selected().map(str::to_owned);
             let acks_before = d.dash.acks().count();
+            let drive_before = d.dash.drive_state();
             d.run_mock_robot();
             if d.dash.auto_selected().map(str::to_owned) != auto_before
                 || d.dash.acks().count() != acks_before
+                || d.dash.drive_state() != drive_before
             {
                 cx.notify();
             }

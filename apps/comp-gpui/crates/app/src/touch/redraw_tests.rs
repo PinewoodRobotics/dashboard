@@ -10,20 +10,22 @@ use dash_core::nt::runner::{Command, Event};
 use gpui_kit::*;
 
 use super::{SettingsPage, TabId, TouchScreen, TouchStart};
+use crate::anim::held::{Held, hold};
 use crate::autos::{self, AutoService};
 use crate::mock::{MockData, Scenario, lost_diagnostics};
 use crate::nt_source::NtLink;
 use crate::theme::TOUCH_DESIGN;
 use crate::updates::Blocker;
 
-struct Rig {
-    cx: TestAppContext,
-    data: Entity<MockData>,
-    touch: WindowHandle<TouchScreen>,
+pub(super) struct Rig {
+    pub cx: TestAppContext,
+    pub data: Entity<MockData>,
+    pub touch: WindowHandle<TouchScreen>,
+    held: Option<Held>,
 }
 
 impl Rig {
-    fn new(scenario: Scenario, tab: Option<TabId>, page: SettingsPage) -> Self {
+    pub fn new(scenario: Scenario, tab: Option<TabId>, page: SettingsPage) -> Self {
         let mut cx = TestAppContext::single();
         let data = cx.update(|cx| {
             gpui_kit::base::init(cx);
@@ -31,6 +33,8 @@ impl Rig {
             crate::input::init(cx);
             let data = cx.new(|_| MockData::new(scenario));
             autos::init(data.clone(), None, cx);
+            let commander = autos::service(cx).read(cx).select.commander().clone();
+            crate::fsd::init(data.clone(), commander, cx);
             data
         });
         let start = TouchStart { tab, settings_page: page, ..Default::default() };
@@ -38,7 +42,7 @@ impl Rig {
             let data = data.clone();
             |_, cx| TouchScreen::new(data, start, cx)
         });
-        let mut rig = Self { cx, data, touch };
+        let mut rig = Self { cx, data, touch, held: None };
         rig.settle();
         rig
     }
@@ -53,24 +57,29 @@ impl Rig {
         ]
     }
 
+    /// From now on its animations move only with [`super::press_tests::wait`].
+    pub fn hold_time(&mut self) {
+        self.held = Some(hold());
+    }
+
     fn settle(&mut self) {
         for _ in 0..5 {
             self.ticks(1);
         }
     }
 
-    fn ticks(&mut self, n: usize) {
+    pub fn ticks(&mut self, n: usize) {
         for _ in 0..n {
             self.cx.executor().advance_clock(Duration::from_millis(20));
             self.cx.run_until_parked();
         }
     }
 
-    fn draws(&mut self) -> usize {
+    pub fn draws(&mut self) -> usize {
         self.touch.update(&mut self.cx, |t, _, _| t.draws).unwrap()
     }
 
-    fn change(&mut self, f: impl FnOnce(&mut MockData)) {
+    pub fn change(&mut self, f: impl FnOnce(&mut MockData)) {
         self.data.update(&mut self.cx, |d, cx| {
             f(d);
             d.refresh_drive();
@@ -79,7 +88,7 @@ impl Rig {
         self.cx.run_until_parked();
     }
 
-    fn drive_around(&mut self, steps: usize) {
+    pub fn drive_around(&mut self, steps: usize) {
         for i in 0..steps {
             self.change(|d| {
                 d.clock.advance_s(0.016);
@@ -97,9 +106,12 @@ impl Rig {
         self.change(f);
         self.ticks(2);
         assert!(self.draws() > before, "{what} is not drawn");
-        let settled = self.draws();
-        self.drive_around(5);
-        assert_eq!(self.draws(), settled, "still drawing after {what}");
+        let open = self.touch.update(&mut self.cx, |t, _, _| t.state.active_tab.is_some());
+        if open.unwrap() {
+            let settled = self.draws();
+            self.drive_around(5);
+            assert_eq!(self.draws(), settled, "still drawing after {what}");
+        }
     }
 
     fn service<R>(&mut self, f: impl FnOnce(&mut AutoService, &mut Context<AutoService>) -> R) -> R {
@@ -109,13 +121,13 @@ impl Rig {
     }
 }
 
-fn at(x: f32, y: f32) -> DashMotion {
+pub(super) fn at(x: f32, y: f32) -> DashMotion {
     DashMotion { x, y, localized: true, ..Default::default() }
 }
 
 #[std::prelude::v1::test]
-fn motion_alone_draws_nothing() {
-    for (tab, mut rig) in Rig::all(Scenario::Teleop) {
+fn motion_alone_draws_nothing_in_an_app() {
+    for (tab, mut rig) in Rig::all(Scenario::Teleop).into_iter().skip(1) {
         let before = rig.draws();
         assert!(before > 0);
         rig.drive_around(60);
@@ -248,7 +260,7 @@ fn the_start_check_follows_the_pose_before_the_match() {
 
 #[std::prelude::v1::test]
 fn the_debug_overlay_draws_every_value_while_it_is_open() {
-    let mut rig = Rig::new(Scenario::Teleop, None, SettingsPage::Connection);
+    let mut rig = Rig::new(Scenario::Teleop, Some(TabId::Howard), SettingsPage::Connection);
     let id = rig.touch.window_id();
     let toggle = |rig: &mut Rig| {
         rig.cx.update(|cx| crate::debug_overlay::toggle(id, cx));
@@ -298,22 +310,25 @@ fn ages_are_drawn_again_while_an_app_shows_them() {
     assert_eq!(rig.draws(), before + 1);
 }
 
-struct Live {
-    rig: Rig,
-    cmds: Receiver<Command>,
-    _events: Sender<Vec<Event>>,
+pub(super) struct Live {
+    pub rig: Rig,
+    pub cmds: Receiver<Command>,
+    pub events: Sender<Vec<Event>>,
 }
 
 impl Live {
-    fn new(tab: Option<TabId>, page: SettingsPage) -> Self {
+    pub fn new(tab: Option<TabId>, page: SettingsPage) -> Self {
         let mut rig = Rig::new(Scenario::PreMatch, tab, page);
         let (tx, cmds) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         events
-            .send(vec![Event::Client(ClientEvent::State {
-                state: nt::State::Ready,
-                previous: nt::State::Syncing,
-            })])
+            .send(vec![
+                Event::Client(ClientEvent::State {
+                    state: nt::State::Ready,
+                    previous: nt::State::Syncing,
+                }),
+                Event::Diagnostics(Box::new(nt::Diagnostics { rtt_us: 2000, ..Default::default() })),
+            ])
             .unwrap();
         let link = NtLink::new(nt::NtService::new(tx, rx));
         link.borrow_mut().pump(0);
@@ -321,7 +336,7 @@ impl Live {
             d.nt_link = Some(link);
             d.put(Sample::Motion(at(2.0, 3.0)));
         });
-        Self { rig, cmds, _events: events }
+        Self { rig, cmds, events }
     }
 
     fn rest(&mut self) {

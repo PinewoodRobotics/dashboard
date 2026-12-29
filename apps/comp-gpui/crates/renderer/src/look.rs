@@ -11,15 +11,16 @@ pub const CARPET_Y: f32 = -0.053;
 /// panels come last, sorted by their real distance.
 pub const DEPTH_SORT_BIAS: f32 = -6.0e4;
 pub const SURFACE_SORT_BIAS: f32 = -5.0e4;
-pub const FOOTPRINT_SORT_BIAS: f32 = -4.0e4;
 pub const PARKED_GROUND_SORT_BIAS: f32 = -3.5e4;
 pub const ROBOT_SHADOW_SORT_BIAS: f32 = -3.0e4;
 pub const OTHERS_HALO_SORT_BIAS: f32 = -2.5e4;
 pub const PATH_SORT_BIAS: f32 = -2.0e4;
 pub const OTHERS_SORT_BIAS: f32 = -1.5e4;
 pub const OTHERS_DEPTH_SORT_BIAS: f32 = -1.4e4;
+/// Barely apart, so that see-through structures come one after the other from far to near, each
+/// with its depth right before its surface.
 pub const GHOST_DEPTH_SORT_BIAS: f32 = -1.0e4;
-pub const GHOST_SURFACE_SORT_BIAS: f32 = -0.5e4;
+pub const GHOST_SURFACE_SORT_BIAS: f32 = GHOST_DEPTH_SORT_BIAS + 0.01;
 pub const GLASS_DEPTH_SORT_BIAS: f32 = -1.0e3;
 
 const FIELD_DARKEST: [u8; 3] = [0x6e, 0x6e, 0x6c];

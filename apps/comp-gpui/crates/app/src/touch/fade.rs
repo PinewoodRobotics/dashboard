@@ -1,5 +1,5 @@
 //! Dock colors from where the app layers are: each app's icon is as green as
-//! its own layer is open, the logo as green as all of them together are not.
+//! its own layer is open.
 
 use gpui_kit::Rgba;
 
@@ -17,11 +17,6 @@ fn open(top: f32) -> f32 {
 pub fn app_open(layers: &[(TabId, f32)], tab: TabId) -> f32 {
     let layer = layers.iter().find(|(t, _)| *t == tab);
     layer.map_or(0.0, |(_, top)| open(*top))
-}
-
-pub fn logo_color(layers: &[(TabId, f32)]) -> Rgba {
-    let apps: f32 = layers.iter().map(|(_, top)| open(*top)).sum();
-    lerp_rgba(WHITE, ACCENT, (1.0 - apps).max(0.0))
 }
 
 /// The opacities of an icon's three drawings, stacked in this order.
@@ -59,39 +54,23 @@ mod tests {
     #[test]
     fn home_and_a_full_app_are_the_ends() {
         assert_eq!(opens(&[]), [0.0, 0.0]);
-        assert_eq!(logo_color(&[]), ACCENT);
         assert_eq!(opens(&[(Auto, 0.0)]), [1.0, 0.0]);
-        assert_eq!(logo_color(&[(Auto, 0.0)]), WHITE);
         assert_eq!(opens(&[(Auto, BELOW)]), [0.0, 0.0]);
-        assert_eq!(logo_color(&[(Auto, BELOW)]), ACCENT);
     }
 
     #[test]
-    fn half_dragged_is_half_green_both_ways() {
+    fn half_dragged_is_half_green() {
         let layers = [(Auto, HALF)];
         let half = lerp_rgba(WHITE, ACCENT, 0.5);
         assert_eq!(icon_fade(app_open(&layers, Auto)).color, half);
-        assert_eq!(logo_color(&layers), half);
     }
 
     #[test]
-    fn switching_apps_trades_the_green_and_keeps_the_logo_white() {
+    fn switching_apps_trades_the_green() {
         for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
             let layers = [(Auto, DOCK_TOP * t), (Howard, DOCK_TOP * (1.0 - t))];
             assert_eq!(opens(&layers), [1.0 - t, t]);
-            assert_eq!(logo_color(&layers), WHITE);
         }
-    }
-
-    #[test]
-    fn a_new_app_while_one_is_closing_takes_over_from_home() {
-        let half = lerp_rgba(WHITE, ACCENT, 0.5);
-        assert_eq!(logo_color(&[(Auto, HALF), (Howard, DOCK_TOP)]), half);
-        let quarter = lerp_rgba(WHITE, ACCENT, 0.25);
-        assert_eq!(
-            logo_color(&[(Auto, DOCK_TOP * 0.75), (Howard, HALF)]),
-            quarter
-        );
     }
 
     #[test]

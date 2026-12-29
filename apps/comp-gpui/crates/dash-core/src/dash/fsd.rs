@@ -1,9 +1,11 @@
 //! The `fsd.*` commands (section 11.4): one tap, one `/dash/cmd` value with a fresh nonce, tracked
 //! until the robot's ack, the 1.5 s timeout or a robot restart. Like `auto.select`, nothing is
-//! queued, resent or applied on the dashboard: the pin and the stance are shown from `/dash/fsd`
-//! ([`DashModel::fsd`]), and a command's status only says whether the robot took it.
+//! applied on the dashboard, and only `fsd.cancel` ever waits, for a moment, or is resent, once: the
+//! pin and the stance are shown from `/dash/fsd` ([`DashModel::fsd`]), and a command's status only
+//! says whether the robot took it.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use super::command::{self, Answer, CmdSink, Commander, NotSent, Sent};
 use super::model::DashModel;
@@ -11,11 +13,26 @@ use super::wire::{self, AckResult, DriveState, HEADING_MRAD_MAX, OFFENSE_MAX};
 
 /// While dragging, the stance goes out at most at 5 Hz (section 11.4, rule 11).
 pub const STANCE_DRAG_INTERVAL_US: i64 = 200_000;
+/// A tap to start self-driving that waited longer than this inside the dashboard is not sent. The
+/// robot counts its 1.0 s for a late command (section 11.4, rule 14) from the sending, so it cannot
+/// see this wait.
+pub const ENGAGE_WITHIN: Duration = Duration::from_millis(500);
+/// An `fsd.cancel` without an answer for this long is sent once more.
+pub const RESEND_CANCEL_US: i64 = 300_000;
+/// An `fsd.cancel` waits at most this long for the robot's values to catch up with the newest
+/// command.
+const CATCH_UP_US: i64 = 300_000;
+/// What the robot reports is certain up to this long before its newest value. Values of different
+/// topics may overtake each other by a robot loop or two, and a cancel must not reach FSD that was
+/// started again without this dashboard having heard of it.
+const OVERTAKEN_US: i64 = 50_000;
 const KEPT: usize = 16;
 const CM_MAX: f64 = 32767.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FsdCommandKind {
+    Engage,
+    Cancel,
     Goto,
     Clear,
     Stance,
@@ -24,6 +41,10 @@ pub enum FsdCommandKind {
 /// A command in wire units: centimetres, milliradians and the stance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FsdCommand {
+    /// Start FSD's own play, as the driver's own engage control does.
+    Engage,
+    /// Hand the robot back to the driver, as one press of the trim wheel does.
+    Cancel,
     /// `heading_mrad: None` lets the robot pick.
     Goto {
         x_cm: i16,
@@ -66,6 +87,8 @@ impl FsdCommand {
 
     pub fn kind(&self) -> FsdCommandKind {
         match self {
+            FsdCommand::Engage => FsdCommandKind::Engage,
+            FsdCommand::Cancel => FsdCommandKind::Cancel,
             FsdCommand::Goto { .. } => FsdCommandKind::Goto,
             FsdCommand::Clear => FsdCommandKind::Clear,
             FsdCommand::Stance { .. } => FsdCommandKind::Stance,
@@ -74,6 +97,8 @@ impl FsdCommand {
 
     pub fn name(&self) -> &'static str {
         match self {
+            FsdCommand::Engage => wire::FSD_ENGAGE,
+            FsdCommand::Cancel => wire::FSD_CANCEL,
             FsdCommand::Goto { .. } => wire::FSD_GOTO,
             FsdCommand::Clear => wire::FSD_CLEAR,
             FsdCommand::Stance { .. } => wire::FSD_STANCE,
@@ -91,7 +116,7 @@ impl FsdCommand {
                 .flatten()
                 .map(|v| v.to_string())
                 .collect(),
-            FsdCommand::Clear => Vec::new(),
+            FsdCommand::Engage | FsdCommand::Cancel | FsdCommand::Clear => Vec::new(),
             FsdCommand::Stance { offense } => vec![offense.to_string()],
         }
     }
@@ -115,7 +140,8 @@ pub enum FsdAvailability {
     NoLink,
     /// No `/dash/hello` on this connection.
     NoContract,
-    /// `FSD_CMD` is clear (a 1.0 robot, or bit 2 without bit 0): hide the FSD controls.
+    /// `FSD_CMD` is clear (a 1.0 robot, or bit 2 without bit 0): hide the FSD controls. For
+    /// `fsd.engage`, `FSD_ENGAGE` is, and for `fsd.cancel`, `FSD_CANCEL`.
     NotSupported,
     /// `FSD_CMD` is set but no `/dash/fsd` arrived on this connection: controls stay hidden.
     NoFsdValue,
@@ -130,13 +156,30 @@ pub enum FsdAvailability {
 /// The dashboard's own rule for each command, from the robot's state (sections 11.2 and 11.4):
 /// a live link, a hello, `FSD_CMD`, a `/dash/fsd` value, and the command's allowed drive states.
 /// `fsd.goto` from HUMAN also needs `localized`. The robot has the final word: the Driver
-/// Station mode, its takeover input and its engage check are not on the wire.
+/// Station mode, its takeover input and its engage check are not on the wire. `fsd.engage` needs
+/// only the live link and `FSD_ENGAGE`: everything else is the robot's to refuse. `fsd.cancel`
+/// needs `FSD_CANCEL` and a link, live or not.
 pub fn availability(m: &DashModel, kind: FsdCommandKind) -> FsdAvailability {
-    if !m.is_live() {
+    let cancel = kind == FsdCommandKind::Cancel;
+    if !(m.is_live() || cancel && m.connected()) {
         return FsdAvailability::NoLink;
     }
     if m.hello().is_none() {
         return FsdAvailability::NoContract;
+    }
+    if cancel {
+        return if m.caps().fsd_cancel {
+            FsdAvailability::Available
+        } else {
+            FsdAvailability::NotSupported
+        };
+    }
+    if kind == FsdCommandKind::Engage {
+        return if m.caps().fsd_engage {
+            FsdAvailability::Available
+        } else {
+            FsdAvailability::NotSupported
+        };
     }
     if !m.caps().fsd_cmd {
         return FsdAvailability::NotSupported;
@@ -147,7 +190,7 @@ pub fn availability(m: &DashModel, kind: FsdCommandKind) -> FsdAvailability {
     let drive = m.drive_state();
     let allowed = match kind {
         FsdCommandKind::Goto => matches!(drive, Some(DriveState::Fsd | DriveState::Human)),
-        FsdCommandKind::Clear => true,
+        FsdCommandKind::Clear | FsdCommandKind::Engage | FsdCommandKind::Cancel => true,
         FsdCommandKind::Stance => !matches!(
             drive,
             None | Some(DriveState::Test | DriveState::Fault | DriveState::Estop)
@@ -215,6 +258,8 @@ pub enum FsdSendError {
     BadArguments,
     /// A stance drag value within `STANCE_DRAG_INTERVAL_US` of the last one.
     TooSoon,
+    /// The tap waited longer than `ENGAGE_WITHIN`.
+    TooLate,
     NotSent(NotSent),
 }
 
@@ -227,6 +272,32 @@ pub struct FsdCommands {
     sent: VecDeque<TrackedCommand>,
     rejected_boot: Option<i64>,
     last_stance_us: Option<i64>,
+    cancel: Option<Cancel>,
+}
+
+/// The newest `fsd.cancel` asked for, if it is known which stretch of FSD it is for.
+#[derive(Clone, Copy, Debug)]
+struct Cancel {
+    asked: Sent,
+    pressed_us: i64,
+    session: u32,
+    /// `None` while it waits to be sent.
+    first: Option<Went>,
+    resent: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Went {
+    at_us: i64,
+    heard_us: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelSent {
+    /// The first one, which waited for the robot's values to catch up with a newer command.
+    Late,
+    /// Once more, for want of an answer.
+    Again,
 }
 
 impl FsdCommands {
@@ -236,14 +307,18 @@ impl FsdCommands {
             sent: VecDeque::new(),
             rejected_boot: None,
             last_stance_us: None,
+            cancel: None,
         }
     }
 
     /// [`availability`] plus this dashboard's own record: a robot that answered 3 to an
-    /// `fsd.*` command this boot is not sent more.
+    /// `fsd.*` command this boot is not sent more, `fsd.engage` and `fsd.cancel` aside.
     pub fn availability(&self, m: &DashModel, kind: FsdCommandKind) -> FsdAvailability {
         match availability(m, kind) {
-            FsdAvailability::Available if m.boot_id() == self.rejected_boot => {
+            FsdAvailability::Available
+                if !matches!(kind, FsdCommandKind::Engage | FsdCommandKind::Cancel)
+                    && m.boot_id() == self.rejected_boot =>
+            {
                 FsdAvailability::RobotRejects
             }
             a => a,
@@ -253,6 +328,108 @@ impl FsdCommands {
     /// "FSD available now": a tap on the field map may send `fsd.goto`.
     pub fn available(&self, m: &DashModel) -> bool {
         self.availability(m, FsdCommandKind::Goto) == FsdAvailability::Available
+    }
+
+    /// Start FSD's own play, asked for at `tapped`. While FSD drives already the robot answers 0
+    /// and changes nothing.
+    pub fn fsd_engage(
+        &mut self,
+        sink: &mut dyn CmdSink,
+        m: &DashModel,
+        tapped: Instant,
+        now_us: i64,
+    ) -> Result<i64, FsdSendError> {
+        let send_by = tapped + ENGAGE_WITHIN;
+        if Instant::now() > send_by {
+            return Err(FsdSendError::TooLate);
+        }
+        self.send(sink, m, FsdCommand::Engage, now_us, Some(send_by))
+    }
+
+    /// End FSD, asked for by a finger that went down at `pressed_us` on the robot's clock. The
+    /// command counts as sent then, so the robot refuses it if FSD has started again since,
+    /// whether or not this dashboard has heard of that. `running` is the
+    /// [`DashModel::fsd_session`] known to have run at the press.
+    ///
+    /// NT drops a value older than the topic's newest without a word, so behind a newer command
+    /// this one counts as sent with that. If `running` is not certain to have lasted until then it
+    /// is not sent yet, but by [`Self::send_due_cancel`].
+    pub fn fsd_cancel(
+        &mut self,
+        sink: &mut dyn CmdSink,
+        m: &DashModel,
+        pressed_us: i64,
+        running: Option<u32>,
+        now_us: i64,
+    ) -> Result<i64, FsdSendError> {
+        self.check(m, FsdCommandKind::Cancel)?;
+        let asked = self.commander.prepare(m, now_us).map_err(FsdSendError::NotSent)?;
+        let known = running.zip(m.heard_server_us());
+        let newest_us = sink.newest_cmd_us().unwrap_or(pressed_us);
+        let stamp_us = match known {
+            Some((session, heard_us)) if newest_us > pressed_us => {
+                let certain = m.fsd_session() == Some(session) && newest_us <= heard_us - OVERTAKEN_US;
+                certain.then_some(newest_us)
+            }
+            _ => Some(pressed_us),
+        };
+        if let Some(stamp_us) = stamp_us {
+            command::send_as_of(sink, &asked, wire::FSD_CANCEL, stamp_us).map_err(FsdSendError::NotSent)?;
+        }
+        self.cancel = known.map(|(session, heard_us)| Cancel {
+            asked,
+            pressed_us,
+            session,
+            first: stamp_us.map(|_| Went { at_us: now_us, heard_us }),
+            resent: None,
+        });
+        Ok(self.track(FsdCommand::Cancel, asked))
+    }
+
+    /// Sends the last `fsd.cancel` if it still waits and can go now, or once more if the robot has
+    /// gone on for `RESEND_CANCEL_US` without answering it: a command of another dashboard may have
+    /// overtaken it. Either only into the stretch of FSD that ran at the press. The second has a
+    /// nonce of its own, but [`Self::status`] of the first speaks for both.
+    pub fn send_due_cancel(&mut self, sink: &mut dyn CmdSink, m: &DashModel, now_us: i64) -> Option<CancelSent> {
+        let stamp_us = self.cancel_due(m, sink.newest_cmd_us(), now_us)?;
+        let (cancel, heard_us) = self.cancel.zip(m.heard_server_us())?;
+        self.check(m, FsdCommandKind::Cancel).ok()?;
+        if cancel.first.is_none() {
+            command::send_as_of(sink, &cancel.asked, wire::FSD_CANCEL, stamp_us).ok()?;
+            self.cancel.as_mut()?.first = Some(Went { at_us: now_us, heard_us });
+            return Some(CancelSent::Late);
+        }
+        let again = self.commander.prepare(m, now_us).ok()?;
+        command::send_as_of(sink, &again, wire::FSD_CANCEL, stamp_us).ok()?;
+        self.cancel.as_mut()?.resent = Some(self.track(FsdCommand::Cancel, again));
+        Some(CancelSent::Again)
+    }
+
+    /// The timestamp with which [`Self::send_due_cancel`] would send now, if it would. `newest_us` is
+    /// [`CmdSink::newest_cmd_us`].
+    pub fn cancel_due(&self, m: &DashModel, newest_us: Option<i64>, now_us: i64) -> Option<i64> {
+        let (cancel, heard_us) = self.cancel.zip(m.heard_server_us())?;
+        let open = cancel.resent.is_none()
+            && self.get(cancel.asked.nonce)?.status == CommandStatus::Pending
+            && m.is_live()
+            && m.fsd_session() == Some(cancel.session);
+        if !open {
+            return None;
+        }
+        let certain_us = heard_us - OVERTAKEN_US;
+        let (from_us, due_us) = match cancel.first {
+            None => (cancel.pressed_us, cancel.asked.at_us),
+            Some(first) if heard_us - first.heard_us < RESEND_CANCEL_US => return None,
+            Some(first) => (certain_us, first.at_us + RESEND_CANCEL_US),
+        };
+        let stamp_us = newest_us.map_or(from_us, |newest| newest.max(from_us));
+        let waited = now_us - due_us;
+        (waited >= 0 && (stamp_us <= certain_us.max(from_us) || waited >= CATCH_UP_US)).then_some(stamp_us)
+    }
+
+    /// Whether the last `fsd.cancel` still waits to be sent.
+    pub fn cancel_waits(&self) -> bool {
+        self.cancel.is_some_and(|c| c.first.is_none())
     }
 
     /// Go to a blue-origin point in metres, with an optional heading in radians. From HUMAN this
@@ -268,7 +445,7 @@ impl FsdCommands {
         now_us: i64,
     ) -> Result<i64, FsdSendError> {
         let cmd = FsdCommand::goto_m(x_m, y_m, heading_rad).ok_or(FsdSendError::BadArguments)?;
-        self.send(sink, m, cmd, now_us)
+        self.send(sink, m, cmd, now_us, None)
     }
 
     pub fn fsd_clear(
@@ -277,7 +454,7 @@ impl FsdCommands {
         m: &DashModel,
         now_us: i64,
     ) -> Result<i64, FsdSendError> {
-        self.send(sink, m, FsdCommand::Clear, now_us)
+        self.send(sink, m, FsdCommand::Clear, now_us, None)
     }
 
     /// A stance value while dragging: refused with `TooSoon` within `STANCE_DRAG_INTERVAL_US`
@@ -308,7 +485,7 @@ impl FsdCommands {
         if !(-OFFENSE_MAX..=OFFENSE_MAX).contains(&offense) {
             return Err(FsdSendError::BadArguments);
         }
-        let nonce = self.send(sink, m, FsdCommand::Stance { offense }, now_us)?;
+        let nonce = self.send(sink, m, FsdCommand::Stance { offense }, now_us, None)?;
         self.last_stance_us = Some(now_us);
         Ok(nonce)
     }
@@ -319,30 +496,35 @@ impl FsdCommands {
         m: &DashModel,
         cmd: FsdCommand,
         now_us: i64,
+        send_by: Option<Instant>,
     ) -> Result<i64, FsdSendError> {
-        match self.availability(m, cmd.kind()) {
-            FsdAvailability::Available => {}
-            a => return Err(FsdSendError::Unavailable(a)),
-        }
-        let Sent {
-            nonce,
-            boot_id,
-            at_us,
-        } = self
+        self.check(m, cmd.kind())?;
+        let sent = self
             .commander
-            .send(sink, m, cmd.name(), &cmd.args(), now_us)
+            .send(sink, m, cmd.name(), &cmd.args(), now_us, send_by)
             .map_err(FsdSendError::NotSent)?;
+        Ok(self.track(cmd, sent))
+    }
+
+    fn check(&self, m: &DashModel, kind: FsdCommandKind) -> Result<(), FsdSendError> {
+        match self.availability(m, kind) {
+            FsdAvailability::Available => Ok(()),
+            a => Err(FsdSendError::Unavailable(a)),
+        }
+    }
+
+    fn track(&mut self, command: FsdCommand, sent: Sent) -> i64 {
         self.sent.push_back(TrackedCommand {
-            command: cmd,
-            nonce,
-            boot_id,
-            sent_at_us: at_us,
+            command,
+            nonce: sent.nonce,
+            boot_id: sent.boot_id,
+            sent_at_us: sent.at_us,
             status: CommandStatus::Pending,
         });
         if self.sent.len() > KEPT {
             self.sent.pop_front();
         }
-        Ok(nonce)
+        sent.nonce
     }
 
     /// Settles pending commands from the model's acks, its `boot_id` and the timeout.
@@ -358,7 +540,9 @@ impl FsdCommands {
                 at_us: t.sent_at_us,
             };
             t.status = CommandStatus::of(command::answer(&sent, m, now_us));
-            if t.status == CommandStatus::Refused(AckResult::UnknownCommand) {
+            if t.status == CommandStatus::Refused(AckResult::UnknownCommand)
+                && !matches!(t.command, FsdCommand::Engage | FsdCommand::Cancel)
+            {
                 self.rejected_boot = Some(t.boot_id);
             }
         }
@@ -369,7 +553,15 @@ impl FsdCommands {
     }
 
     pub fn status(&self, nonce: i64) -> Option<CommandStatus> {
-        self.get(nonce).map(|t| t.status)
+        use CommandStatus::{Applied, Pending};
+        let first = self.get(nonce)?.status;
+        let resent = self.cancel.filter(|c| c.asked.nonce == nonce).and_then(|c| c.resent);
+        Some(match (first, resent.and_then(|n| self.get(n)).map(|t| t.status)) {
+            (_, None) => first,
+            (Applied, _) | (_, Some(Applied)) => Applied,
+            (Pending, _) | (_, Some(Pending)) => Pending,
+            (_, Some(second)) => second,
+        })
     }
 
     /// The last command of a kind, for the control that sent it.
@@ -394,12 +586,23 @@ mod tests {
     #[derive(Default)]
     struct Wire {
         sent: Vec<Vec<String>>,
+        stamps: Vec<i64>,
+        newest: Option<i64>,
     }
 
     impl CmdSink for Wire {
-        fn send_cmd(&mut self, value: Vec<String>) -> bool {
+        fn send_cmd(&mut self, value: Vec<String>, _: Option<Instant>) -> bool {
             self.sent.push(value);
             true
+        }
+
+        fn send_cmd_as_of(&mut self, value: Vec<String>, stamp_us: i64) -> bool {
+            self.stamps.push(stamp_us);
+            self.send_cmd(value, None)
+        }
+
+        fn newest_cmd_us(&self) -> Option<i64> {
+            self.newest
         }
     }
 
@@ -650,6 +853,378 @@ mod tests {
         m.apply(Sample::Motion(DashMotion::default()), 0);
         m.apply(Sample::Fsd(DashFsd::START), 0);
         assert!(c.available(&m), "a new boot gets a new chance");
+    }
+
+    const ENGAGE: i64 = wire::CAP_FSD | wire::CAP_FSD_CMD | wire::CAP_FSD_ENGAGE;
+
+    #[test]
+    fn an_engage_is_one_value_without_arguments() {
+        let m = robot(ENGAGE, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(87));
+        assert_eq!(c.fsd_engage(&mut wire, &m, Instant::now(), 0), Ok(88));
+        assert_eq!(c.fsd_engage(&mut wire, &m, Instant::now(), 0), Ok(89));
+        assert_eq!(
+            wire.sent,
+            [
+                ["731204", "88", "fsd.engage"],
+                ["731204", "89", "fsd.engage"]
+            ]
+        );
+        for now in [0, 1_000_000, ACK_TIMEOUT_US, 60_000_000] {
+            c.update(&m, now);
+        }
+        assert_eq!(wire.sent.len(), 2, "never again by itself");
+    }
+
+    #[test]
+    fn an_engage_tapped_too_long_ago_is_not_sent() {
+        let m = robot(ENGAGE, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+        for ms in [600, 1100, 60_000] {
+            assert_eq!(c.fsd_engage(&mut wire, &m, ago(ms), 0), Err(FsdSendError::TooLate));
+        }
+        assert!(wire.sent.is_empty());
+        assert!(c.fsd_engage(&mut wire, &m, ago(200), 0).is_ok());
+        assert_eq!(wire.sent.len(), 1);
+    }
+
+    #[test]
+    fn an_engage_needs_only_a_live_link_and_its_capability() {
+        use FsdAvailability as A;
+        let engage = |m: &DashModel| availability(m, FsdCommandKind::Engage);
+        for d in [
+            DriveState::Parked,
+            DriveState::Hold,
+            DriveState::Human,
+            DriveState::Auto,
+            DriveState::Fsd,
+            DriveState::Test,
+            DriveState::Fault,
+            DriveState::Estop,
+        ] {
+            assert_eq!(engage(&robot(ENGAGE, d, false)), A::Available, "{d:?}");
+        }
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        for caps in [0, 1, 31, 32, 33, 36] {
+            let m = robot(caps, DriveState::Human, true);
+            assert_eq!(
+                c.fsd_engage(&mut wire, &m, Instant::now(), 0),
+                Err(FsdSendError::Unavailable(A::NotSupported)),
+                "caps {caps}"
+            );
+        }
+        let mut m = robot(ENGAGE, DriveState::Human, true);
+        m.step(1_000_000);
+        assert_eq!(engage(&m), A::NoLink, "stale");
+        m.set_connected(false);
+        assert_eq!(engage(&m), A::NoLink);
+        m.set_connected(true);
+        assert_eq!(
+            c.fsd_engage(&mut wire, &m, Instant::now(), 0),
+            Err(FsdSendError::Unavailable(A::NoLink))
+        );
+        m.apply(hello(731204, ENGAGE), 1_000_000);
+        m.apply(Sample::Motion(DashMotion::default()), 1_000_000);
+        assert_eq!(engage(&m), A::Available, "no /dash/fsd value yet");
+        assert!(wire.sent.is_empty(), "nothing was kept for later");
+    }
+
+    #[test]
+    fn a_refused_engage_says_why_and_blocks_nothing() {
+        let mut m = robot(63, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        for code in 1..=7 {
+            let n = c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
+            ack(&mut m, n, code);
+            c.update(&m, 0);
+            assert_eq!(c.status(n).unwrap().ack_code(), Some(code));
+        }
+        assert!(c.available(&m), "a 3 to fsd.engage says nothing of the others");
+        let clear = c.fsd_clear(&mut wire, &m, 0).unwrap();
+        ack(&mut m, clear, 3);
+        c.update(&m, 0);
+        assert!(!c.available(&m));
+        assert!(c.fsd_engage(&mut wire, &m, Instant::now(), 0).is_ok());
+    }
+
+    const CANCEL: i64 = ENGAGE | wire::CAP_FSD_CANCEL;
+
+    /// The robot goes on in `drive` up to `now`, on both clocks.
+    fn go_on(m: &mut DashModel, drive: Option<DriveState>, now: i64) {
+        m.step(now);
+        if let Some(d) = drive {
+            m.apply(Sample::State(DashState { drive: Drive::Known(d), is_red: None }), now);
+        }
+        m.apply(Sample::Motion(DashMotion::default()), now);
+    }
+
+    /// A cancel pressed at 1.0 s and sent at 1.1 s.
+    fn cancelled() -> (DashModel, Wire, FsdCommands, i64) {
+        let mut m = robot(CANCEL, DriveState::Fsd, true);
+        go_on(&mut m, None, 1_100_000);
+        let (mut wire, mut c) = (Wire::default(), FsdCommands::new(Commander::new(87)));
+        let nonce = c.fsd_cancel(&mut wire, &m, 1_000_000, m.fsd_session(), 1_100_000).unwrap();
+        (m, wire, c, nonce)
+    }
+
+    #[test]
+    fn a_cancel_is_one_value_as_of_the_press() {
+        let (_, wire, _, nonce) = cancelled();
+        assert_eq!(nonce, 88);
+        assert_eq!(wire.sent, [["731204", "88", "fsd.cancel"]]);
+        assert_eq!(wire.stamps, [1_000_000]);
+    }
+
+    #[test]
+    fn a_cancel_needs_only_a_link_and_its_capability() {
+        use FsdAvailability as A;
+        let cancel = |m: &DashModel| availability(m, FsdCommandKind::Cancel);
+        for caps in [0, 1, 63, 64, 65, 68] {
+            assert_eq!(cancel(&robot(caps, DriveState::Fsd, true)), A::NotSupported, "caps {caps}");
+        }
+        let mut m = robot(CANCEL, DriveState::Fsd, false);
+        assert_eq!(cancel(&m), A::Available);
+        m.step(5_000_000);
+        assert!(!m.is_live());
+        let (mut wire, mut c) = (Wire::default(), FsdCommands::new(Commander::new(0)));
+        assert!(c.fsd_cancel(&mut wire, &m, 0, None, 5_000_000).is_ok(), "stale after a hang");
+        m.set_connected(false);
+        assert_eq!(c.fsd_cancel(&mut wire, &m, 0, None, 5_000_000), Err(FsdSendError::Unavailable(A::NoLink)));
+        assert_eq!(wire.sent.len(), 1);
+    }
+
+    #[test]
+    fn an_unanswered_cancel_is_resent_once_as_of_the_same_stretch_of_fsd() {
+        let (mut m, mut wire, mut c, nonce) = cancelled();
+        let mut resent = Vec::new();
+        for now in (1_120_000..4_000_000).step_by(20_000) {
+            go_on(&mut m, None, now);
+            c.update(&m, now);
+            resent.extend(c.send_due_cancel(&mut wire, &m, now).map(|n| (n, now)));
+        }
+        assert_eq!(resent, [(CancelSent::Again, 1_400_000)]);
+        assert_eq!(wire.sent[1], ["731204", "89", "fsd.cancel"]);
+        assert_eq!((wire.sent.len(), wire.stamps[1]), (2, 1_350_000));
+        assert_eq!(c.status(nonce), Some(CommandStatus::NoAnswer));
+    }
+
+    #[test]
+    fn the_first_cancel_speaks_for_both() {
+        use CommandStatus::{Applied, Pending, Refused};
+        for (first, second, status) in [
+            (None, Some(0), Applied),
+            (Some(0), None, Applied),
+            (None, Some(1), Pending),
+            (Some(1), Some(1), Refused(AckResult::NotAllowed)),
+        ] {
+            let (mut m, mut wire, mut c, nonce) = cancelled();
+            go_on(&mut m, None, 1_400_000);
+            c.update(&m, 1_400_000);
+            assert_eq!(c.send_due_cancel(&mut wire, &m, 1_400_000), Some(CancelSent::Again));
+            let again = nonce + 1;
+            for (nonce, code) in [(nonce, first), (again, second)] {
+                code.into_iter().for_each(|code| ack(&mut m, nonce, code));
+            }
+            c.update(&m, 1_500_000);
+            assert_eq!(c.status(nonce), Some(status), "{first:?} {second:?}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_is_not_resent_into_anything_but_the_same_stretch_of_fsd() {
+        use DriveState::{Fsd, Human};
+        type Meanwhile = fn(&mut DashModel, i64);
+        let meanwhile: [(&str, Meanwhile); 6] = [
+            ("ended", |m, _| go_on(m, Some(Human), 1_200_000)),
+            ("ended and started again", |m, _| {
+                go_on(m, Some(Human), 1_200_000);
+                go_on(m, Some(Fsd), 1_250_000);
+            }),
+            ("reconnected", |m, _| {
+                m.set_connected(false);
+                m.set_connected(true);
+                m.apply(hello(731204, CANCEL), 1_200_000);
+                go_on(m, Some(Fsd), 1_250_000);
+            }),
+            ("answered", |m, nonce| ack(m, nonce, 0)),
+            ("refused", |m, nonce| ack(m, nonce, 1)),
+            ("disconnected", |m, _| m.set_connected(false)),
+        ];
+        for (what, happens) in meanwhile {
+            let (mut m, mut wire, mut c, nonce) = cancelled();
+            happens(&mut m, nonce);
+            for now in (1_300_000..3_000_000).step_by(20_000) {
+                go_on(&mut m, None, now);
+                c.update(&m, now);
+                assert_eq!(c.send_due_cancel(&mut wire, &m, now), None, "{what}");
+            }
+            assert_eq!(wire.sent.len(), 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_pressed_before_this_stretch_of_fsd_is_not_resent() {
+        let (mut m, mut wire, mut c, _) = cancelled();
+        c.fsd_cancel(&mut wire, &m, 1_000_000, None, 1_100_000).unwrap();
+        for now in (1_120_000..3_000_000).step_by(20_000) {
+            go_on(&mut m, None, now);
+            c.update(&m, now);
+            assert_eq!(c.send_due_cancel(&mut wire, &m, now), None);
+        }
+    }
+
+    #[test]
+    fn a_silent_robot_is_not_sent_the_cancel_again_before_it_is_heard() {
+        let (mut m, mut wire, mut c, _) = cancelled();
+        m.step(1_450_000);
+        assert!(m.is_live());
+        assert_eq!(c.send_due_cancel(&mut wire, &m, 1_450_000), None);
+        go_on(&mut m, None, 1_500_000);
+        assert!(c.send_due_cancel(&mut wire, &m, 1_500_000).is_some());
+    }
+
+    /// A cancel pressed at 1.0 s and lifted at 1.6 s, after another command stamped `newest`, with
+    /// the robot heard last at 1.6 s.
+    fn cancelled_behind(newest: i64) -> (DashModel, Wire, FsdCommands, i64) {
+        let mut m = robot(CANCEL, DriveState::Fsd, true);
+        go_on(&mut m, None, 1_600_000);
+        let (mut wire, mut c) = (Wire { newest: Some(newest), ..Wire::default() }, FsdCommands::new(Commander::new(87)));
+        let nonce = c.fsd_cancel(&mut wire, &m, 1_000_000, m.fsd_session(), 1_600_000).unwrap();
+        (m, wire, c, nonce)
+    }
+
+    /// When and as of when a waiting cancel goes out, with the robot going on in FSD.
+    fn sent_later(m: &mut DashModel, wire: &mut Wire, c: &mut FsdCommands) -> Vec<(CancelSent, i64, i64)> {
+        let mut sent = Vec::new();
+        for now in (1_620_000..4_000_000).step_by(20_000) {
+            go_on(m, None, now);
+            c.update(m, now);
+            sent.extend(c.send_due_cancel(wire, m, now).map(|s| (s, now, *wire.stamps.last().unwrap())));
+        }
+        sent
+    }
+
+    #[test]
+    fn a_cancel_behind_a_newer_command_counts_as_sent_with_it() {
+        for (newest, stamp) in [(900_000, 1_000_000), (1_300_000, 1_300_000), (1_550_000, 1_550_000)] {
+            let (_, wire, c, _) = cancelled_behind(newest);
+            assert_eq!(wire.stamps, [stamp]);
+            assert!(!c.cancel_waits());
+        }
+    }
+
+    #[test]
+    fn a_cancel_waits_until_the_robot_is_heard_past_the_newest_command() {
+        let (mut m, mut wire, mut c, nonce) = cancelled_behind(1_590_000);
+        assert!(wire.sent.is_empty() && c.cancel_waits());
+        assert_eq!(c.status(nonce), Some(CommandStatus::Pending));
+        let sent = sent_later(&mut m, &mut wire, &mut c);
+        assert_eq!(sent, [(CancelSent::Late, 1_640_000, 1_590_000), (CancelSent::Again, 1_940_000, 1_890_000)]);
+        assert_eq!(wire.sent, [["731204", "88", "fsd.cancel"], ["731204", "89", "fsd.cancel"]]);
+    }
+
+    #[test]
+    fn a_cancel_waits_no_longer_than_that_behind_a_clock_that_runs_ahead() {
+        let (mut m, mut wire, mut c, _) = cancelled_behind(60_000_000);
+        let sent = sent_later(&mut m, &mut wire, &mut c);
+        assert_eq!(sent, [(CancelSent::Late, 1_900_000, 60_000_000), (CancelSent::Again, 2_500_000, 60_000_000)]);
+    }
+
+    #[test]
+    fn a_resent_cancel_is_no_older_than_the_newest_command() {
+        let (mut m, mut wire, mut c, _) = cancelled();
+        go_on(&mut m, None, 1_400_000);
+        wire.newest = Some(1_390_000);
+        assert_eq!(c.send_due_cancel(&mut wire, &m, 1_400_000), None);
+        go_on(&mut m, None, 1_440_000);
+        assert_eq!(c.send_due_cancel(&mut wire, &m, 1_440_000), Some(CancelSent::Again));
+        assert_eq!(wire.stamps, [1_000_000, 1_390_000]);
+    }
+
+    #[test]
+    fn a_waiting_cancel_never_reaches_another_stretch_of_fsd() {
+        use DriveState::{Fsd, Human};
+        type Meanwhile = fn(&mut DashModel);
+        let meanwhile: [Meanwhile; 3] = [
+            |m| go_on(m, Some(Human), 1_610_000),
+            |m| {
+                go_on(m, Some(Human), 1_605_000);
+                go_on(m, Some(Fsd), 1_610_000);
+            },
+            |m| {
+                m.set_connected(false);
+                m.set_connected(true);
+                m.apply(hello(731204, CANCEL), 1_610_000);
+                go_on(m, Some(Fsd), 1_610_000);
+            },
+        ];
+        for happens in meanwhile {
+            let (mut m, mut wire, mut c, nonce) = cancelled_behind(1_590_000);
+            happens(&mut m);
+            assert_eq!(sent_later(&mut m, &mut wire, &mut c), []);
+            assert!(wire.sent.is_empty());
+            assert_eq!(c.status(nonce), Some(CommandStatus::NoAnswer));
+        }
+    }
+
+    #[test]
+    fn a_cancel_for_an_unknown_or_ended_stretch_of_fsd_is_never_raised() {
+        let mut m = robot(CANCEL, DriveState::Fsd, true);
+        let before = m.fsd_session();
+        go_on(&mut m, Some(DriveState::Human), 1_200_000);
+        go_on(&mut m, Some(DriveState::Fsd), 1_300_000);
+        go_on(&mut m, None, 1_600_000);
+        for (running, stamps) in [(None, &[1_000_000][..]), (before, &[])] {
+            let mut wire = Wire { newest: Some(1_250_000), ..Wire::default() };
+            let mut c = FsdCommands::new(Commander::new(0));
+            c.fsd_cancel(&mut wire, &m, 1_000_000, running, 1_600_000).unwrap();
+            assert_eq!(sent_later(&mut m.clone(), &mut wire, &mut c), []);
+            assert_eq!(wire.stamps, stamps);
+        }
+    }
+
+    #[test]
+    fn an_engage_is_never_resent() {
+        let mut m = robot(CANCEL, DriveState::Human, true);
+        let (mut wire, mut c) = (Wire::default(), FsdCommands::new(Commander::new(0)));
+        c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
+        for now in (0..3_000_000).step_by(20_000) {
+            go_on(&mut m, Some(DriveState::Fsd), now);
+            c.update(&m, now);
+            assert_eq!(c.send_due_cancel(&mut wire, &m, now), None);
+        }
+        assert_eq!(wire.sent.len(), 1);
+    }
+
+    #[test]
+    fn the_last_ack_repeated_after_a_reconnect_answers_only_its_own_command() {
+        let mut m = robot(ENGAGE, DriveState::Human, true);
+        let mut wire = Wire::default();
+        let mut c = FsdCommands::new(Commander::new(0));
+        let old = c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
+        ack(&mut m, old, 0);
+        c.update(&m, 0);
+        m.set_connected(false);
+        m.set_connected(true);
+        m.apply(hello(731204, ENGAGE), 0);
+        m.apply(Sample::Motion(DashMotion::default()), 0);
+        let new = c.fsd_engage(&mut wire, &m, Instant::now(), 0).unwrap();
+        ack(&mut m, old, 0);
+        c.update(&m, 0);
+        assert_eq!(c.status(new), Some(CommandStatus::Pending));
+        ack(&mut m, new, 1);
+        ack(&mut m, old, 0);
+        c.update(&m, 0);
+        assert_eq!(
+            c.status(new),
+            Some(CommandStatus::Refused(AckResult::NotAllowed))
+        );
+        assert_eq!(wire.sent.len(), 2);
     }
 
     #[test]
