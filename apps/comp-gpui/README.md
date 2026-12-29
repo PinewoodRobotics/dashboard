@@ -72,9 +72,10 @@ started again; if it or the models are missing, only the log says so and the res
   while it drives itself (AUTO, FSD). In HUMAN and the other enabled states a change of state
   plays out at 30 Hz from the tick it happens, without the stick and button highlights, and then
   only the still look goes out, every 500 ms, so the LED traffic costs the driver's input almost
-  nothing. Entering HUMAN (enabling, a takeover, AUTO to teleop) sends green in a 0.6 s wave
-  from where the stick is pushed, or else the side in front of the driver, across the base and
-  up the grip, with the old look going dark just ahead of it. A held drive state does not count
+  nothing. Every change of look is one circle growing over 0.48 s from the base point nearest the
+  driver, up both sides of the ring, the keys and the grip together: white runs at its edge, then
+  a dark gap, then the new look. Going dark is the same circle shrinking, FAULT grows in 0.3 s and
+  ESTOP is red at once. A change undone midway turns the circle round where it is. A held drive state does not count
   as enabled once the link is down (at once for no link, after the 1 s grace for a stale one):
   the waiting spinner goes out at 30 Hz, and the connect sequence plays when the link is back.
   The rates are in
