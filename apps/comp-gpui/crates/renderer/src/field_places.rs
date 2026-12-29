@@ -12,7 +12,7 @@ const BUMP_STARTS_M: f32 = 0.594;
 const HUB_SIDE_M: f32 = 0.5975;
 const BUMP_TOP_M: f32 = 0.17;
 /// Where the skin of the bump ends at the trench. The frame under it reaches on into the trench.
-pub const BUMP_ENDS_M: f32 = 2.4505;
+const BUMP_ENDS_M: f32 = 2.4505;
 /// No triangle of that frame has its center nearer to the hub than this.
 const NEAR_TRENCH_M: f32 = 2.0;
 /// The wall of the driver stations and all that is fixed to it begins here.

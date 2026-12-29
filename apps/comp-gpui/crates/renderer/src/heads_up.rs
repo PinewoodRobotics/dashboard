@@ -30,6 +30,8 @@ const FAR_FROM_M: f32 = 2.5;
 const NEAR_FROM_M: f32 = 2.2;
 /// Of the bumper, until a model with one is loaded, also in the model's frame.
 const BUMPER_BOUNDS: (Vec3, Vec3) = (Vec3::new(-0.44, -0.44, -0.04), Vec3::new(0.44, 0.44, 0.09));
+/// How thick the bumper is around the rest of the robot.
+const BUMPER_M: f32 = 0.09;
 /// The robot's outline is drawn this far inside the edges of its bumper, at the top, so that it
 /// stays off whatever the robot touches.
 const OUTLINE_INSET_M: f32 = 0.02;
@@ -158,6 +160,7 @@ impl HeadsUp {
         let raised = stance.height as f32;
         let eye = stage::vec3(view.position);
         let bounds = self.bounds.unwrap_or(ROBOT_BOUNDS);
+        let bumper = self.bumper.unwrap_or(BUMPER_BOUNDS);
         let drawn = shown
             .filter(|_| driving > 0.0 && view.robot.is_some())
             .map(|robot| {
@@ -168,12 +171,12 @@ impl HeadsUp {
             });
         let sight = drawn.map(|(body, yaw)| Sight {
             eye,
-            robot: robot_box(bounds, body, yaw),
+            robot: robot_boxes(bounds, bumper, body, yaw),
         });
-        let bumper = self.bumper.unwrap_or(BUMPER_BOUNDS);
         let outline = drawn.map(|(body, _)| outline(bumper, body, driving * opacity));
         let standing = shown.map(|robot| on_field(robot.x, robot.y, 0.0));
         self.field.show(
+            dt,
             driving,
             standing,
             opacity,
@@ -252,14 +255,24 @@ fn cad_z_up(v: Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
-/// The box of a robot model with `bounds` in `body`, the robot as it is drawn, turned by `yaw`.
-/// It stays upright where the robot leans.
-fn robot_box((low, high): (Vec3, Vec3), body: Transform, yaw: f32) -> RobotBox {
-    RobotBox {
+/// The boxes of a robot model's bumper and of what stands inside it, in `body`, the robot as it is
+/// drawn, turned by `yaw`. They stay upright where the robot leans.
+fn robot_boxes(
+    bounds: (Vec3, Vec3),
+    bumper: (Vec3, Vec3),
+    body: Transform,
+    yaw: f32,
+) -> [RobotBox; 2] {
+    let inside = Vec3::new(BUMPER_M, BUMPER_M, 0.0);
+    let inner = (
+        (bumper.0 + inside).with_z(bounds.0.z),
+        (bumper.1 - inside).with_z(bounds.1.z),
+    );
+    [bumper, inner].map(|(low, high)| RobotBox {
         middle: body.transform_point(cad_z_up(low.midpoint(high))),
         half: cad_z_up((high - low) / 2.0).abs(),
         yaw,
-    }
+    })
 }
 
 fn outline((low, high): (Vec3, Vec3), body: Transform, opacity: f32) -> Outline {
@@ -337,9 +350,8 @@ fn rig_input(drive: &DriveState) -> RigInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field_parts::bodies_of;
-    use crate::field_places::Kind;
-    use crate::sight::{Block, Obstacle, Presence};
+    use crate::cover::{Cover, tests::sides};
+    use crate::sight::{Lookout, Obstacle};
 
     const FRAME_S: f64 = 1.0 / 60.0;
     const CALGAMES_BOUNDS: (Vec3, Vec3) = (
@@ -392,7 +404,7 @@ mod tests {
         let yaw = frame::yaw(robot.heading) as f32;
         Sight {
             eye: stage::vec3(view.position),
-            robot: robot_box(CALGAMES_BOUNDS, body, yaw),
+            robot: robot_boxes(CALGAMES_BOUNDS, BUMPER_BOUNDS, body, yaw),
         }
     }
 
@@ -422,177 +434,60 @@ mod tests {
         }
     }
 
-    fn obstacle(kind: Kind, low: Vec3, high: Vec3) -> Obstacle {
-        let on_carpet = |(low, high): (Vec3, Vec3)| Block {
-            low: low + Vec3::Y * CARPET_Y,
-            high: high + Vec3::Y * CARPET_Y,
-        };
-        Obstacle {
-            bounds: on_carpet((low, high)),
-            bodies: bodies_of(kind, low, high)
-                .into_iter()
-                .map(on_carpet)
-                .collect(),
-            stays_whole: kind == Kind::Trench,
-        }
-    }
-
     const BLUE_HUB_X: f64 = 4.625;
-    const RED_HUB_X: f64 = 11.915;
+    const HUB_BODY: (Vec3, Vec3) = (Vec3::new(-4.25, 0.0, -0.6), Vec3::new(-3.04, 1.83, 0.6));
 
-    fn hub(from: f32, to: f32) -> Obstacle {
-        let low = Vec3::new(from, 0.003, -0.742);
-        obstacle(Kind::Hub, low, Vec3::new(to, 3.057, 0.742))
+    fn hub() -> Lookout {
+        Lookout::new(vec![Obstacle {
+            cover: Cover::new(sides(HUB_BODY.0, HUB_BODY.1)),
+            stays_whole: false,
+        }])
     }
 
-    /// Whether anything of the robot's box is behind the hub, whose edges are cut off by a little
-    /// less than `CUT_OFF_M`.
-    fn is_obstructed(hub: &Obstacle, sight: &Sight) -> bool {
-        const CUT_OFF_M: f32 = 0.07;
+    /// Whether the robot's box, or a line to it, comes near the box around the hub.
+    fn is_obstructed(sight: &Sight) -> bool {
         const STEPS: usize = 6;
-        let robot = &sight.robot;
-        let turn = Quat::from_rotation_y(robot.yaw);
+        let (low, high) = HUB_BODY;
         let at = |step: usize| 2.0 * step as f32 / STEPS as f32 - 1.0;
+        let robot = &sight.robot;
+        let turn = Quat::from_rotation_y(robot[0].yaw);
+        let top = robot[1].middle.y + robot[1].half.y;
         (0..=STEPS).any(|x| {
             (0..=STEPS).any(|z| {
-                [-1.0, 0.0, 1.0].into_iter().any(|y| {
-                    let place = robot.middle + turn * (Vec3::new(at(x), y, at(z)) * robot.half);
-                    hub.bodies[0].holds(sight.eye, place, CUT_OFF_M)
+                let aside = turn * (Vec3::new(at(x), 0.0, at(z)) * robot[0].half);
+                [0.0, top].into_iter().any(|y| {
+                    let place = (robot[0].middle + aside).with_y(y);
+                    (0..=100).any(|along| {
+                        let point = sight.eye.lerp(place, along as f32 / 100.0);
+                        point.cmpge(low).all() && point.cmple(high).all()
+                    })
                 })
             })
         })
     }
 
     #[test]
-    fn a_hub_never_changes_while_the_robot_is_in_view() {
-        let hubs = [
-            (BLUE_HUB_X, hub(2.774, 4.258)),
-            (RED_HUB_X, hub(-4.258, -2.774)),
-        ];
-        for (x, hub) in hubs {
-            let (mut in_view, mut cleared, mut faded) = (0, 0, 0);
-            orbits_around_the_hub(x, |name, is_usual, sight| {
-                let presence = Presence::new(&hub, sight);
-                if !is_obstructed(&hub, sight) {
-                    in_view += 1;
-                    let state = (presence.opacity, presence.footprint, presence.clear);
-                    assert_eq!(state, (1.0, 0.0, 0.0), "{name}: {:?}", sight.eye);
-                }
-                if is_usual {
-                    assert_eq!(presence.opacity, 1.0, "{name}: {:?}", sight.eye);
-                }
-                cleared += usize::from(presence.clear > 0.5);
-                faded += usize::from(presence.opacity < 0.5);
-            });
-            assert!(
-                in_view > 10_000 && cleared > 100 && faded > 10,
-                "{in_view} {cleared} {faded}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_trench_never_changes_but_for_the_outline() {
-        let low = Vec3::new(3.048, 0.0, -4.117);
-        let trench = obstacle(Kind::Trench, low, Vec3::new(4.242, 1.022, -2.4505));
-        let mut hiding = 0;
-        let mut check = |name: &str, sight: &Sight| {
-            let presence = Presence::new(&trench, sight);
-            let outlined = presence.outlined;
-            let whole = Presence {
-                outlined,
-                ..Presence::default()
+    fn a_hub_never_fades_while_all_of_the_robot_is_in_view() {
+        let (mut in_view, mut faded) = (0, 0);
+        let mut last = String::new();
+        let (mut lookout, mut clear_s) = (hub(), 0.0);
+        orbits_around_the_hub(BLUE_HUB_X, |name, _, sight| {
+            if name != last {
+                (lookout, clear_s, last) = (hub(), f64::INFINITY, name.to_string());
+            }
+            lookout.step(FRAME_S, Some(sight));
+            clear_s = if is_obstructed(sight) {
+                0.0
+            } else {
+                clear_s + FRAME_S
             };
-            assert_eq!(presence, whole, "{name}: {:?}", sight.eye);
-            assert!(!presence.is_in_parts());
-            hiding += usize::from(outlined > 0.5);
-        };
-        orbits_around_the_hub(BLUE_HUB_X, |name, _, sight| check(name, sight));
-        for x in [3.0, 4.0, 4.6, 5.2, 5.75, 6.6, 8.0] {
-            for wheel in [-4000.0, 0.0, 4000.0] {
-                for drag in [-300.0, -100.0, 0.0, 200.0] {
-                    for sight in orbit(DriveMode::Ai, [x, 0.66, 0.0], wheel, drag) {
-                        check(&format!("{x} m, {wheel}, {drag}"), &sight);
-                    }
-                }
+            if clear_s > 0.45 {
+                in_view += 1;
+                assert_eq!(lookout.opacity(0), 1.0, "{name}: {:?}", sight.eye);
             }
-        }
-        assert!(hiding > 1000, "{hiding}");
-    }
-
-    fn walls() -> [Obstacle; 2] {
-        let (low, high) = (
-            Vec3::new(8.251, 0.0, -4.175),
-            Vec3::new(9.228, 1.991, 4.124),
-        );
-        let turned = |v: Vec3| Vec3::new(-v.x, v.y, -v.z);
-        let (red_low, red_high) = (turned(high).with_y(0.0), turned(low).with_y(high.y));
-        [(low, high), (red_low, red_high)].map(|(low, high)| obstacle(Kind::Wall, low, high))
-    }
-
-    /// What a driver behind their wall sees of a robot `from_wall` in front of it, where the wall
-    /// is solid.
-    fn at_the_wall(mode: DriveMode, is_red: bool, from_wall: f64, heading: f64) -> Sight {
-        let (x, y) = (from_wall, frame::HALF_WIDTH_M - 0.2);
-        let turned = std::f64::consts::PI + heading;
-        let pose = if is_red {
-            [
-                2.0 * frame::HALF_LENGTH_M - x,
-                2.0 * frame::HALF_WIDTH_M - y,
-                turned,
-            ]
-        } else {
-            [x, y, heading]
-        };
-        first_sight(mode, is_red, pose)
-    }
-
-    fn first_sight(mode: DriveMode, is_red: bool, [x, y, heading]: [f64; 3]) -> Sight {
-        let input = rig_input(&DriveState {
-            mode,
-            is_red: Some(is_red),
-            pose: Some(FieldPose { x, y, heading }),
-            pose_trusted: true,
+            faded += usize::from(lookout.opacity(0) < 1.0);
         });
-        sight_of(&CameraRig::default().advance(FRAME_S, &input))
-    }
-
-    #[test]
-    fn a_wall_that_hides_a_third_of_the_robot_shows_its_outline() {
-        let sight = first_sight(DriveMode::Human, true, [14.426, 4.235, 0.601]);
-        let presence = Presence::new(&walls()[1], &sight);
-        assert!(presence.outlined > 0.9, "{presence:?}");
-        assert_eq!(presence.opacity, 1.0);
-    }
-
-    #[test]
-    fn a_wall_comes_to_show_the_robot_gradually_as_it_drives_up() {
-        const STEP_M: f64 = 0.005;
-        for mode in [DriveMode::Human, DriveMode::Ai] {
-            for heading in [0.0, 0.3, 0.6, 0.785] {
-                let mut before: Option<[Presence; 2]> = None;
-                for step in 0..=500 {
-                    let from_wall = 3.2 - STEP_M * f64::from(step);
-                    let [blue, red] = walls();
-                    let now = [(blue, false), (red, true)].map(|(wall, is_red)| {
-                        Presence::new(&wall, &at_the_wall(mode, is_red, from_wall, heading))
-                    });
-                    let name = format!("{mode:?} {heading} {from_wall:.3}: {now:?}");
-                    assert!((now[0].outlined - now[1].outlined).abs() < 0.01, "{name}");
-                    if let Some(before) = before {
-                        for (a, b) in before.iter().zip(&now) {
-                            assert!(b.outlined >= a.outlined - 1e-3, "{name}");
-                            assert!(b.outlined - a.outlined < 0.1, "{name}");
-                            assert!((b.clear - a.clear).abs() < 0.07, "{name}");
-                            assert_eq!(b.opacity, 1.0, "{name}");
-                        }
-                    }
-                    before = Some(now);
-                }
-                let [blue, red] = before.expect("it drove");
-                assert_eq!((blue.outlined, red.outlined), (1.0, 1.0));
-            }
-        }
+        assert!(in_view > 10_000 && faded > 50, "{in_view} {faded}");
     }
 
     #[test]
