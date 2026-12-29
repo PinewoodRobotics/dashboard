@@ -2,6 +2,47 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{SpringConfig, SpringState};
 
+/// The time that animations go by.
+pub fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(at) = held::at() {
+        return at;
+    }
+    Instant::now()
+}
+
+/// Lets a test step the time of the animations on its thread, whatever the speed of the machine.
+#[cfg(test)]
+pub mod held {
+    use std::cell::Cell;
+
+    use super::{Duration, Instant};
+
+    thread_local!(static AT: Cell<Option<Instant>> = const { Cell::new(None) });
+
+    /// Time stands still until this is dropped.
+    pub struct Held(());
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            AT.set(None);
+        }
+    }
+
+    pub fn hold() -> Held {
+        AT.set(Some(super::now()));
+        Held(())
+    }
+
+    pub fn at() -> Option<Instant> {
+        AT.get()
+    }
+
+    pub fn pass(ms: u64) {
+        AT.set(at().map(|at| at + Duration::from_millis(ms)));
+    }
+}
+
 pub type Easing = fn(f32) -> f32;
 
 /// A value that animates toward a target. `play` restarts from an explicit
@@ -22,7 +63,7 @@ impl Tween {
         Self {
             from: value,
             to: value,
-            start: Instant::now(),
+            start: now(),
             duration: Duration::ZERO,
             easing: crate::theme::ease_css,
         }
@@ -36,7 +77,7 @@ impl Tween {
     pub fn play(&mut self, from: f32, to: f32, seconds: f32) {
         self.from = from;
         self.to = to;
-        self.start = Instant::now();
+        self.start = now();
         self.duration = Duration::from_secs_f32(seconds.max(0.0));
     }
 
@@ -58,7 +99,7 @@ impl Tween {
         if self.duration.is_zero() {
             return 1.0;
         }
-        (self.start.elapsed().as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
+        ((now() - self.start).as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
     }
 
     pub fn value(&self) -> f32 {
@@ -100,7 +141,7 @@ impl Spring {
             },
             to: value,
             spring: SpringConfig::new(1.0, 2.0, 1.0),
-            start: Instant::now(),
+            start: now(),
             settles: Duration::ZERO,
         }
     }
@@ -109,7 +150,7 @@ impl Spring {
     pub fn pull(&mut self, to: f32, seconds: f32) {
         self.from = self.state();
         self.to = to;
-        self.start = Instant::now();
+        self.start = now();
         let frequency = std::f32::consts::TAU / seconds;
         self.spring = SpringConfig::new(frequency * frequency, 2.0 * frequency, 1.0);
         self.settles = self.spring.settle_time(self.from, to, Self::NEAR);
@@ -118,7 +159,7 @@ impl Spring {
     fn state(&self) -> SpringState {
         if self.running() {
             self.spring
-                .step(self.from, self.to, self.start.elapsed().as_secs_f32())
+                .step(self.from, self.to, (now() - self.start).as_secs_f32())
         } else {
             SpringState {
                 position: self.to,
@@ -132,6 +173,6 @@ impl Spring {
     }
 
     pub fn running(&self) -> bool {
-        self.start.elapsed() < self.settles
+        (now() - self.start) < self.settles
     }
 }

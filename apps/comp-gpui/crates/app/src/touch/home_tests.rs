@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 use super::home::button::Reported;
 use super::home::field::{assert_picture, on_panel};
+use super::press_tests::wait;
 use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
 use crate::mock::{MockData, Scenario};
@@ -15,7 +16,9 @@ use crate::mock::{MockData, Scenario};
 pub(super) const BUTTON: Point<f32> = Point { x: 140.0, y: 1348.0 };
 
 fn home(scenario: Scenario) -> Rig {
-    Rig::new(scenario, None, SettingsPage::Connection)
+    let mut rig = Rig::new(scenario, None, SettingsPage::Connection);
+    rig.hold_time();
+    rig
 }
 
 pub(super) fn finger(rig: &mut Rig, phase: TouchPhase, p: Point<f32>, waited: Duration) {
@@ -66,6 +69,7 @@ fn sent(live: &Live) -> usize {
 
 pub(super) fn driving_live(state: DriveState) -> Live {
     let mut live = Live::new(None, SettingsPage::Connection);
+    live.rig.hold_time();
     live.rig.change(|d| {
         d.put_drive(state);
         d.put(Sample::Motion(at(2.0, 3.0)));
@@ -101,7 +105,7 @@ fn blue_waits_for_the_robot_and_then_grows_from_the_tap() {
     touch(&mut rig, &[BUTTON]);
     assert_eq!(button(&mut rig).0, Reported::Off);
     assert_eq!(button(&mut rig).1, 0.0, "a tap alone is never blue");
-    std::thread::sleep(Duration::from_millis(270));
+    wait(270);
     rig.ticks(3);
     assert_eq!(button(&mut rig), (Reported::On, 1.0, point(100.0, 30.0)));
     rig.change(|d| d.put_drive(DriveState::Human));
@@ -139,7 +143,7 @@ fn the_home_screen_follows_the_robot_and_rests_under_an_app() {
 
 /// Runs what waits for the display's next frame, 1/60 s after the last, and counts it.
 fn display_frame(rig: &mut Rig) -> usize {
-    std::thread::sleep(std::time::Duration::from_millis(13));
+    wait(13);
     let ran = rig.touch.update(&mut rig.cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap();
     rig.cx.run_until_parked();
     ran
@@ -162,7 +166,7 @@ fn while_the_robot_moves_only_the_display_draws_it_and_once_a_frame() {
         assert_eq!(display_frame(&mut rig), 1, "frames asked for add up");
         assert_eq!(rig.draws(), before + 1);
     }
-    std::thread::sleep(std::time::Duration::from_millis(160));
+    wait(160);
     display_frame(&mut rig);
     assert_eq!(display_frame(&mut rig), 0, "a resting robot asks for no frames");
     let before = rig.draws();
@@ -179,7 +183,7 @@ fn a_resting_robot_that_goes_stale_asks_for_the_frames_of_the_fade() {
         d.put_drive(DriveState::Human);
         d.put(Sample::Motion(DashMotion { localized: false, ..at(2.0, 3.0) }));
     });
-    std::thread::sleep(Duration::from_millis(160));
+    wait(160);
     display_frame(&mut rig);
     assert_eq!(display_frame(&mut rig), 0);
     rig.change(|d| d.clock.advance_s(0.5));
@@ -206,7 +210,7 @@ fn bottom(rig: &mut Rig) -> Alliance {
 
 /// Lets the field come to rest, where it follows each value at once instead of at the next frame.
 fn rest(rig: &mut Rig) {
-    std::thread::sleep(Duration::from_millis(160));
+    wait(160);
     display_frame(rig);
 }
 
@@ -321,7 +325,7 @@ fn an_alliance_change_under_an_app_draws_nothing_and_is_there_on_the_way_home() 
                 })
             })
             .unwrap();
-        std::thread::sleep(Duration::from_millis(700));
+        wait(700);
         for _ in 0..5 {
             rig.touch.update(&mut rig.cx, |_, window, _| window.refresh()).unwrap();
             rig.ticks(1);
@@ -351,7 +355,7 @@ fn every_app_opens_from_the_apps_button_and_only_then_the_dock_has_icons() {
         let mut rig = home(Scenario::Teleop);
         assert_eq!(pins(&mut rig), 0.0);
         touch(&mut rig, &[point(668.0, 1868.0)]);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        wait(300);
         rig.touch.update(&mut rig.cx, |_, window, _| window.refresh()).unwrap();
         rig.ticks(3);
         assert_eq!(pins(&mut rig), 1.0);

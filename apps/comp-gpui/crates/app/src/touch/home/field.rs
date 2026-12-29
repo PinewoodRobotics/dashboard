@@ -12,6 +12,7 @@ use dash_core::playback::Alliance;
 use gpui_kit::*;
 
 use super::{PANEL, picture};
+use crate::anim;
 use crate::mock::MockData;
 use crate::theme::{ACCENT, WHITE, alpha, hex};
 use crate::widgets::dpx;
@@ -111,7 +112,7 @@ struct Placed {
 
 impl Placed {
     fn step(&mut self, robots: &[TrackedRobot]) {
-        let now = Instant::now();
+        let now = anim::now();
         let dt = self.stepped.replace(now).map_or(1.0, |t| (now - t).as_secs_f64());
         let k = 1.0 - (-dt / SETTLE_S).exp();
         self.at = robots
@@ -302,27 +303,27 @@ impl FieldView {
         // What a lost link fades has not yet moved when the link is lost.
         if std::mem::replace(&mut self.live, live) != live || shown != self.shown {
             self.shown = shown;
-            self.moved = Some(Instant::now());
+            self.moved = Some(anim::now());
             cx.notify();
         }
     }
 
     /// The display's frames move the field now, not the robot's values.
     pub fn moving(&self) -> bool {
-        self.visible && self.frame_asked && self.moved.is_some_and(|at| at.elapsed() <= RESTING_AFTER)
+        self.visible && self.frame_asked && self.moved.is_some_and(|at| anim::now() - at <= RESTING_AFTER)
     }
 
     /// Robot values come at 50 Hz. While something moves, every frame of the display shows where
     /// it is by then.
     fn follow_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let moved = self.moved.is_some_and(|at| at.elapsed() <= RESTING_AFTER);
+        let moved = self.moved.is_some_and(|at| anim::now() - at <= RESTING_AFTER);
         if self.frame_asked || !self.visible || !moved {
             return;
         }
         self.frame_asked = true;
         cx.on_next_frame(window, |this, window, cx| {
             this.frame_asked = false;
-            if this.moved.is_some_and(|at| at.elapsed() >= LEAST_FRAME) {
+            if this.moved.is_some_and(|at| anim::now() - at >= LEAST_FRAME) {
                 this.data.update(cx, |d, _| {
                     let now = d.now_us();
                     d.dash.step(now);

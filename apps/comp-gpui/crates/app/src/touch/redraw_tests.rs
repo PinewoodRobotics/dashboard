@@ -10,6 +10,7 @@ use dash_core::nt::runner::{Command, Event};
 use gpui_kit::*;
 
 use super::{SettingsPage, TabId, TouchScreen, TouchStart};
+use crate::anim::held::{Held, hold};
 use crate::autos::{self, AutoService};
 use crate::mock::{MockData, Scenario, lost_diagnostics};
 use crate::nt_source::NtLink;
@@ -20,6 +21,7 @@ pub(super) struct Rig {
     pub cx: TestAppContext,
     pub data: Entity<MockData>,
     pub touch: WindowHandle<TouchScreen>,
+    held: Option<Held>,
 }
 
 impl Rig {
@@ -40,7 +42,7 @@ impl Rig {
             let data = data.clone();
             |_, cx| TouchScreen::new(data, start, cx)
         });
-        let mut rig = Self { cx, data, touch };
+        let mut rig = Self { cx, data, touch, held: None };
         rig.settle();
         rig
     }
@@ -53,6 +55,11 @@ impl Rig {
             ("visual", Self::new(scenario, Some(TabId::Settings), SettingsPage::Visual)),
             ("updates", Self::new(scenario, Some(TabId::Settings), SettingsPage::Updates)),
         ]
+    }
+
+    /// From now on its animations move only with [`super::press_tests::wait`].
+    pub fn hold_time(&mut self) {
+        self.held = Some(hold());
     }
 
     fn settle(&mut self) {

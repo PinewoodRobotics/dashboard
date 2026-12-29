@@ -1,6 +1,6 @@
 //! What a press of the Start Self Driving button shows, and what it says when it starts nothing.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dash_core::dash::wire::{Ack, AckResult, CAP_FSD, DashMotion};
 use dash_core::dash::{DriveState, Sample};
@@ -11,6 +11,7 @@ use super::home::button::EngageButton;
 use super::home_tests::{BUTTON, button, driving_live, finger, touch, touch_after};
 use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
+use crate::anim::held;
 use crate::mock::{MockData, Scenario};
 
 const START: &str = "Start Self Driving";
@@ -39,6 +40,7 @@ fn draw(rig: &mut Rig) {
 
 pub(super) fn wait(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
+    held::pass(ms);
 }
 
 fn sent(live: &Live) -> Vec<i64> {
@@ -262,11 +264,14 @@ fn a_press_without_a_release_does_not_stick() {
     tap(&mut live);
 }
 
-/// Draws of the button over this long, with a display of 60 frames a second.
+const FRAME_MS: u64 = 13;
+
+/// Draws of the button over the display's frames in this long.
+#[track_caller]
 pub(super) fn draws_in(rig: &mut Rig, ms: u64) -> usize {
-    let (until, mut drawn) = (Instant::now() + Duration::from_millis(ms), 0);
-    while Instant::now() < until {
-        wait(13);
+    let mut drawn = 0;
+    for _ in 0..ms.div_ceil(FRAME_MS) {
+        wait(FRAME_MS);
         let before = rig.draws();
         rig.touch.update(&mut rig.cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap();
         rig.cx.run_until_parked();
@@ -283,7 +288,9 @@ fn it_draws_once_a_frame_while_it_moves_and_then_rests() {
     draws_in(&mut live.rig, 600);
     assert_eq!(draws_in(&mut live.rig, 100), 0, "only its slow drift, by the clock");
     let nonce = tap(&mut live);
-    assert!(draws_in(&mut live.rig, 200) >= 8);
+    for frame in 0..40 {
+        assert_eq!(draws_in(&mut live.rig, FRAME_MS), 1, "draws in frame {frame} of the press");
+    }
     answer(&mut live, nonce, 1);
     draws_in(&mut live.rig, 900);
     assert_eq!(draws_in(&mut live.rig, 100), 0);
@@ -292,6 +299,7 @@ fn it_draws_once_a_frame_while_it_moves_and_then_rests() {
 #[std::prelude::v1::test]
 fn a_lost_link_settles_to_a_still_button() {
     let mut rig = Rig::new(Scenario::Fsd, None::<TabId>, SettingsPage::Connection);
+    rig.hold_time();
     rig.change(|d| d.dash.set_connected(false));
     draws_in(&mut rig, 900);
     assert_eq!(says(&mut rig), NOT_CONNECTED);

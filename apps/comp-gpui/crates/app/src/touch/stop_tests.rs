@@ -254,7 +254,7 @@ fn a_press_acts_only_on_the_color_it_began_on() {
     }
     let mut live = driving_live(Human);
     drive(&mut live, Fsd);
-    touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(100));
+    touch_after(&mut live.rig, &[BUTTON], Duration::from_millis(400));
     assert_eq!(sent(&live), NOTHING, "it was gray when the finger went down");
 }
 
