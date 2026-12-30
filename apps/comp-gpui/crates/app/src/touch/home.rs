@@ -6,6 +6,7 @@ pub(super) mod button;
 pub(super) mod dither;
 pub(super) mod field;
 mod fill;
+mod fuel;
 mod picture;
 mod words;
 

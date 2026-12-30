@@ -183,9 +183,7 @@ fn a_resting_robot_that_goes_stale_asks_for_the_frames_of_the_fade() {
         d.put_drive(DriveState::Human);
         d.put(Sample::Motion(DashMotion { localized: false, ..at(2.0, 3.0) }));
     });
-    wait(160);
-    display_frame(&mut rig);
-    assert_eq!(display_frame(&mut rig), 0);
+    rest(&mut rig);
     rig.change(|d| d.clock.advance_s(0.5));
     let before = rig.draws();
     assert_eq!(display_frame(&mut rig), 2, "the field's and the button's");
@@ -210,8 +208,10 @@ fn bottom(rig: &mut Rig) -> Alliance {
 
 /// Lets the field come to rest, where it follows each value at once instead of at the next frame.
 fn rest(rig: &mut Rig) {
-    wait(160);
-    display_frame(rig);
+    wait(300);
+    while display_frame(rig) > 0 {
+        wait(160);
+    }
 }
 
 fn change_at_rest(rig: &mut Rig, f: impl FnOnce(&mut MockData)) {
@@ -363,4 +363,76 @@ fn every_app_opens_from_the_apps_button_and_only_then_the_dock_has_icons() {
         let open = rig.touch.update(&mut rig.cx, |t, _, _| t.state.active_tab).unwrap();
         assert_eq!(open, Some(app));
     }
+}
+
+fn ball_map(rig: &mut Rig) -> Option<std::sync::Arc<RenderImage>> {
+    let field = rig.touch.update(&mut rig.cx, |t, _, _| t.home.field().clone()).unwrap();
+    field.read_with(&rig.cx, |f, _| f.shown.fuel.clone())
+}
+
+fn frames(rig: &mut Rig, n: usize) {
+    for _ in 0..n {
+        display_frame(rig);
+    }
+}
+
+#[std::prelude::v1::test]
+fn an_unchanged_ball_map_is_not_drawn_again() {
+    let mut rig = home(Scenario::Teleop);
+    frames(&mut rig, 60);
+    let (before, map) = (rig.draws(), ball_map(&mut rig).expect("a map"));
+    for _ in 0..10 {
+        let same = rig.data.read_with(&rig.cx, |d, _| d.dash.fuel().unwrap().clone());
+        rig.change(|d| d.put(Sample::Fuel(std::sync::Arc::new((*same).clone()))));
+        assert_eq!(display_frame(&mut rig), 0, "a map at rest asks for no frames");
+    }
+    assert_eq!(rig.draws(), before);
+    assert_eq!(ball_map(&mut rig).unwrap(), map);
+
+    let mut other = rig.data.read_with(&rig.cx, |d, _| (**d.dash.fuel().unwrap()).clone());
+    other.balls_20th.rotate_right(1);
+    rig.change(|d| d.put(Sample::Fuel(std::sync::Arc::new(other))));
+    assert!(rig.draws() > before);
+    assert_ne!(ball_map(&mut rig).unwrap(), map);
+    frames(&mut rig, 60);
+    assert_eq!(display_frame(&mut rig), 0);
+}
+
+#[std::prelude::v1::test]
+fn an_old_or_unsupported_ball_map_fades_out() {
+    let old = |d: &mut MockData| {
+        d.clock.advance_s(0.6);
+        d.put(Sample::Motion(at(2.0, 3.0)));
+    };
+    let unsupported = |d: &mut MockData| {
+        d.robot.caps &= !dash_core::dash::wire::CAP_FUEL;
+        d.connect_robot(true);
+    };
+    let lost = |d: &mut MockData| d.dash.set_connected(false);
+    let gone: [(&str, &dyn Fn(&mut MockData)); 3] = [("old", &old), ("unsupported", &unsupported), ("lost", &lost)];
+    for (why, go) in gone {
+        let mut rig = home(Scenario::Teleop);
+        frames(&mut rig, 60);
+        assert!(ball_map(&mut rig).is_some());
+        rig.change(go);
+        assert!(ball_map(&mut rig).is_some(), "{why}: not at once");
+        frames(&mut rig, 30);
+        assert!(ball_map(&mut rig).is_none(), "{why}");
+        frames(&mut rig, 30);
+        assert_eq!(display_frame(&mut rig), 0, "{why}");
+    }
+}
+
+#[std::prelude::v1::test]
+fn the_ball_map_turns_with_the_field() {
+    let mut rig = home(Scenario::Teleop);
+    frames(&mut rig, 60);
+    let blue = ball_map(&mut rig).unwrap();
+    change_at_rest(&mut rig, |d| d.put_alliance(Some(true)));
+    assert_eq!(bottom(&mut rig), Alliance::Red);
+    let red = ball_map(&mut rig).unwrap();
+    let pixels = |p: &RenderImage| p.as_bytes(0).unwrap().as_chunks::<4>().0.to_vec();
+    let mut turned = pixels(&blue);
+    turned.reverse();
+    assert!(pixels(&red) == turned);
 }
