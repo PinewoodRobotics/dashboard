@@ -19,14 +19,15 @@ const AHEAD_US: i64 = 50_000;
 const BEHIND_US: i64 = 500_000;
 
 /// When a value is valid for, on the NT clock: its server timestamp through time sync, or its
-/// arrival without sync or with a timestamp that cannot be right.
-fn value_time(server_ts: i64, offset_us: Option<i64>, arrived_us: i64) -> i64 {
+/// arrival without sync or with a timestamp that cannot be right. A ball map that seems too old is
+/// taken as old: the server also sends the last one of a robot that no longer has any.
+fn value_time(topic: &str, server_ts: i64, offset_us: Option<i64>, arrived_us: i64) -> i64 {
     let Some(offset) = offset_us else {
         return arrived_us;
     };
     let local = server_ts + offset;
     let age = arrived_us - local;
-    if (-AHEAD_US..=BEHIND_US).contains(&age) {
+    if age >= -AHEAD_US && (age <= BEHIND_US || topic == wire::FUEL) {
         local.min(arrived_us)
     } else {
         arrived_us
@@ -183,13 +184,20 @@ impl NtSource {
         }
         let nt = self.nt.borrow();
         let offset = nt.offset_us();
-        for v in pumped.values.iter().filter(|v| is_dash_topic(&v.name)) {
-            let at = model_now - (nt_now - value_time(v.server_ts, offset, nt_now));
+        let mut unpublished = pumped.unpublished.iter().peekable();
+        for (i, v) in pumped.values.iter().enumerate() {
+            while let Some(gone) = unpublished.next_if(|gone| gone.values_before <= i) {
+                data.dash.unpublish(&gone.topic);
+            }
+            if !is_dash_topic(&v.name) {
+                continue;
+            }
+            let at = model_now - (nt_now - value_time(&v.name, v.server_ts, offset, nt_now));
             data.dash
                 .ingest_at(&v.name, &v.type_str, &v.value, at, v.server_ts);
         }
-        for topic in pumped.unpublished.iter().filter(|t| is_dash_topic(t)) {
-            data.dash.unpublish(topic);
+        for gone in unpublished {
+            data.dash.unpublish(&gone.topic);
         }
         changed |= data.refresh_drive();
         changed |= write_diagnostics(data, nt.diagnostics());
@@ -214,7 +222,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use dash_core::dash::DriveState;
+    use dash_core::dash::wire::DashRobot;
+    use dash_core::dash::{DashFuel, DriveState, FuelSource, PathShown};
     use dash_core::nt::client::{ClientEvent, TopicValue};
     use dash_core::nt::runner::{Command, Event};
     use dash_core::nt::{Diagnostics, NtValue, State};
@@ -256,18 +265,22 @@ mod tests {
             self.deliver(vec![Event::Client(ClientEvent::State { state, previous })]);
         }
 
-        fn values(&mut self, values: &[(&str, &str, NtValue)]) {
-            let values = values
-                .iter()
-                .map(|(name, type_str, value)| TopicValue {
-                    name: Arc::from(*name),
-                    type_str: Arc::from(*type_str),
-                    value: value.clone(),
-                    server_ts: 1,
-                })
-                .collect();
-            self.deliver(vec![Event::Client(ClientEvent::Values(values))]);
+        fn values(&mut self, sent: &[(&str, &str, NtValue)]) {
+            self.deliver(vec![values(sent)]);
         }
+    }
+
+    fn values(values: &[(&str, &str, NtValue)]) -> Event {
+        let values = values
+            .iter()
+            .map(|(name, type_str, value)| TopicValue {
+                name: Arc::from(*name),
+                type_str: Arc::from(*type_str),
+                value: value.clone(),
+                server_ts: 1,
+            })
+            .collect();
+        Event::Client(ClientEvent::Values(values))
     }
 
     #[test]
@@ -438,21 +451,115 @@ mod tests {
     }
 
     #[test]
+    fn an_old_ball_map_the_server_kept_is_not_shown() {
+        for (age_us, shown) in [(100_000, true), (499_000, true), (700_000, false), (60_000_000, false)] {
+            let mut l = Live::new();
+            l.set_state(State::Ready);
+            let now = l.src.clock.now_us();
+            let synced = Diagnostics { rtt_us: 100, offset_us: now - age_us - 1, ..Default::default() };
+            l.deliver(vec![Event::Diagnostics(Box::new(synced))]);
+            l.data.clock = dash_core::dash::Clock::frozen(100_000_000);
+            l.src.clock = Clock::manual(now);
+            l.values(&[
+                (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, wire::CAP_FUEL])),
+                ball_map(7),
+            ]);
+            assert_eq!(l.data.dash.fuel().is_some(), shown, "{age_us} us old");
+        }
+        let long_ago = value_time(wire::ROBOTS, 5_000_000, Some(0), 9_000_000);
+        assert_eq!(long_ago, 9_000_000, "other topics count from their arrival");
+    }
+
+    fn ball_map(balls_20th: u8) -> (&'static str, &'static str, NtValue) {
+        let mut map = DashFuel::unseen(FuelSource::SimulatedCameras);
+        map.balls_20th[0] = balls_20th;
+        (wire::FUEL, "struct:DashFuel", NtValue::Raw(map.encode()))
+    }
+
+    #[test]
+    fn a_topic_that_goes_and_comes_back_between_two_ticks_is_there() {
+        let gone = |topic: &str| Event::Client(ClientEvent::Unannounced { name: topic.into(), id: 1 });
+        let path = |x| (wire::PATH, "struct:DashPathPoint[]", NtValue::Raw(wire::encode_path(&[[x, 1.0]])));
+        let mut l = Live::new();
+        l.src.clock = Clock::manual(60_000_000);
+        l.set_state(State::Ready);
+        l.values(&[(wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, wire::CAP_FUEL]))]);
+        l.events.send(vec![values(&[ball_map(7), path(1.0)]), gone(wire::FUEL), gone(wire::PATH)]).unwrap();
+        l.deliver(vec![values(&[ball_map(9), path(3.0)])]);
+        assert_eq!(l.data.dash.fuel().unwrap().balls_20th[0], 9);
+        assert_eq!(l.data.dash.path().unwrap().value, [[3.0, 1.0]]);
+        l.deliver(vec![values(&[ball_map(11)]), gone(wire::FUEL)]);
+        assert!(l.data.dash.fuel().is_none());
+    }
+
+    #[test]
+    fn a_value_whose_topic_went_before_the_hello_is_not_shown() {
+        for gone in [false, true] {
+            let mut l = Live::new();
+            l.data.clock = dash_core::dash::Clock::frozen(10_000_000);
+            l.set_state(State::Ready);
+            let seen = DashRobot { id: 1, x_cm: 500, y_cm: 300, ..Default::default() };
+            l.events
+                .send(vec![values(&[
+                    (wire::PATH, "struct:DashPathPoint[]", NtValue::Raw(wire::encode_path(&[[1.0, 1.0], [2.0, 1.0]]))),
+                    (wire::ROBOTS, "struct:DashRobot[]", NtValue::Raw(wire::encode_robots(&[seen]))),
+                    ball_map(7),
+                ])])
+                .unwrap();
+            if gone {
+                let left = [wire::PATH, wire::ROBOTS, wire::FUEL];
+                let left = left.map(|topic| Event::Client(ClientEvent::Unannounced { name: topic.into(), id: 1 }));
+                l.events.send(left.into()).unwrap();
+            }
+            let caps = wire::CAP_FSD | wire::CAP_ROBOTS | wire::CAP_FUEL;
+            l.values(&[
+                (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, caps])),
+                (wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2])),
+                (wire::MOTION, "struct:DashMotion", NtValue::Raw(vec![0; 25])),
+            ]);
+            assert_eq!(l.data.drive.state, Some(DriveState::Fsd));
+            let dash = &l.data.dash;
+            let shown = (dash.path_shown() != PathShown::Nothing, dash.robots().robots.len(), dash.fuel().is_some());
+            assert_eq!(shown, if gone { (false, 0, false) } else { (true, 1, true) });
+        }
+    }
+
+    #[test]
+    fn a_ball_map_that_runs_out_is_one_change() {
+        let mut l = Live::new();
+        l.data.clock = dash_core::dash::Clock::frozen(10_000_000);
+        l.set_state(State::Ready);
+        l.values(&[
+            (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, wire::CAP_FUEL])),
+            ball_map(7),
+        ]);
+        l.data.clock.advance_s(0.49);
+        assert!(!l.src.tick(&mut l.data));
+        l.data.clock.advance_s(0.02);
+        assert!(l.src.tick(&mut l.data));
+        assert!(l.data.dash.fuel().is_none() && !l.data.settled());
+        for _ in 0..10 {
+            l.data.clock.advance_s(0.016);
+            assert!(!l.src.tick(&mut l.data));
+        }
+    }
+
+    #[test]
     fn timestamps_go_through_time_sync_unless_they_cannot_be_right() {
-        assert_eq!(value_time(5_000_000, None, 9_000_000), 9_000_000);
-        assert_eq!(value_time(5_000_000, Some(3_980_000), 9_000_000), 8_980_000);
+        assert_eq!(value_time(wire::MOTION, 5_000_000, None, 9_000_000), 9_000_000);
+        assert_eq!(value_time(wire::MOTION, 5_000_000, Some(3_980_000), 9_000_000), 8_980_000);
         assert_eq!(
-            value_time(5_000_000, Some(4_010_000), 9_000_000),
+            value_time(wire::MOTION, 5_000_000, Some(4_010_000), 9_000_000),
             9_000_000,
             "ahead, within 50 ms"
         );
         assert_eq!(
-            value_time(5_000_000, Some(4_100_000), 9_000_000),
+            value_time(wire::MOTION, 5_000_000, Some(4_100_000), 9_000_000),
             9_000_000,
             "too far ahead"
         );
         assert_eq!(
-            value_time(5_000, Some(0), 9_000_000),
+            value_time(wire::MOTION, 5_000, Some(0), 9_000_000),
             9_000_000,
             "microseconds read as nanoseconds"
         );

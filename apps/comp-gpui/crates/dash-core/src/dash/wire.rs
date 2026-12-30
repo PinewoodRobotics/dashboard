@@ -1328,6 +1328,32 @@ mod tests {
     }
 
     #[test]
+    fn golden_fuel_bytes_of_the_sender() {
+        let mut b = fuel_bytes();
+        for (at, v) in [
+            (390, 0x03),
+            (695, 0x14),
+            (1355, 0xff),
+            (2215, 0x2e),
+            (2422, 0xff),
+            (2601, 0x5e),
+            (2906, 0x80),
+            (3566, 0xff),
+            (4426, 0x33),
+        ] {
+            b[at] = v;
+        }
+        let cells = [
+            (5, 3, 0, 255),
+            (50, 5, 3, 94),
+            (20, 10, 20, 128),
+            (10, 20, 255, 255),
+            (66, 32, 46, 51),
+        ];
+        assert_fuel_golden(&b, FuelSource::SimulatedCameras, &cells);
+    }
+
+    #[test]
     fn fuel_of_another_size_is_refused() {
         let good = fuel_bytes();
         assert!(DashFuel::decode(&good).is_some());

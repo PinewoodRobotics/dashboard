@@ -58,21 +58,21 @@ pub enum Sample {
 }
 
 impl Sample {
-    fn slot(&self) -> usize {
+    fn topic(&self) -> &'static str {
         match self {
-            Sample::Hello(_) => 0,
-            Sample::State(_) => 1,
-            Sample::Clock(_) => 2,
-            Sample::Motion(_) => 3,
-            Sample::Path(_) => 4,
-            Sample::AutoOptions(_) => 5,
-            Sample::AutoSelected(_) => 6,
-            Sample::Ack(_) => 7,
-            Sample::PathMeta(_) => 8,
-            Sample::Robots(_) => 9,
-            Sample::Fsd(_) => 10,
-            Sample::FsdRefusal(_) => 11,
-            Sample::Fuel(_) => 12,
+            Sample::Hello(_) => wire::HELLO,
+            Sample::State(_) => wire::STATE,
+            Sample::Clock(_) => wire::CLOCK,
+            Sample::Motion(_) => wire::MOTION,
+            Sample::Path(_) => wire::PATH,
+            Sample::PathMeta(_) => wire::PATH_META,
+            Sample::Robots(_) => wire::ROBOTS,
+            Sample::Fuel(_) => wire::FUEL,
+            Sample::Fsd(_) => wire::FSD,
+            Sample::FsdRefusal(_) => wire::FSD_REFUSAL,
+            Sample::AutoOptions(_) => wire::AUTO_OPTIONS,
+            Sample::AutoSelected(_) => wire::AUTO_SELECTED,
+            Sample::Ack(_) => wire::ACK,
         }
     }
 }
@@ -454,6 +454,7 @@ impl DashModel {
 
     /// The robot's publisher went away: NT unannounced the topic.
     pub fn unpublish(&mut self, topic: &str) {
+        self.held.retain(|(s, _, _)| s.topic() != topic);
         match topic {
             wire::PATH if self.path.is_some() => {
                 self.path = Some(Timed {
@@ -464,10 +465,7 @@ impl DashModel {
                 self.path_arrived_us = self.now_us;
             }
             wire::ROBOTS => self.robots_unpublished_us = Some(self.now_us),
-            wire::FUEL => {
-                self.fuel = None;
-                self.held.retain(|(s, _, _)| !matches!(s, Sample::Fuel(_)));
-            }
+            wire::FUEL => self.fuel = None,
             _ => {}
         }
     }
@@ -558,9 +556,9 @@ impl DashModel {
             return;
         }
         if !self.hello_fresh {
-            let slot = sample.slot();
+            let topic = sample.topic();
             if !matches!(sample, Sample::Ack(_) | Sample::FsdRefusal(_)) {
-                self.held.retain(|(s, _, _)| s.slot() != slot);
+                self.held.retain(|(s, _, _)| s.topic() != topic);
             }
             self.held.push((sample, at_us, server_us));
             return;
