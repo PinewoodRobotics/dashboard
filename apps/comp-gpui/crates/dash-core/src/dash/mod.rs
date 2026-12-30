@@ -1,7 +1,8 @@
-//! The robot-to-dashboard contract `dash/1.2` (`.specs/robot-telemetry.md`): its wire format, the
+//! The robot-to-dashboard contract `dash/1.3` (`.specs/robot-telemetry.md`): its wire format, the
 //! model the screens read, and commands to the robot.
 //!
-//! For the screens: [`DashModel::robots`] (other robots to draw), [`DashModel::fsd`] (the pin,
+//! For the screens: [`DashModel::robots`] (other robots to draw), [`DashModel::fuel`] (the ball map),
+//! [`DashModel::fsd`] (the pin,
 //! trip, stance and last end reason), [`DashModel::fsd_end`] (end cues), [`DashModel::path_cues`]
 //! (contact and safety on the shown path), [`DashModel::fsd_refusal`] (refused engages),
 //! [`DashModel::caps`], and [`fsd::FsdCommands`] to send
@@ -26,6 +27,6 @@ pub use model::{
     RobotView, RobotsView, Sample, TrackedRobot,
 };
 pub use wire::{
-    Alliance, Caps, ContactKind, DriveState, EndCue, EndReason, FsdStatus, FsdTarget,
-    RefusalSource, Safety, Trip,
+    Alliance, Caps, ContactKind, DashFuel, DriveState, EndCue, EndReason, FsdStatus, FsdTarget,
+    FuelSource, RefusalSource, Safety, Trip,
 };

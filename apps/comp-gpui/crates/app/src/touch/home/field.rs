@@ -11,6 +11,7 @@ use dash_core::field::frame::{FIELD_LENGTH_M, FIELD_WIDTH_M};
 use dash_core::playback::Alliance;
 use gpui_kit::*;
 
+use super::fuel::{self, FuelMap};
 use super::{PANEL, picture};
 use crate::anim;
 use crate::mock::MockData;
@@ -101,16 +102,19 @@ pub struct Shown {
     pub path: Vec<Point<f32>>,
     pub self_driving: bool,
     pub others: Vec<Other>,
+    pub fuel: Option<Arc<RenderImage>>,
 }
 
-/// Where each robot is drawn, following its track without the jumps of new sightings.
+/// Where each robot is drawn, following its track without the jumps of new sightings, and the
+/// balls between two maps of them.
 #[derive(Default)]
-struct Placed {
+struct Eased {
     at: HashMap<u8, [f64; 2]>,
     stepped: Option<Instant>,
+    fuel: FuelMap,
 }
 
-impl Placed {
+impl Eased {
     fn step(&mut self, robots: &[TrackedRobot]) {
         let now = anim::now();
         let dt = self.stepped.replace(now).map_or(1.0, |t| (now - t).as_secs_f64());
@@ -155,9 +159,9 @@ impl Shown {
         if self.self_driving { PATH_BLUE } else { PATH_GRAY }
     }
 
-    fn of(d: &MockData, bottom: Alliance, placed: &mut Placed) -> Self {
+    fn of(d: &MockData, bottom: Alliance, eased: &mut Eased) -> Self {
         let robots = d.dash.robots();
-        placed.step(&robots.robots);
+        eased.step(&robots.robots);
         let view = d.dash.robot();
         let others = robots.robots.iter();
         Self {
@@ -175,14 +179,15 @@ impl Shown {
                 _ => Vec::new(),
             },
             self_driving: matches!(view.state, Some(DriveState::Fsd | DriveState::Auto)),
-            others: others.map(|r| other(r, bottom, placed.at[&r.id], robots.opacity)).collect(),
+            others: others.map(|r| other(r, bottom, eased.at[&r.id], robots.opacity)).collect(),
+            fuel: eased.fuel.step(d.dash.fuel(), bottom),
         }
     }
 }
 
 pub struct FieldView {
     data: Entity<MockData>,
-    placed: Placed,
+    eased: Eased,
     pub shown: Shown,
     live: bool,
     visible: bool,
@@ -194,6 +199,7 @@ pub struct FieldView {
     /// The picture with `bottom` at the bottom.
     pub picture: Option<Arc<RenderImage>>,
     painted: Option<Arc<RenderImage>>,
+    painted_fuel: Option<Arc<RenderImage>>,
     loading: Option<Task<()>>,
 }
 
@@ -209,15 +215,15 @@ impl FieldView {
             }
         })
         .detach();
-        let mut placed = Placed::default();
+        let mut eased = Eased::default();
         let d = data.read(cx);
         let ours = reported_alliance(d).unwrap_or(Alliance::Red);
         picture::prepare(ours);
-        let shown = Shown::of(d, ours, &mut placed);
+        let shown = Shown::of(d, ours, &mut eased);
         let live = d.dash.is_live();
         Self {
             data,
-            placed,
+            eased,
             shown,
             live,
             visible: true,
@@ -227,6 +233,7 @@ impl FieldView {
             bottom: ours,
             picture: None,
             painted: None,
+            painted_fuel: None,
             loading: None,
         }
     }
@@ -234,6 +241,7 @@ impl FieldView {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
         if visible {
+            self.eased.fuel = FuelMap::default();
             self.follow(cx);
         }
     }
@@ -292,13 +300,28 @@ impl FieldView {
         }
     }
 
+    fn paint_fuel(&mut self, fuel: Option<Arc<RenderImage>>, pen: Pen, window: &mut Window) {
+        if let Some(picture) = &fuel {
+            let carpet = ContentMask { bounds: pen.within(fuel::carpet(self.bottom)) };
+            let area = pen.within(fuel::area(self.bottom));
+            window.with_content_mask(Some(carpet), |window| {
+                let _ = window.paint_image(area, area, Corners::default(), picture.clone(), 0, false);
+            });
+        }
+        if self.painted_fuel != fuel
+            && let Some(old) = std::mem::replace(&mut self.painted_fuel, fuel)
+        {
+            let _ = window.drop_image(old);
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.turn(cx);
         if !self.visible {
             return;
         }
         let data = self.data.read(cx);
-        let shown = Shown::of(data, self.bottom, &mut self.placed);
+        let shown = Shown::of(data, self.bottom, &mut self.eased);
         let live = data.dash.is_live();
         // What a lost link fades has not yet moved when the link is lost.
         if std::mem::replace(&mut self.live, live) != live || shown != self.shown {
@@ -310,20 +333,23 @@ impl FieldView {
 
     /// The display's frames move the field now, not the robot's values.
     pub fn moving(&self) -> bool {
-        self.visible && self.frame_asked && self.moved.is_some_and(|at| anim::now() - at <= RESTING_AFTER)
+        self.visible && self.frame_asked && self.restless()
+    }
+
+    fn restless(&self) -> bool {
+        self.eased.fuel.easing() || self.moved.is_some_and(|at| anim::now() - at <= RESTING_AFTER)
     }
 
     /// Robot values come at 50 Hz. While something moves, every frame of the display shows where
     /// it is by then.
     fn follow_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let moved = self.moved.is_some_and(|at| anim::now() - at <= RESTING_AFTER);
-        if self.frame_asked || !self.visible || !moved {
+        if self.frame_asked || !self.visible || !self.restless() {
             return;
         }
         self.frame_asked = true;
         cx.on_next_frame(window, |this, window, cx| {
             this.frame_asked = false;
-            if this.moved.is_some_and(|at| anim::now() - at >= LEAST_FRAME) {
+            if this.moved.is_none_or(|at| anim::now() - at >= LEAST_FRAME) {
                 this.data.update(cx, |d, _| {
                     let now = d.now_us();
                     d.dash.step(now);
@@ -339,12 +365,14 @@ impl Render for FieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_frames(window, cx);
         let (shown, view) = (self.shown.clone(), cx.entity());
-        let paint = move |panel, _, window: &mut Window, cx: &mut App| {
+        let paint = move |panel: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
+            let pen = Pen { origin: panel.origin, scale: dpx(window, 1.0) };
             view.update(cx, |view, cx| {
                 debug_assert_eq!(view.bottom, shown.bottom);
                 view.paint_picture(panel, window, cx);
+                view.paint_fuel(shown.fuel.clone(), pen, window);
             });
-            paint(&shown, panel, window, cx);
+            paint(&shown, pen, panel, window, cx);
         };
         canvas(|_, _, _| {}, paint).size_full()
     }
@@ -369,6 +397,10 @@ struct Pen {
 impl Pen {
     fn at(&self, p: Point<f32>) -> Point<Pixels> {
         self.origin + point(self.scale * p.x, self.scale * p.y)
+    }
+
+    fn within(&self, area: Bounds<f32>) -> Bounds<Pixels> {
+        Bounds::from_corners(self.at(area.origin), self.at(area.bottom_right()))
     }
 
     fn turned(&self, shape: &Shape, at: Point<f32>, heading: f32, color: Rgba, window: &mut Window, cx: &App) {
@@ -551,8 +583,7 @@ fn paint_us(us: &Us, pen: Pen, window: &mut Window, cx: &App) {
     pen.turned(&US.wedge, us.at, us.heading, front, window, cx);
 }
 
-fn paint(shown: &Shown, panel: Bounds<Pixels>, window: &mut Window, cx: &App) {
-    let pen = Pen { origin: panel.origin, scale: dpx(window, 1.0) };
+fn paint(shown: &Shown, pen: Pen, panel: Bounds<Pixels>, window: &mut Window, cx: &App) {
     if shown.path.len() >= 2 {
         paint_path(&shown.path, PATH_CASING, PATH_PX + 5.0, pen, panel, window);
         paint_path(&shown.path, shown.path_color(), PATH_PX, pen, panel, window);
@@ -652,7 +683,7 @@ mod tests {
     fn everything_drawn_turns_around_together() {
         let mut d = MockData::new(Scenario::Teleop);
         d.put(Sample::Robots(vec![seen(1, 20, 90), DashRobot { x_cm: 1200, heading_2deg: 30, ..seen(2, 4, 90) }]));
-        let [red, blue] = Alliance::BOTH.map(|bottom| Shown::of(&d, bottom, &mut Placed::default()));
+        let [red, blue] = Alliance::BOTH.map(|bottom| Shown::of(&d, bottom, &mut Eased::default()));
         let turned = |a: Point<f32>, b: Point<f32>| close(b, PANEL.width - a.x, PANEL.height - a.y);
         let faces_back = |a: f32, b: f32| assert!((b - a - PI).abs() <= STEP_RAD, "{a}, {b}");
         let (us, us_turned) = (red.us.unwrap(), blue.us.unwrap());
@@ -699,7 +730,7 @@ mod tests {
         {
             let mut d = MockData::new(Scenario::Teleop);
             d.put_drive(state);
-            let shown = Shown::of(&d, Alliance::Red, &mut Placed::default());
+            let shown = Shown::of(&d, Alliance::Red, &mut Eased::default());
             assert_eq!(shown.path.len(), 16, "{state:?}");
             assert_eq!(shown.path_color(), color, "{state:?}");
         }
@@ -709,7 +740,7 @@ mod tests {
     fn our_robot_is_where_it_says_and_ghosted_once_that_is_old() {
         let mut d = MockData::new(Scenario::Teleop);
         d.put(Sample::Motion(DashMotion { x: 2.0, y: 6.0, heading: 1.0, localized: true, ..Default::default() }));
-        let shown = |d: &MockData| Shown::of(d, Alliance::Red, &mut Placed::default());
+        let shown = |d: &MockData| Shown::of(d, Alliance::Red, &mut Eased::default());
         let us = |d: &MockData| shown(d).us.unwrap();
         close(us(&d).at, 458.7, 176.5);
         assert!(us(&d).live && (us(&d).heading - 1.0).abs() < STEP_RAD);
@@ -724,7 +755,7 @@ mod tests {
     fn a_vaguer_robot_gets_a_wider_halo() {
         let mut d = MockData::new(Scenario::Teleop);
         d.put(Sample::Robots(vec![seen(1, 2, 90), seen(2, 10, 20)]));
-        let others = Shown::of(&d, Alliance::Red, &mut Placed::default()).others;
+        let others = Shown::of(&d, Alliance::Red, &mut Eased::default()).others;
         assert!(others[1].halo > 3.0 * others[0].halo);
         assert!(others[0].sure && !others[1].sure && others[1].opacity < others[0].opacity);
     }

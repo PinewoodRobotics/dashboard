@@ -3,11 +3,12 @@
 //! from a robot, from a replay and under a frozen clock in tests.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use super::wire::{
     self, Ack, AckResult, Alliance, Caps, ContactKind, DashClock, DashFsd, DashFsdRefusal,
-    DashMotion, DashPathMeta, DashRobot, DashState, Drive, DriveState, EndCue, EndReason,
-    FsdStatus, FsdTarget, Hello, Period, RefusalSource, Safety, StructTopic, Trip,
+    DashFuel, DashMotion, DashPathMeta, DashRobot, DashState, Drive, DriveState, EndCue, EndReason,
+    FsdStatus, FsdTarget, FuelSource, Hello, Period, RefusalSource, Safety, StructTopic, Trip,
 };
 use crate::autos::Pose;
 use crate::nt::NtValue;
@@ -31,6 +32,7 @@ pub const SAFETY_HOLD_US: i64 = 500_000;
 pub const ROBOTS_MAX_AGE_US: i64 = 500_000;
 pub const ROBOTS_FADE_US: i64 = 200_000;
 pub const ROBOTS_EXTRAPOLATE_MAX_US: i64 = 300_000;
+pub const FUEL_MAX_AGE_US: i64 = 500_000;
 /// Age above which a robot is drawn "coasting".
 pub const ROBOT_COASTING_S: f64 = 0.5;
 /// How long a drive change out of FSD waits for its `/dash/fsd` value (section 9.5).
@@ -47,6 +49,7 @@ pub enum Sample {
     Path(Vec<[f32; 2]>),
     PathMeta(DashPathMeta),
     Robots(Vec<DashRobot>),
+    Fuel(Arc<DashFuel>),
     Fsd(DashFsd),
     FsdRefusal(DashFsdRefusal),
     AutoOptions(Vec<String>),
@@ -55,20 +58,21 @@ pub enum Sample {
 }
 
 impl Sample {
-    fn slot(&self) -> usize {
+    fn topic(&self) -> &'static str {
         match self {
-            Sample::Hello(_) => 0,
-            Sample::State(_) => 1,
-            Sample::Clock(_) => 2,
-            Sample::Motion(_) => 3,
-            Sample::Path(_) => 4,
-            Sample::AutoOptions(_) => 5,
-            Sample::AutoSelected(_) => 6,
-            Sample::Ack(_) => 7,
-            Sample::PathMeta(_) => 8,
-            Sample::Robots(_) => 9,
-            Sample::Fsd(_) => 10,
-            Sample::FsdRefusal(_) => 11,
+            Sample::Hello(_) => wire::HELLO,
+            Sample::State(_) => wire::STATE,
+            Sample::Clock(_) => wire::CLOCK,
+            Sample::Motion(_) => wire::MOTION,
+            Sample::Path(_) => wire::PATH,
+            Sample::PathMeta(_) => wire::PATH_META,
+            Sample::Robots(_) => wire::ROBOTS,
+            Sample::Fuel(_) => wire::FUEL,
+            Sample::Fsd(_) => wire::FSD,
+            Sample::FsdRefusal(_) => wire::FSD_REFUSAL,
+            Sample::AutoOptions(_) => wire::AUTO_OPTIONS,
+            Sample::AutoSelected(_) => wire::AUTO_SELECTED,
+            Sample::Ack(_) => wire::ACK,
         }
     }
 }
@@ -328,6 +332,7 @@ pub struct DashModel {
     robots: Option<Stamped<Vec<DashRobot>>>,
     robots_fresh: bool,
     robots_unpublished_us: Option<i64>,
+    fuel: Option<Timed<Arc<DashFuel>>>,
     fsd: Option<Stamped<DashFsd>>,
     fsd_fresh: bool,
     fsd_check: Option<(i64, i64)>,
@@ -396,6 +401,7 @@ impl DashModel {
         self.contact_since_us = None;
         self.robots_fresh = false;
         self.robots_unpublished_us = None;
+        self.fuel = None;
         self.fsd_fresh = false;
         self.fsd_check = None;
         self.pending_end = None;
@@ -448,6 +454,7 @@ impl DashModel {
 
     /// The robot's publisher went away: NT unannounced the topic.
     pub fn unpublish(&mut self, topic: &str) {
+        self.held.retain(|(s, _, _)| s.topic() != topic);
         match topic {
             wire::PATH if self.path.is_some() => {
                 self.path = Some(Timed {
@@ -458,6 +465,7 @@ impl DashModel {
                 self.path_arrived_us = self.now_us;
             }
             wire::ROBOTS => self.robots_unpublished_us = Some(self.now_us),
+            wire::FUEL => self.fuel = None,
             _ => {}
         }
     }
@@ -524,6 +532,7 @@ impl DashModel {
             wire::MOTION => DashMotion::decode(b).map(Sample::Motion),
             wire::PATH_META => DashPathMeta::decode(b).map(Sample::PathMeta),
             wire::ROBOTS => wire::decode_robots(b).map(Sample::Robots),
+            wire::FUEL => DashFuel::decode(b).map(|f| Sample::Fuel(Arc::new(f))),
             wire::FSD => DashFsd::decode(b).map(Sample::Fsd),
             wire::FSD_REFUSAL => DashFsdRefusal::decode(b).map(Sample::FsdRefusal),
             _ => wire::decode_path(b).map(Sample::Path),
@@ -547,9 +556,9 @@ impl DashModel {
             return;
         }
         if !self.hello_fresh {
-            let slot = sample.slot();
+            let topic = sample.topic();
             if !matches!(sample, Sample::Ack(_) | Sample::FsdRefusal(_)) {
-                self.held.retain(|(s, _, _)| s.slot() != slot);
+                self.held.retain(|(s, _, _)| s.topic() != topic);
             }
             self.held.push((sample, at_us, server_us));
             return;
@@ -582,6 +591,7 @@ impl DashModel {
                 self.robots_fresh = true;
                 self.robots_unpublished_us = None;
             }
+            Sample::Fuel(f) => self.take_fuel(f, at_us),
             Sample::Fsd(f) => self.take_fsd(f, at_us, server_us),
             Sample::FsdRefusal(r) => self.take_refusal(r, at_us, server_us),
             Sample::AutoOptions(o) => {
@@ -599,6 +609,14 @@ impl DashModel {
                 }
             }
         }
+    }
+
+    fn take_fuel(&mut self, fuel: Arc<DashFuel>, at_us: i64) {
+        let value = match self.fuel.take() {
+            Some(old) if old.value == fuel => old.value,
+            _ => fuel,
+        };
+        self.fuel = Some(Timed { value, at_us });
     }
 
     fn take_state(&mut self, state: DriveState, at_us: i64, server_us: i64) {
@@ -779,6 +797,7 @@ impl DashModel {
             self.metas.clear();
             self.paired = None;
             self.robots = None;
+            self.fuel = None;
             self.fsd = None;
             self.pending_end = None;
             self.refusal_baseline = None;
@@ -1035,6 +1054,17 @@ impl DashModel {
             })
             .collect();
         RobotsView { robots, opacity }
+    }
+
+    /// The ball map to draw now, whatever the drive state. `None` hides it: no `FUEL` capability,
+    /// an unknown source, a value over `FUEL_MAX_AGE_US` old, or no topic on this connection. While
+    /// the cells stay the same so does the `Arc`, so `Arc::ptr_eq` tells whether to redraw.
+    pub fn fuel(&self) -> Option<&Arc<DashFuel>> {
+        let fuel = self.fuel.as_ref().filter(|_| self.connected)?;
+        let shown = self.hello()?.caps().fuel
+            && self.now_us - fuel.at_us <= FUEL_MAX_AGE_US
+            && !matches!(fuel.value.source, FuelSource::Unknown(_));
+        shown.then_some(&fuel.value)
     }
 
     /// `None` without `FSD_CMD` or before the first value: no pin and no stance slider.
@@ -1879,6 +1909,121 @@ mod tests {
         }
     }
 
+    impl Robot {
+        fn fuel(&mut self, balls_20th: u8, source: u8) {
+            let mut f = DashFuel::unseen(FuelSource::from_wire(source));
+            f.balls_20th[70] = balls_20th;
+            f.conf[70] = 255;
+            self.put(wire::FUEL, "struct:DashFuel", NtValue::Raw(f.encode()));
+        }
+
+        fn fuel_shown(&self) -> Option<u8> {
+            self.m.fuel().map(|f| f.balls_20th[70])
+        }
+    }
+
+    #[test]
+    fn fuel_is_drawn_until_it_is_old_in_every_drive_state() {
+        let mut r = Robot::connected(wire::CAP_FUEL);
+        assert_eq!(r.fuel_shown(), None);
+        r.fuel(30, 1);
+        assert_eq!(
+            r.fuel_shown(),
+            Some(30),
+            "without any motion or drive state"
+        );
+        for drive in 0..=9 {
+            r.drive(drive);
+            assert_eq!(r.fuel_shown(), Some(30), "drive {drive}");
+        }
+        r.later(500);
+        assert_eq!(r.fuel_shown(), Some(30), "0.5 s old");
+        r.later(1);
+        assert_eq!(r.fuel_shown(), None);
+        r.fuel(30, 2);
+        assert_eq!(r.fuel_shown(), Some(30));
+        r.fuel(30, 3);
+        assert_eq!(r.fuel_shown(), None, "an unknown source hides the map");
+        assert_eq!(r.m.faults().count(), 0);
+    }
+
+    #[test]
+    fn fuel_needs_its_capability_and_nothing_else() {
+        for (caps, shown) in [(0, None), (127, None), (128, Some(9)), (255, Some(9))] {
+            let mut r = Robot::connected(caps);
+            r.fuel(9, 1);
+            assert_eq!(r.fuel_shown(), shown, "caps {caps}");
+        }
+        let mut r = Robot::connected(128);
+        r.fuel(9, 1);
+        r.put(wire::HELLO, "int[]", hello(7, 0));
+        assert_eq!(r.fuel_shown(), None);
+    }
+
+    #[test]
+    fn a_malformed_fuel_value_is_dropped_with_a_fault() {
+        let good = DashFuel::unseen(FuelSource::RealCameras).encode();
+        let mut other_grid = good.clone();
+        other_grid[1] = 68;
+        for bad in [good[1..].to_vec(), other_grid] {
+            let mut r = Robot::connected(128);
+            r.fuel(9, 1);
+            r.put(wire::FUEL, "struct:DashFuel", NtValue::Raw(bad));
+            assert_eq!(r.fuel_shown(), Some(9));
+            assert_eq!(r.m.notices(), [Notice::Fault(wire::FUEL.into())]);
+        }
+    }
+
+    #[test]
+    fn fuel_goes_with_its_topic_its_link_and_its_robot() {
+        let mut r = Robot::connected(128);
+        r.fuel(9, 1);
+        r.m.unpublish(wire::FUEL);
+        assert_eq!(r.fuel_shown(), None);
+        r.fuel(9, 1);
+        r.m.set_connected(false);
+        assert_eq!(r.fuel_shown(), None);
+        r.m.set_connected(true);
+        r.put(wire::HELLO, "int[]", hello(7, 128));
+        assert_eq!(r.fuel_shown(), None, "an earlier connection's map");
+
+        r.fuel(9, 1);
+        r.put(wire::HELLO, "int[]", hello(8, 128));
+        assert_eq!(r.m.restarts(), 1);
+        assert_eq!(r.fuel_shown(), None, "the robot before the restart sent it");
+        r.fuel(4, 1);
+        assert_eq!(r.fuel_shown(), Some(4));
+
+        for (unpublished, shown) in [(false, Some(5)), (true, None)] {
+            r.m.set_connected(false);
+            r.m.set_connected(true);
+            r.fuel(5, 1);
+            assert_eq!(r.fuel_shown(), None, "waits for the hello");
+            if unpublished {
+                r.m.unpublish(wire::FUEL);
+            }
+            r.put(wire::HELLO, "int[]", hello(8, 128));
+            assert_eq!(r.fuel_shown(), shown);
+        }
+    }
+
+    #[test]
+    fn a_repeated_fuel_map_is_the_same_arc_and_a_clone_shares_it() {
+        let mut r = Robot::connected(128);
+        r.fuel(9, 1);
+        let first = r.m.fuel().unwrap().clone();
+        r.later(400);
+        r.fuel(9, 1);
+        r.later(400);
+        assert!(
+            Arc::ptr_eq(&first, r.m.fuel().unwrap()),
+            "and is fresh again"
+        );
+        assert!(Arc::ptr_eq(&first, r.m.clone().fuel().unwrap()));
+        r.fuel(10, 1);
+        assert!(!Arc::ptr_eq(&first, r.m.fuel().unwrap()));
+    }
+
     #[test]
     fn robots_out_of_bounds_are_a_fault_and_perception_is_awaited() {
         let mut r = Robot::connected(15);
@@ -2456,7 +2601,8 @@ mod tests {
     fn nothing_changes_by_time_alone_once_settled() {
         let shown = |m: &DashModel| {
             format!(
-                "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                m.fuel(),
                 m.link(),
                 m.robot(),
                 m.clock_view(),
@@ -2468,8 +2614,9 @@ mod tests {
         };
         for (lost, running) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
             for drive in 0..=8 {
-                let mut r = Robot::connected(15);
+                let mut r = Robot::connected(15 | wire::CAP_FUEL);
                 r.drive(drive);
+                r.fuel(9, 1);
                 r.put(
                     wire::CLOCK,
                     "struct:DashClock",
