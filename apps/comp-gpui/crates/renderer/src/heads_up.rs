@@ -10,6 +10,7 @@ use protocol::{
 
 use crate::centerline::Pose;
 use crate::field::Field;
+use crate::fuel_map::FuelMap;
 use crate::ground::Stance;
 use crate::look::{BACKGROUND, CARPET_Y};
 use crate::model::{Model, ModelKey};
@@ -49,6 +50,7 @@ pub struct HeadsUp {
     bounds: Option<(Vec3, Vec3)>,
     bumper: Option<(Vec3, Vec3)>,
     field: Field,
+    fuel: FuelMap,
     path: PathLine,
     others: OtherRobots,
     frames: u32,
@@ -80,6 +82,7 @@ impl HeadsUp {
             bounds: None,
             bumper: None,
             field: Field::new(robot, &layers, world),
+            fuel: FuelMap::new(&layers, world),
             path: PathLine::new(&layers, world),
             others: OtherRobots::new(&layers, world),
             frames: 0,
@@ -119,6 +122,10 @@ impl HeadsUp {
 
     pub fn set_path(&mut self, points: &[[f32; 2]], rolling: bool) {
         self.path.set_points(points, rolling);
+    }
+
+    pub fn set_fuel(&mut self, balls_20th: &[u8]) {
+        self.fuel.set(balls_20th);
     }
 
     pub fn set_robots(&mut self, robots: &Robots) {
@@ -185,6 +192,7 @@ impl HeadsUp {
             warm_up,
             world,
         );
+        self.fuel.update(dt, driving, warm_up, world);
         self.others.update(dt, eye, driving, warm_up, world);
         self.is_far = see_far(
             self.is_far,

@@ -1,5 +1,5 @@
 //! The 3D view's renderer process for this app, and what it is told: who drives, where the robot
-//! is, the path ahead and the other robots. The views themselves are `host::view3d::View3d`s in
+//! is, the path ahead, the other robots and the balls. The views themselves are `host::view3d::View3d`s in
 //! the HUD.
 
 use std::sync::OnceLock;
@@ -156,6 +156,7 @@ pub fn install(
                 stirred.tick(ROBOTS_EVERY, resting, cx).await;
                 let sent = this.update(cx, |this, cx| {
                     this.send_robots(cx);
+                    this.send_fuel(cx);
                     this.data.read(cx).settled()
                 });
                 match sent {
@@ -302,6 +303,13 @@ impl Robot3d {
         });
         self.path = path;
         self.send_robots(cx);
+        self.send_fuel(cx);
+    }
+
+    fn send_fuel(&mut self, cx: &mut Context<Self>) {
+        let map = self.data.read(cx).dash.fuel().cloned();
+        let balls = map.as_ref().map_or(&[][..], |map| &map.balls_20th);
+        self.bridge.update(cx, |bridge, _| bridge.set_fuel(balls));
     }
 
     fn send_robots(&mut self, cx: &mut Context<Self>) {
@@ -401,10 +409,16 @@ fn log_stats(view: &Entity<View3d>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use dash_core::dash::model::Sample;
     use dash_core::dash::{DriveState, PathShown};
+    use gpui::TestAppContext;
+    use gpui_kit::AppContext as _;
     use protocol::DriveMode;
 
-    use super::{PathSource, path_source, robots_message, view_mode};
+    use super::{PathSource, Renderer, path_source, robots_message, view_mode};
+    use crate::mock::{MockData, Scenario};
     use dash_core::playback::Alliance;
 
     #[test]
@@ -459,6 +473,45 @@ mod tests {
             route
         );
         assert_eq!(path_source(preview, PathShown::Nothing, None, ""), route);
+    }
+
+    #[test]
+    fn the_renderer_gets_the_ball_map_the_model_shows() {
+        let mut cx = TestAppContext::single();
+        let data = cx.update(|cx| {
+            let data = cx.new(|_| MockData::new(Scenario::Teleop));
+            crate::autos::init(data.clone(), None, cx);
+            let autos = crate::autos::service(cx);
+            super::install(Renderer::that_never_starts(), data.clone(), autos, cx);
+            data
+        });
+        let sent = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let robot = super::try_get(cx).unwrap();
+                robot.read(cx).bridge().read(cx).fuel().to_vec()
+            })
+        };
+        let first = cx.update(|cx| data.read(cx).dash.fuel().unwrap().clone());
+        assert_eq!(sent(&mut cx), first.balls_20th);
+
+        let mut next = (*first).clone();
+        next.balls_20th[70] = first.balls_20th[70].wrapping_add(9);
+        cx.update(|cx| {
+            data.update(cx, |data, cx| {
+                data.put(Sample::Fuel(Arc::new(next.clone())));
+                cx.notify();
+            })
+        });
+        assert_eq!(sent(&mut cx), next.balls_20th);
+
+        cx.update(|cx| {
+            data.update(cx, |data, cx| {
+                data.connect_robot(false);
+                cx.notify();
+            })
+        });
+        assert!(sent(&mut cx).is_empty());
     }
 
     fn tracked(

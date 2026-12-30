@@ -4,6 +4,7 @@
 //! cargo run --release -p renderer --example render_run -- OUT_DIR
 //!     [--size 1920x1080] [--fps 60] [--red] [--from S] [--to S] [--stills S,S,..] [--no-video]
 //!     [--timing] [--renderer PATH] [--robots: five other robots from drive-sim's tracker]
+//!     [--fuel: a map of made-up balls]
 //!     [--peek: with scripted fingers on the view, drawn as dots]
 //!     [--replay FILE.wpilog: the recorded run's /dash values in place of drive-sim's, from and to
 //!     in seconds of the log]
@@ -31,6 +32,7 @@ mod run {
     use dash_core::dash::model::DashModel;
     use dash_core::dash::replay::Replay;
     use dash_core::dash::{DriveState, PathShown};
+    use drive_sim::fuel::Fuel;
     use drive_sim::{DURATION_S, DriveSim, touches};
     use protocol::{DriveMode, FieldPose, Pointer, PointerKind, Scene, ToProducer, buttons};
 
@@ -44,7 +46,7 @@ mod run {
         let (mut red, mut video, mut peek, mut robots) = (false, true, false, false);
         let mut stills: Vec<f64> = Vec::new();
         let mut flags = Vec::new();
-        let mut timing = false;
+        let (mut timing, mut with_fuel) = (false, false);
         let mut replay = None;
         let mut renderer = std::env::current_exe()
             .unwrap()
@@ -60,6 +62,7 @@ mod run {
                 "--red" => red = true,
                 "--peek" => peek = true,
                 "--robots" => robots = true,
+                "--fuel" => with_fuel = true,
                 "--no-video" => video = false,
                 "--timing" => (timing, video) = (true, false),
                 "--renderer" => renderer = value().into(),
@@ -83,6 +86,7 @@ mod run {
         let mut encoder = video.then(|| encoder(&out.join(format!("{name}.mp4")), size, fps));
         let (mut gpu_ms, mut cpu_ms) = (Vec::new(), Vec::new());
         let sim = DriveSim::new(red);
+        let fuel = with_fuel.then(|| Fuel::new(&sim));
         let mut recorded = replay.map(|path| Recorded::open(&path, from));
         let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
         let messages = match &mut recorded {
@@ -94,6 +98,12 @@ mod run {
         }
         if let Some(value) = sim.robots(None, from).filter(|_| robots) {
             host.send(&ToProducer::Robots(value));
+        }
+        let balls = |since, t| fuel.as_ref().and_then(|fuel| fuel.balls_20th(since, t));
+        if let Some(balls) = balls(None, from) {
+            host.send(&ToProducer::Fuel {
+                balls_20th: balls.to_vec(),
+            });
         }
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));
@@ -130,6 +140,11 @@ mod run {
             }
             if let Some(value) = sim.robots(Some(t), next).filter(|_| robots) {
                 host.send(&ToProducer::Robots(value));
+            }
+            if let Some(balls) = balls(Some(t), next) {
+                host.send(&ToProducer::Fuel {
+                    balls_20th: balls.to_vec(),
+                });
             }
             for touch in touches::touches(t, next).into_iter().filter(|_| peek) {
                 host.send(&ToProducer::Pointer(Pointer {

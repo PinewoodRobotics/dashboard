@@ -12,6 +12,7 @@ pub const CARPET_Y: f32 = -0.053;
 pub const DEPTH_SORT_BIAS: f32 = -6.0e4;
 pub const SURFACE_SORT_BIAS: f32 = -5.0e4;
 pub const PARKED_GROUND_SORT_BIAS: f32 = -3.5e4;
+pub const FUEL_MAP_SORT_BIAS: f32 = -3.2e4;
 pub const ROBOT_SHADOW_SORT_BIAS: f32 = -3.0e4;
 pub const OTHERS_HALO_SORT_BIAS: f32 = -2.5e4;
 pub const PATH_SORT_BIAS: f32 = -2.0e4;

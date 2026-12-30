@@ -4,6 +4,7 @@
 //! would, ten times a second and whoever drives: where the robot goes under its current plan, so
 //! a new goal or a person taking over shows as a replan.
 
+pub mod fuel;
 mod motion;
 pub mod others;
 pub mod touches;

@@ -3,9 +3,9 @@
 
 use crate::centerline::ROBOT_HALF_M;
 
-const RIDGE_X_M: f64 = 3.645;
-const FOOT_M: f64 = 0.605;
-const EDGE_M: f64 = 0.565;
+pub const RIDGE_X_M: f64 = 3.645;
+pub const FOOT_M: f64 = 0.605;
+pub const EDGE_M: f64 = 0.565;
 const EDGE_HEIGHT_M: f64 = 0.0165;
 const SLOPE: f64 = 0.265;
 /// Beside the bumps stands the trench. Where a wrong pose puts the robot into it, the ground

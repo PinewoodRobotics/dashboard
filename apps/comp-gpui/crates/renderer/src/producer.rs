@@ -15,6 +15,7 @@ use bevy::render::renderer::RenderQueue;
 use protocol::{Scene, ToHost, ToProducer};
 
 use crate::field::FieldMaterial;
+use crate::fuel_map::FuelMaterial;
 use crate::heads_up::HeadsUp;
 use crate::link::HostLink;
 use crate::model::{LoadedModel, Model, ModelKey};
@@ -216,6 +217,7 @@ impl Producer {
                 self.heads_up.set_path(&points, rolling);
             }
             ToProducer::Robots(robots) => self.heads_up.set_robots(&robots),
+            ToProducer::Fuel { balls_20th } => self.heads_up.set_fuel(&balls_20th),
             ToProducer::Ack {
                 view,
                 generation,
@@ -397,6 +399,7 @@ impl ScenePrint {
             world.component_id::<Assets<RobotMaterial>>(),
             world.component_id::<Assets<PathMaterial>>(),
             world.component_id::<Assets<OthersMaterial>>(),
+            world.component_id::<Assets<FuelMaterial>>(),
         ];
         Self {
             placed: world.query(),

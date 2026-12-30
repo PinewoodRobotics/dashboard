@@ -21,6 +21,7 @@ pub struct Bridge3d {
     drive: DriveState,
     planned_path: (Vec<[f32; 2]>, bool),
     robots: Robots,
+    fuel: Vec<u8>,
 }
 
 /// A renderer that is on its way up while there is no GPUI app yet to own its [`Bridge3d`].
@@ -67,6 +68,7 @@ impl Bridge3d {
                 drive: DriveState::UNKNOWN,
                 planned_path: (Vec::new(), false),
                 robots: Robots::none(),
+                fuel: Vec::new(),
             }
         })
     }
@@ -139,6 +141,24 @@ impl Bridge3d {
             .send(&ToProducer::Robots(self.robots.clone()));
     }
 
+    /// The map of the balls, empty for none. See [`ToProducer::Fuel`].
+    pub fn set_fuel(&mut self, balls_20th: &[u8]) {
+        if self.fuel != balls_20th {
+            self.fuel = balls_20th.to_vec();
+            self.send_fuel();
+        }
+    }
+
+    pub fn fuel(&self) -> &[u8] {
+        &self.fuel
+    }
+
+    fn send_fuel(&self) {
+        self.supervisor.link().send(&ToProducer::Fuel {
+            balls_20th: self.fuel.clone(),
+        });
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid.or_else(|| self.supervisor.pid())
     }
@@ -178,6 +198,7 @@ impl Bridge3d {
                 self.status.clear();
                 self.send_planned_path();
                 self.send_robots();
+                self.send_fuel();
                 self.supervisor.link().send(&ToProducer::Drive(self.drive));
                 self.views.retain(|_, view| view.upgrade().is_some());
                 for view in self.views.values() {
@@ -218,5 +239,55 @@ impl Bridge3d {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::BufRead;
+
+    use gpui::TestAppContext;
+    use protocol::ToProducer;
+
+    use super::{Bridge3d, Launched};
+    use crate::renderer::{RendererEvent, RendererSupervisor};
+
+    fn newest_map(mut process: impl BufRead) -> Option<Vec<u8>> {
+        let mut newest = None;
+        while let Some(message) = protocol::read_message(&mut process).unwrap() {
+            if let ToProducer::Fuel { balls_20th } = message {
+                newest = Some(balls_20th);
+            }
+        }
+        newest
+    }
+
+    #[test]
+    fn a_renderer_that_starts_again_is_sent_the_ball_map_again() {
+        let mut cx = TestAppContext::single();
+        let supervisor = RendererSupervisor::without_a_process();
+        let link = supervisor.link();
+        let (send, events) = async_channel::unbounded();
+        let bridge = cx.update(|cx| Bridge3d::adopt(Launched { supervisor, events }, cx));
+        let start = |cx: &mut TestAppContext, pid| {
+            let process = link.connect();
+            send.send_blocking(RendererEvent::Connected { pid })
+                .unwrap();
+            cx.run_until_parked();
+            process
+        };
+
+        let first = start(&mut cx, 1);
+        let map = vec![7; 2211];
+        cx.update(|cx| bridge.update(cx, |bridge, _| bridge.set_fuel(&map)));
+        link.disconnect();
+        assert_eq!(newest_map(first).as_ref(), Some(&map));
+
+        let status = "killed".to_string();
+        send.send_blocking(RendererEvent::Exited { pid: 1, status })
+            .unwrap();
+        let second = start(&mut cx, 2);
+        link.disconnect();
+        assert_eq!(newest_map(second), Some(map));
     }
 }

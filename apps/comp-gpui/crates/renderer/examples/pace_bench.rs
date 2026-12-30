@@ -3,6 +3,7 @@
 //!
 //! cargo run --release -p renderer --example pace_bench -- [--replay FILE.wpilog] [--seconds 20]
 //!     [--from S] [--fps 120] [--refresh 60] [--size 1920x1080] [--renderer PATH]
+//!     [--drive: drive-sim's run in place of a replay] [--fuel: a map of made-up balls]
 //!     [--wake [--moves-ms 500]]
 //!     [renderer flags such as --robot PATH --robot-far PATH --field PATH]
 //!
@@ -31,6 +32,8 @@ mod bench {
     use dash_core::dash::model::{DashModel, ROBOTS_EXTRAPOLATE_MAX_US};
     use dash_core::dash::replay::Replay;
     use dash_core::dash::{Alliance, ContactKind, DriveState, PathShown};
+    use drive_sim::fuel::Fuel;
+    use drive_sim::{DURATION_S, DriveSim};
     use protocol::{
         Bumpers, DriveMode, FieldPose, OtherRobot, Painted, ROBOTS_VERSION, RobotContact, Robots,
         Scene, ToHost, ToProducer,
@@ -48,6 +51,7 @@ mod bench {
         let (mut seconds, mut from) = (20.0f64, 0.0f64);
         let mut replay = None;
         let (mut wakes, mut moves_for) = (false, Duration::from_millis(500));
+        let (mut drives, mut with_fuel) = (false, false);
         let mut flags = Vec::new();
         let mut renderer = std::env::current_exe()
             .unwrap()
@@ -61,6 +65,8 @@ mod bench {
                 "--seconds" => seconds = value().parse().unwrap(),
                 "--from" => from = value().parse().unwrap(),
                 "--replay" => replay = Some(PathBuf::from(value())),
+                "--drive" => drives = true,
+                "--fuel" => with_fuel = true,
                 "--wake" => wakes = true,
                 "--moves-ms" => moves_for = Duration::from_millis(value().parse().unwrap()),
                 "--renderer" => renderer = value().into(),
@@ -70,6 +76,9 @@ mod bench {
         let (width, height) = size.split_once('x').expect("size as WxH");
         let size = (width.parse().unwrap(), height.parse().unwrap());
 
+        let sim = DriveSim::new(false);
+        let fuel = with_fuel.then(|| Fuel::new(&sim));
+        let mut sim_t = 0.0;
         let mut recorded = replay.map(|path| Recorded::open(&path, from));
         let mut host = FakeHost::launch(renderer.to_str().unwrap(), &flags);
         let pid = host.child.id();
@@ -99,7 +108,8 @@ mod bench {
         let mut stats = Stats::default();
         let mut paint = 0u64;
         let mut replay_t = from;
-        let mut waking = wakes.then(|| Wakes::new(started + warm_up + Duration::from_secs(3), moves_for));
+        let mut waking =
+            wakes.then(|| Wakes::new(started + warm_up + Duration::from_secs(3), moves_for));
         loop {
             // As on a display, a refresh that has passed is not painted for later.
             let passed = started.elapsed().as_secs_f64() * refresh;
@@ -188,6 +198,20 @@ mod bench {
             if let Some(waking) = &mut waking {
                 waking.move_on(&mut host);
             }
+            let next = sim_t + period.as_secs_f64();
+            if drives {
+                for message in sim.messages(Some(sim_t), next) {
+                    host.send(&message);
+                }
+            }
+            if let Some(fuel) = &fuel
+                && let Some(balls) = fuel.balls_20th(Some(sim_t), next)
+            {
+                host.send(&ToProducer::Fuel {
+                    balls_20th: balls.to_vec(),
+                });
+            }
+            sim_t = if next < DURATION_S { next } else { 0.0 };
             if let Some(recorded) = &mut recorded {
                 replay_t += period.as_secs_f64();
                 if replay_t >= recorded.end_s {

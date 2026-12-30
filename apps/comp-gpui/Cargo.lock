@@ -4385,6 +4385,7 @@ dependencies = [
  "async-channel",
  "drive-sim",
  "gpui-kit",
+ "gpui-pre",
  "gpui-pre-apple",
  "libc",
  "log",

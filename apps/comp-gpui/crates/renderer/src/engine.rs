@@ -53,6 +53,7 @@ pub fn start() -> App {
         ExtractComponentPlugin::<CopyTo>::default(),
         crate::field::plugin,
         crate::robot_look::plugin,
+        crate::fuel_map::plugin,
         crate::path_line::plugin,
         crate::others::plugin,
     ))
