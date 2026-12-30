@@ -44,14 +44,11 @@ pub fn ring_angle(led: usize) -> f32 {
     }
 }
 
-pub fn ring_radius_mm() -> f32 {
-    RING.iter()
-        .map(|&i| {
-            let [x, y, _] = position_mm(i);
-            x.hypot(y)
-        })
-        .sum::<f32>()
-        / RING.len() as f32
+/// How far round its loop a ring or grip LED sits from the point nearest the driver, 0 to 1 and the
+/// same both ways: midway between the straight line and the arc, for even strides LED to LED.
+pub fn round_from_driver(led: usize) -> f32 {
+    let off = bearing_deg(led).map_or(0.0, |b| (180.0 - b).abs());
+    ((off / 2.0).to_radians().sin() + off / 180.0) / 2.0
 }
 
 pub fn x_mm(led: usize) -> f32 {
