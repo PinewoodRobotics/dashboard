@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 
 use super::blur::{Blurred, Glyphs};
-use crate::anim::Spring;
+use crate::anim::{self, Spring};
 use crate::theme::{INTER, WHITE, ZINC_400, weight};
 use crate::widgets::dpx;
 
@@ -76,7 +76,7 @@ impl Line {
     }
 
     fn next(text: Text) -> Self {
-        let going = Going::Next(Instant::now());
+        let going = Going::Next(anim::now());
         Self { text, going, below: Spring::new(1.0), blur: Spring::new(1.0), shown: Spring::new(0.0) }
     }
 
@@ -131,7 +131,7 @@ impl Words {
         if self.label.text != text {
             self.label.leave();
             let next = match self.leaving.iter().position(|line| line.text == text) {
-                Some(back) => Line { going: Going::Next(Instant::now()), ..self.leaving.remove(back) },
+                Some(back) => Line { going: Going::Next(anim::now()), ..self.leaving.remove(back) },
                 None => Line::next(text),
             };
             self.leaving.push(std::mem::replace(&mut self.label, next));
@@ -139,7 +139,7 @@ impl Words {
         self.leaving.retain(Line::visible);
         if let Going::Next(since) = self.label.going {
             let clear = self.leaving.iter().all(|line| line.shown.value() <= FAINT);
-            if clear && (self.blurred(&self.label.text).is_some() || since.elapsed() >= PATIENCE) {
+            if clear && (self.blurred(&self.label.text).is_some() || anim::now() - since >= PATIENCE) {
                 self.label.come();
             }
         }
@@ -252,9 +252,10 @@ mod tests {
     use anyhow::Result;
 
     use super::*;
+    use crate::anim::held;
     use crate::theme::TOUCH_DESIGN;
 
-    const FRAME: Duration = Duration::from_millis(5);
+    const FRAME_MS: u64 = 5;
 
     fn reason(why: &'static str) -> Text {
         Text::Reason(why.into())
@@ -267,13 +268,12 @@ mod tests {
 
     /// Says it for so long, and that nothing jumps from one frame to the next meanwhile.
     fn say(words: &mut Words, text: Text, ms: u64) {
-        let until = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < until {
-            let (before, then) = (seen(words), Instant::now());
+        let far = 0.04 + 30.0 * FRAME_MS as f32 / 1000.0;
+        for _ in 0..ms.div_ceil(FRAME_MS) {
+            let before = seen(words);
             words.say(text.clone());
             assert_eq!(words.says(), text.words(), "at once");
-            std::thread::sleep(FRAME);
-            let far = 0.04 + 30.0 * then.elapsed().as_secs_f32();
+            held::pass(FRAME_MS);
             let now = seen(words);
             for (text, is) in &now {
                 let was = before.iter().find(|(t, _)| t == text).map_or([1.0, 1.0, 0.0], |(_, was)| *was);
@@ -294,6 +294,7 @@ mod tests {
 
     #[std::prelude::v1::test]
     fn one_text_leaves_up_blurring_and_the_next_rises_into_place() {
+        let _held = held::hold();
         let mut words = Words::new(Text::Start);
         assert!(!words.running());
         say(&mut words, Text::NotConnected, 70);
@@ -310,6 +311,7 @@ mod tests {
     #[std::prelude::v1::test]
     fn a_change_in_the_middle_of_another_goes_on_from_what_is_seen_to_the_last_text() {
         let texts = [Text::Start, Text::NotConnected, Text::Stop, reason("Not stopped, use trim wheel"), reason("No")];
+        let _held = held::hold();
         for every in [6, 45, 110, 190, 290] {
             let mut words = Words::new(Text::Start);
             for i in 0..12 {
@@ -321,6 +323,7 @@ mod tests {
 
     #[std::prelude::v1::test]
     fn a_text_that_comes_back_turns_around_where_it_is() {
+        let _held = held::hold();
         let mut words = Words::new(Text::Start);
         say(&mut words, Text::NotConnected, 60);
         say(&mut words, Text::Start, 60);
@@ -330,6 +333,7 @@ mod tests {
 
     #[std::prelude::v1::test]
     fn two_texts_are_never_both_plain() {
+        let _held = held::hold();
         let mut words = Words::new(Text::Start);
         for (text, ms) in [(Text::NotConnected, 350), (Text::Start, 260), (Text::Stop, 130), (Text::Start, 400)] {
             for _ in 0..ms / 10 {
@@ -408,6 +412,7 @@ mod tests {
 
     #[std::prelude::v1::test]
     fn a_moving_text_is_painted_only_out_of_focus_and_a_resting_one_only_sharp() {
+        let _held = held::hold();
         let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(Blocks));
         let window = cx.open_window(TOUCH_DESIGN.map(px), |window, _| {
             window.set_rem_size(px(1.0));
@@ -435,7 +440,7 @@ mod tests {
                 assert!(!masks.contains(&glyph), "{text:?} in frame {frames}");
                 highest = masks.iter().map(|mask| mask.height).fold(highest, f32::max);
                 frames += 1;
-                std::thread::sleep(FRAME);
+                held::pass(FRAME_MS);
                 window.update(&mut cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap();
                 cx.run_until_parked();
             }

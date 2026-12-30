@@ -14,7 +14,7 @@ use super::field::FieldView;
 use super::fill::Fill;
 use super::words::{Text, Words};
 use super::{BUTTON, BUTTON_AT};
-use crate::anim::Tween;
+use crate::anim::{self, Tween};
 use crate::fsd;
 use crate::mock::MockData;
 use crate::theme::ease_out_css;
@@ -340,7 +340,7 @@ impl EngageButton {
     }
 
     fn explain(&mut self, text: SharedString, cx: &mut Context<Self>) {
-        self.reason = Some(Reason { text, at: Instant::now() });
+        self.reason = Some(Reason { text, at: anim::now() });
         cx.notify();
     }
 
@@ -436,7 +436,7 @@ impl EngageButton {
         if press.pressed && press.began != self.pressed {
             self.pressed = press.began;
             if self.live && (self.reported != Reported::On || self.can_stop) {
-                self.ripple(on_button(press.start), Held::Finger(Instant::now()));
+                self.ripple(on_button(press.start), Held::Finger(anim::now()));
             }
         }
         self.fill.settle();
@@ -444,7 +444,7 @@ impl EngageButton {
         let waits = |nonce| self.asked.iter().chain(&self.stops).any(|ask| ask.nonce == nonce && !ask.settled);
         for ripple in &mut self.ripples {
             let done = match ripple.held {
-                Held::Finger(since) => !press.pressed || since.elapsed() >= PRESS_HELD,
+                Held::Finger(since) => !press.pressed || anim::now() - since >= PRESS_HELD,
                 Held::Tap(nonce) => ripple.on_blue == blue && !waits(nonce),
                 Held::No => false,
             };
@@ -454,7 +454,7 @@ impl EngageButton {
         }
         let covered = |r: &Ripple| !self.fill.running() && r.on_blue != blue;
         self.ripples.retain(|r| !covered(r) && (r.held != Held::No || r.strength.running()));
-        self.reason.take_if(|reason| reason.at.elapsed() >= REASON_SHOWN);
+        self.reason.take_if(|reason| anim::now() - reason.at >= REASON_SHOWN);
         self.words.say(self.text());
         self.fill.running()
             || self.dim.running()

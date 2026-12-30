@@ -1,8 +1,6 @@
 //! Each new color of the button grows over the old one, from the tap that caused it or else from
 //! the center.
 
-use std::time::{Duration, Instant};
-
 use dash_core::dash::DriveState::{self, Estop, Fsd, Human};
 use gpui_kit::*;
 
@@ -45,21 +43,20 @@ fn disc(blue: &[bool], on: bool, from: Point<f32>) -> f32 {
 /// Watches the color that just came in until it is all there is.
 #[track_caller]
 fn grows(live: &mut Live, on: bool, from: Point<f32>) {
-    let began = Instant::now();
-    let (mut before, mut grew) = (0.0, false);
-    loop {
+    let (mut before, mut grew, mut old) = (0.0, false, COLS * ROWS);
+    for _ in 0..125 {
         let blocks = blue(live);
         let now = disc(&blocks, on, from);
         assert!(now >= before, "from {before} back to {now}");
-        let old = blocks.iter().filter(|b| **b != on).count();
+        old = blocks.iter().filter(|b| **b != on).count();
         grew |= now >= 12.0 && old >= 400;
         before = now;
         if old == 0 {
             break;
         }
-        assert!(began.elapsed() < Duration::from_secs(3), "{old} blocks are left");
         wait(8);
     }
+    assert_eq!(old, 0, "blocks are left");
     assert!(grew, "it did not grow from {from:?}");
 }
 

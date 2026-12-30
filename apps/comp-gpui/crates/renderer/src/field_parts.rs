@@ -19,6 +19,9 @@ pub const ATTRIBUTE_NORMAL: MeshVertexAttribute =
 pub const ATTRIBUTE_TINT: MeshVertexAttribute =
     MeshVertexAttribute::new("Tint", 0x5d1c_0b1a_77e1, VertexFormat::Unorm8x4);
 
+/// Where every piece is drawn, from the frame it is cut in, which has the carpet at y = 0.
+pub const PLACED_AT: Vec3 = Vec3::new(0.0, look::CARPET_Y, 0.0);
+
 /// The end of a bump, from its ridge and above the carpet.
 const BUMP_RIDGE_X_M: f32 = 3.645;
 const BUMP_END_M: [[f32; 2]; 5] = [
@@ -188,7 +191,7 @@ impl Surface {
     }
 
     fn cover(&self) -> Cover {
-        let corners = |t: &[u32; 3]| t.map(|i| Vec3::from(self.positions[i as usize]));
+        let corners = |t: &[u32; 3]| t.map(|i| PLACED_AT + Vec3::from(self.positions[i as usize]));
         let triangles = self.indices.as_chunks::<3>().0;
         Cover::new(triangles.iter().map(corners).collect())
     }
@@ -227,7 +230,7 @@ pub struct FieldPart {
     /// Below `STRUCTURES`, a structure as the light bake numbers them.
     pub place: usize,
     pub part: Part,
-    /// Of what is solid in it.
+    /// Of what is solid in it, where it is drawn.
     pub cover: Cover,
 }
 
@@ -462,6 +465,22 @@ mod tests {
         }
         assert!(bodies.is_leg(leg) && bodies.is_leg(foot));
         assert!(!bodies.is_leg(plate));
+    }
+
+    #[test]
+    fn a_piece_hides_what_is_behind_it_where_it_is_drawn() {
+        let mut wall = Surface::default();
+        let corners = [(0.0, -1.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+        wall.push_flat(&corners.map(|(y, z)| Vec3::new(0.0, y, z)), Vec3::X, [0; 3]);
+        let cover = wall.cover();
+        for (edge, inward) in [(0.0, 0.01), (1.0, -0.01)] {
+            let blocks = |height: f32| {
+                let at = |x: f32| Vec3::new(x, look::CARPET_Y + height, 0.0);
+                cover.blocks(at(2.0), at(-2.0))
+            };
+            assert!(blocks(edge + inward), "just inside the edge at {edge}");
+            assert!(!blocks(edge - inward), "just outside the edge at {edge}");
+        }
     }
 
     #[test]

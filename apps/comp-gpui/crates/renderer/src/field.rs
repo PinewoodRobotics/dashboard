@@ -20,7 +20,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{Shader, ShaderRef};
 
-use crate::field_parts::{ATTRIBUTE_NORMAL, ATTRIBUTE_TINT, FieldPart, Part, Piece};
+use crate::field_parts::{ATTRIBUTE_NORMAL, ATTRIBUTE_TINT, FieldPart, PLACED_AT, Part, Piece};
 use crate::field_places::{Kind, STRUCTURES, kind_of};
 use crate::look::{
     CARPET_Y, DEPTH_SORT_BIAS, GHOST_DEPTH_SORT_BIAS, GHOST_SURFACE_SORT_BIAS,
@@ -680,7 +680,7 @@ impl Field {
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 MeshTag::new(0),
-                Transform::from_xyz(0.0, CARPET_Y, 0.0),
+                Transform::from_translation(PLACED_AT),
                 Visibility::Hidden,
                 aabb,
                 self.render_layers.clone(),

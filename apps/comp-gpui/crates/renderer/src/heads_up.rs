@@ -435,7 +435,10 @@ mod tests {
     }
 
     const BLUE_HUB_X: f64 = 4.625;
-    const HUB_BODY: (Vec3, Vec3) = (Vec3::new(-4.25, 0.0, -0.6), Vec3::new(-3.04, 1.83, 0.6));
+    const HUB_BODY: (Vec3, Vec3) = (
+        Vec3::new(-4.25, CARPET_Y, -0.6),
+        Vec3::new(-3.04, CARPET_Y + 1.83, 0.6),
+    );
 
     fn hub() -> Lookout {
         Lookout::new(vec![Obstacle {

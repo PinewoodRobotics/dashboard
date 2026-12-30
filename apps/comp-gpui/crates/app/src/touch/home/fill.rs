@@ -78,16 +78,11 @@ impl Fill {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
+    use crate::anim::held;
 
     const A: Point<f32> = Point { x: 100.0, y: 30.0 };
     const B: Point<f32> = Point { x: 480.0, y: 70.0 };
-
-    fn wait(ms: u64) {
-        std::thread::sleep(Duration::from_millis(ms));
-    }
 
     #[test]
     fn a_change_that_was_never_seen_is_taken_back() {
@@ -99,16 +94,17 @@ mod tests {
 
     #[test]
     fn many_quick_changes_stay_few_and_end_on_the_last() {
+        let _held = held::hold();
         for last in [true, false] {
             let mut fill = Fill::new(!last);
             for i in 0..11 {
                 fill.grow((i % 2 == 0) == last, if i == 10 { B } else { A });
                 assert!(fill.growing.len() <= MOST);
                 assert!(fill.growing.windows(2).all(|two| two[0].blue != two[1].blue));
-                wait(120);
+                held::pass(120);
             }
             for _ in 0..40 {
-                wait(50);
+                held::pass(50);
                 fill.settle();
             }
             assert!(!fill.running() && fill.waiting.is_none());
@@ -118,6 +114,7 @@ mod tests {
 
     #[test]
     fn one_too_many_waits_and_then_grows_from_its_own_origin() {
+        let _held = held::hold();
         let mut fill = Fill::new(false);
         for i in 0..MOST {
             let spread = Tween::new(0.5);
@@ -126,7 +123,7 @@ mod tests {
         fill.growing.iter_mut().for_each(|g| g.spread.play(0.5, 1.0, 0.2));
         fill.grow(true, B);
         assert_eq!((fill.growing.len(), fill.waiting), (MOST, Some((true, B))));
-        wait(210);
+        held::pass(210);
         fill.settle();
         let fronts = fill.fronts();
         assert_eq!((fill.blue(), fronts.len(), fronts[0].blue, fronts[0].from), (false, 1, true, B));

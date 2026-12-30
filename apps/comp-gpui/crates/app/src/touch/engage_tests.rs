@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 use super::home::button::Reported;
 use super::home_tests::{BUTTON, button, driving_live, finger, touch, touch_after};
+use super::press_tests::wait;
 use super::redraw_tests::{Live, Rig, at};
 use super::{SettingsPage, TabId};
 use crate::mock::Scenario;
@@ -254,7 +255,7 @@ fn a_tap_that_engaged_once_does_not_claim_the_next_engage() {
     for (state, from) in [(DriveState::Fsd, TAPPED), (DriveState::Human, CENTER)] {
         live.rig.change(|d| d.put_drive(state));
         assert_eq!(button(&mut live.rig).2, from);
-        std::thread::sleep(Duration::from_millis(850));
+        wait(850);
     }
     live.rig.change(|d| d.put_drive(DriveState::Fsd));
     assert_eq!(button(&mut live.rig), (Reported::On, 1.0, CENTER));
