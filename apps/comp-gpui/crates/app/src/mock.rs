@@ -662,9 +662,12 @@ mod tests {
         assert!(count(&|b, c| b > 0 && c < 200) > 30, "fading");
         assert!(count(&|_, c| c == 0) > 300, "never seen");
         assert!(count(&|b, c| b == 0 && c == 255) > 30, "seen empty");
-        assert!(!data.run_mock_robot(), "not before its time");
-        std::thread::sleep(FUEL_EVERY);
-        assert!(data.run_mock_robot());
+        let mut sent = |at: Instant| {
+            data.fuel.as_mut().unwrap().sent = at;
+            data.run_mock_robot()
+        };
+        assert!(!sent(Instant::now() + Duration::from_secs(60)), "not before its time");
+        assert!(sent(Instant::now().checked_sub(FUEL_EVERY).unwrap()));
         assert_ne!(**data.dash.fuel().unwrap(), *first);
         data.relink(false);
         assert!(data.dash.fuel().is_none());
