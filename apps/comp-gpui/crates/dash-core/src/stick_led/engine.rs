@@ -1,11 +1,6 @@
-use std::array;
-use std::f32::consts::PI;
-
-use super::color::Rgb;
+use super::color::{Rgb, linear_to_perceptual};
 use super::geometry::{LED_COUNT, RING, TWIST_LEFT, TWIST_RIGHT, button_leds};
-use super::looks::{
-    self, Front, Wave, Wipe, comet, dark, lobe, ramp, ring_offset, ring_position, smooth, wrap_pi,
-};
+use super::looks::{self, comet, dark, lobe, ramp, ring_offset, ring_position, smooth, wrap_pi};
 use super::tuning as k;
 use crate::dash::wire::DashMotion;
 use crate::dash::{DriveState, Link};
@@ -254,27 +249,19 @@ impl StickLedEngine {
             Phase::Boot(_) if look == Look::Estop => Phase::Showing(Showing::cut(now, look)),
             Phase::Boot(b) if now - b.start >= b.end() => {
                 let at = b.start + b.end();
-                let transition = if look == Look::Off {
-                    Transition::Fade(k::BOOT_FADE_OUT_S)
+                let green = Showing::cut(at, Look::Human);
+                Phase::Showing(if look == Look::Human {
+                    green
                 } else {
-                    Transition::Wipe(Wipe::spread())
-                };
-                Phase::Showing(Showing {
-                    look,
-                    entered: at,
-                    transition,
-                    from: Source::Frozen(Box::new(b.frame(at))),
-                    from_gains: Gains::NONE,
+                    Showing {
+                        from_gains: Gains::NONE,
+                        ..green.change(at, look)
+                    }
                 })
             }
             Phase::Boot(_) => return,
-            Phase::Showing(s) if s.look != look => {
-                Phase::Showing(s.change(now, look, wave_from(&input.controls)))
-            }
-            Phase::Showing(s)
-                if s.transition != Transition::Settled
-                    && now - s.entered >= s.transition.duration() =>
-            {
+            Phase::Showing(s) if s.look != look => Phase::Showing(s.change(now, look)),
+            Phase::Showing(s) if s.transition != Transition::Settled && s.done(now) => {
                 Phase::Showing(Showing::cut(s.entered, s.look))
             }
             Phase::Showing(_) => return,
@@ -378,18 +365,6 @@ impl StickLedEngine {
     }
 }
 
-fn wave_from(controls: &StickControls) -> f32 {
-    let [x, y] = controls.push();
-    let twist = controls.twist();
-    if x.hypot(y) > k::PUSH_DEADBAND {
-        y.atan2(x)
-    } else if twist.abs() > k::TWIST_DEADBAND {
-        if twist > 0.0 { 0.0 } else { PI }
-    } else {
-        -PI / 2.0
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct MotionTarget {
     velocity: [f32; 2],
@@ -473,10 +448,6 @@ impl Look {
         }
     }
 
-    fn is_ai(self) -> bool {
-        matches!(self, Look::Auto | Look::Fsd)
-    }
-
     fn gains(self) -> Gains {
         match self {
             Look::Human => Gains {
@@ -526,64 +497,64 @@ impl Look {
         }
     }
 
-    fn entry(self, from: Look, toward: f32) -> Transition {
-        match (from, self) {
-            (_, Look::Estop) => Transition::Settled,
-            (_, Look::Human) => Transition::Wave(Wave::from_ring(toward)),
-            (a, b) if a.is_ai() && b.is_ai() => Transition::Wipe(Wipe::spread()),
-            (_, b) if b.is_ai() => Transition::Wipe(Wipe::grow()),
-            (_, Look::Off) => Transition::Wipe(Wipe::timed(
-                Front::In,
-                k::DISABLE_FADE_S,
-                k::DISABLE_EDGE_MM,
-            )),
-            (_, Look::Fault) => {
-                Transition::Wipe(Wipe::timed(Front::Out, k::FAULT_IN_S, k::SPREAD_EDGE_MM))
-            }
-            (_, Look::Test) => {
-                Transition::Wipe(Wipe::timed(Front::Across, k::TEST_IN_S, k::TEST_IN_EDGE_MM))
-            }
-            _ => Transition::Wipe(Wipe::spread()),
+    fn entry(self) -> Transition {
+        match self {
+            Look::Estop => Transition::Settled,
+            Look::Off => Transition::Shrink { from: 1.0 },
+            Look::Fault => Transition::Grow {
+                from: 0.0,
+                full_s: k::CIRCLE_FAULT_S,
+            },
+            _ => Transition::Grow {
+                from: 0.0,
+                full_s: k::CIRCLE_S,
+            },
         }
     }
 }
 
+/// `from` is how much of the circle is there when the transition starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Transition {
     Settled,
-    Fade(f64),
-    Wipe(Wipe),
-    Wave(Wave),
+    Grow { from: f32, full_s: f64 },
+    Shrink { from: f32 },
 }
 
 impl Transition {
     fn duration(self) -> f64 {
         match self {
             Transition::Settled => 0.0,
-            Transition::Fade(dur) => dur,
-            Transition::Wipe(w) => w.duration(),
-            Transition::Wave(w) => w.duration(),
+            Transition::Grow { from, full_s } => f64::from(1.0 - from) * full_s,
+            Transition::Shrink { from } => f64::from(from) * k::CIRCLE_S,
+        }
+    }
+
+    fn circle_at(self, age: f64) -> f32 {
+        match self {
+            Transition::Settled => 1.0,
+            Transition::Grow { from, full_s } => from + (age / full_s) as f32,
+            Transition::Shrink { from } => from - (age / k::CIRCLE_S) as f32,
         }
     }
 
     fn apply(self, age: f64, from: &StickLeds, to: &StickLeds) -> StickLeds {
+        let t = self.circle_at(age);
         match self {
             Transition::Settled => *to,
-            Transition::Fade(dur) => {
-                let t = smooth((age / dur) as f32);
-                array::from_fn(|i| from[i].mix(to[i], t))
+            Transition::Grow { .. } => looks::circle(t, to, from, &[1.0; LED_COUNT]),
+            Transition::Shrink { .. } => {
+                let lit = from
+                    .map(|c| smooth(linear_to_perceptual(c.max_channel()) / k::CIRCLE_LIT_LEVEL));
+                looks::circle(t, from, to, &lit)
             }
-            Transition::Wipe(w) => w.apply(age, from, to),
-            Transition::Wave(w) => w.apply(age, from, to),
         }
     }
 
     fn gains(self, age: f64, from: Gains, to: Gains) -> Gains {
         match self {
             Transition::Settled => to,
-            Transition::Fade(dur) => from.lerp(to, smooth((age / dur) as f32)),
-            Transition::Wipe(w) => from.lerp(to, w.progress(age)),
-            Transition::Wave(w) => from.lerp(to, w.progress(age)),
+            t => from.lerp(to, smooth((age / t.duration()) as f32)),
         }
     }
 }
@@ -611,7 +582,9 @@ const MAX_LIVE_SOURCES: usize = 3;
 #[derive(Clone, Debug)]
 struct Showing {
     look: Look,
+    /// When the look's own animation started, which a change turned back midway keeps.
     entered: f64,
+    changed: f64,
     transition: Transition,
     from: Source,
     from_gains: Gains,
@@ -622,10 +595,15 @@ impl Showing {
         Showing {
             look,
             entered: now,
+            changed: now,
             transition: Transition::Settled,
             from: Source::Frozen(Box::new(dark())),
             from_gains: Gains::NONE,
         }
+    }
+
+    fn done(&self, now: f64) -> bool {
+        now - self.changed >= self.transition.duration()
     }
 
     fn base(&self, now: f64) -> StickLeds {
@@ -637,17 +615,17 @@ impl Showing {
     }
 
     fn over(&self, now: f64, target: StickLeds) -> StickLeds {
-        let age = now - self.entered;
-        match self.transition {
-            Transition::Settled => target,
-            t if age >= t.duration() => target,
-            t => t.apply(age, &self.from.frame(now), &target),
+        if self.done(now) {
+            target
+        } else {
+            self.transition
+                .apply(now - self.changed, &self.from.frame(now), &target)
         }
     }
 
     fn gains(&self, now: f64) -> Gains {
         self.transition
-            .gains(now - self.entered, self.from_gains, self.look.gains())
+            .gains(now - self.changed, self.from_gains, self.look.gains())
     }
 
     fn live_sources(&self) -> usize {
@@ -657,8 +635,14 @@ impl Showing {
         }
     }
 
-    fn change(&self, now: f64, to: Look, toward: f32) -> Showing {
-        let transition = to.entry(self.look, toward);
+    fn change(&self, now: f64, to: Look) -> Showing {
+        if self.done(now) && self.transition != Transition::Settled {
+            return Showing::cut(self.entered, self.look).change(now, to);
+        }
+        if let Some(back) = self.turned_back(now, to) {
+            return back;
+        }
+        let transition = to.entry();
         let from = if transition == Transition::Settled {
             Source::Frozen(Box::new(dark()))
         } else if self.live_sources() < MAX_LIVE_SOURCES {
@@ -669,10 +653,39 @@ impl Showing {
         Showing {
             look: to,
             entered: now,
+            changed: now,
             transition,
             from,
             from_gains: self.gains(now),
         }
+    }
+
+    /// Going dark, or back from it, before the last change finished: the same circle turns round
+    /// where it is.
+    fn turned_back(&self, now: f64, to: Look) -> Option<Showing> {
+        let Source::Live(source) = &self.from else {
+            return None;
+        };
+        if source.look != to || !source.done(now) {
+            return None;
+        }
+        let from = self.transition.circle_at(now - self.changed);
+        let transition = match (self.transition, to) {
+            (Transition::Grow { .. }, Look::Off) => Transition::Shrink { from },
+            (Transition::Shrink { .. }, _) => match to.entry() {
+                Transition::Grow { full_s, .. } => Transition::Grow { from, full_s },
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Showing {
+            look: to,
+            entered: source.entered,
+            changed: now,
+            transition,
+            from: Source::Live(Box::new(Showing::cut(self.entered, self.look))),
+            from_gains: self.gains(now),
+        })
     }
 }
 
@@ -685,8 +698,10 @@ struct Waiting {
 impl Waiting {
     fn frame(&self, now: f64) -> StickLeds {
         let age = now - self.since;
-        Wipe::timed(Front::In, k::SPINNER_FADE_IN_S, k::SPREAD_EDGE_MM).apply(
+        looks::drain_in(
             age,
+            k::SPINNER_FADE_IN_S,
+            k::SPINNER_EDGE_MM,
             &self.from,
             &looks::spinner(age),
         )
@@ -696,7 +711,7 @@ impl Waiting {
 #[derive(Clone, Debug)]
 struct Boot {
     start: f64,
-    /// `None` when the robot was already there: the white grows from a dark stick.
+    /// `None` when the robot was already there: the circle grows from a dark stick.
     before: Option<Waiting>,
 }
 
@@ -710,7 +725,7 @@ impl Boot {
     }
 
     fn end(&self) -> f64 {
-        self.white_start() + Wipe::grow().duration() + k::BOOT_GREEN_HOLD_S
+        self.white_start() + k::CIRCLE_S + k::BOOT_GREEN_HOLD_S
     }
 
     fn frame(&self, now: f64) -> StickLeds {
@@ -726,7 +741,11 @@ impl Boot {
             }
             None => dark(),
         };
-        Wipe::grow().apply(age - self.white_start(), &from, &looks::human())
+        let growing = age - self.white_start();
+        if growing < 0.0 {
+            return from;
+        }
+        Look::Human.entry().apply(growing, &from, &looks::human())
     }
 }
 

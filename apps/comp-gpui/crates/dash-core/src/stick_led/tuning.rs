@@ -44,30 +44,30 @@ pub const SPINNER_FADE_IN_S: f64 = 0.5;
 /// How long after launch the spinner waits, so a robot that is already there boots straight in.
 pub const LAUNCH_GRACE_S: f64 = 0.6;
 
-pub const SPREAD_MM_PER_S: f32 = 320.0;
-pub const SPREAD_EDGE_MM: f32 = 45.0;
+pub const SPINNER_EDGE_MM: f32 = 45.0;
 pub const BOOT_BRIGHTEN_S: f64 = 0.45;
 pub const BOOT_WHITE_DELAY_S: f64 = 0.3;
-/// Behind the white front, the colour front follows this much later.
-pub const GROW_COLOR_LAG_S: f64 = 0.4;
 pub const BOOT_GREEN_HOLD_S: f64 = 0.3;
-pub const BOOT_FADE_OUT_S: f64 = 1.1;
-pub const BOOT_SETTLE_S: f64 = 0.6;
 
-pub const DISABLE_FADE_S: f64 = 0.9;
-/// The disable fade drains inward over this soft an edge, so it still reads as a fade.
-pub const DISABLE_EDGE_MM: f32 = 200.0;
-pub const FAULT_IN_S: f64 = 0.3;
-pub const TEST_IN_S: f64 = 0.6;
-pub const TEST_IN_EDGE_MM: f32 = 40.0;
-/// Into HUMAN, green runs out from one point of the ring, where the stick is pushed or else in
-/// front of the driver, and climbs the grip; the old look goes dark just ahead of it.
-pub const WAVE_S: f64 = 0.6;
-pub const WAVE_HEAD_START_MM: f32 = 40.0;
-pub const WAVE_EDGE_MM: f32 = 60.0;
-pub const WAVE_DARK_MM: f32 = 60.0;
-pub const WAVE_FADE_S: f64 = 0.2;
-pub const WAVE_FADE_DEPTH: f32 = 0.5;
+/// Every change of state but ESTOP is one circle growing from the base point nearest the driver, up
+/// the ring, the keys and the grip, or shrinking back when the stick goes dark. The distances are
+/// shares of the ring-to-grip travel.
+pub const CIRCLE_S: f64 = 0.48;
+pub const CIRCLE_FAULT_S: f64 = 0.3;
+pub const CIRCLE_HEAD_START: f32 = 0.1;
+pub const CIRCLE_RING_SPAN: f32 = 0.58;
+pub const CIRCLE_GRIP_START: f32 = 0.38;
+/// Nearest the driver first.
+pub const CIRCLE_KEYS: [f32; 4] = [0.28, 0.42, 0.56, 0.70];
+pub const CIRCLE_DARK: f32 = 0.24;
+pub const CIRCLE_WHITE_AT: f32 = 0.08;
+pub const CIRCLE_WHITE: f32 = 0.20;
+pub const CIRCLE_WHITE_CURVE: f32 = 0.8;
+/// The new look is complete this far behind the edge, and fades in over the last of it.
+pub const CIRCLE_DEPTH: f32 = 0.62;
+pub const CIRCLE_FILL: f32 = 0.20;
+/// A shrinking circle's white needs a look at least this bright to ride on. Every settled look is.
+pub const CIRCLE_LIT_LEVEL: f32 = 0.25;
 /// Robot data may pause this long before the stick shows the link as lost.
 pub const STALE_GRACE_S: f64 = 1.0;
 

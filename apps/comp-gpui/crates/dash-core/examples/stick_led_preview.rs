@@ -4,6 +4,9 @@
 //! `--hz` ticks the engine at that rate and holds each frame, as the stick link would.
 //! `--transitions` instead renders each way into HUMAN, and the link lost while enabled, as a GIF
 //! and a strip, from the frames the stick backend would send.
+//! `--sends SCRIPT` prints those frames as text instead, one per line: the time, then 72 levels. Each
+//! line of the script is a time, `up` or `down` for the link, and a drive state or `None`; `end`
+//! after a time stops it.
 
 use std::f32::consts::PI;
 use std::io::Write;
@@ -16,7 +19,7 @@ use dash_core::stick_led::color::{linear_to_srgb, srgb_to_linear};
 use dash_core::stick_led::geometry::{LEFT_BUTTONS, RIGHT_BUTTONS};
 use dash_core::stick_led::{
     LED_COUNT, RobotMotion, StickControls, StickInput, StickLedEngine, StickLeds, StickPhase,
-    StickRole, device_shown,
+    StickRole, device_rgb, device_shown,
 };
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform,
@@ -73,30 +76,30 @@ const BUTTON_BLEED: f32 = 0.55;
 const SHEET: [(f64, &str); 28] = [
     (1.8, "spinner, no robot"),
     (3.62, "connect: spinner brightens"),
-    (4.05, "white spreads"),
-    (4.6, "green spreads"),
+    (3.65, "connect: the circle starts"),
+    (3.8, "connect: up both sides"),
     (7.2, "disabled: off"),
     (9.25, "HUMAN: push right / left"),
     (13.08, "HUMAN: button presses"),
-    (15.05, "FSD: white grows"),
-    (15.55, "FSD: blue grows"),
+    (14.75, "FSD: the circle starts"),
+    (14.9, "FSD: blue behind the white"),
     (17.4, "FSD: travel + turning"),
-    (22.0, "leaving FSD: collapse to black"),
+    (21.8, "leaving FSD: green grows"),
     (22.9, "back to green"),
-    (24.3, "HOLD: spreads in"),
+    (24.2, "HOLD: grows in"),
     (26.0, "HOLD: orbiting dots"),
-    (29.1, "TEST: wipe across"),
+    (29.0, "TEST: grows in"),
     (30.0, "TEST: scanner + stick"),
-    (34.2, "disable: drains inward"),
+    (34.0, "disable: shrinks back"),
     (37.8, "AUTO: streaming crests"),
     (42.8, "FSD: gentle swell"),
-    (45.3, "leaving FSD: collapse"),
-    (46.75, "FAULT: floods out"),
+    (45.2, "leaving FSD: green grows"),
+    (46.75, "FAULT: grows in faster"),
     (48.4, "FAULT: beacon + chase + wig-wag"),
     (51.6, "ESTOP: first tick, all red"),
     (51.85, "ESTOP: shockwave"),
     (54.7, "ESTOP: heartbeat"),
-    (56.95, "ESTOP released: green spreads"),
+    (56.8, "ESTOP released: green grows"),
     (59.8, "link lost: spinner"),
     (62.15, "reconnect"),
 ];
@@ -113,7 +116,7 @@ const SCENES: [Scene; 15] = [
     },
     Scene {
         from: 3.2,
-        caption: "2  Robot connects: spinner brightens, white spreads, green spreads, fade to off",
+        caption: "2  Robot connects: spinner brightens, green grows, then shrinks to off",
     },
     Scene {
         from: 6.6,
@@ -125,11 +128,11 @@ const SCENES: [Scene; 15] = [
     },
     Scene {
         from: 14.6,
-        caption: "5  FSD: white grows, then blue; right ring = direction of travel, left ring = turning",
+        caption: "5  FSD: blue grows behind white; right ring = direction of travel, left ring = turning",
     },
     Scene {
         from: 21.6,
-        caption: "6  FSD released: collapse to black, then green",
+        caption: "6  FSD released: green grows over the blue",
     },
     Scene {
         from: 24.0,
@@ -141,7 +144,7 @@ const SCENES: [Scene; 15] = [
     },
     Scene {
         from: 33.8,
-        caption: "9  Disabled: drains in to the base",
+        caption: "9  Disabled: shrinks back to the base",
     },
     Scene {
         from: 35.4,
@@ -165,7 +168,7 @@ const SCENES: [Scene; 15] = [
     },
     Scene {
         from: 65.4,
-        caption: "15  Disabled: fade to black",
+        caption: "15  Disabled: shrinks to black",
     },
 ];
 
@@ -728,6 +731,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut photo_path = root.join("../../.specs/flightstick/led-map.png");
     let mut hz = FPS;
     let mut transitions = false;
+    let mut sends = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -735,8 +739,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--photo" => photo_path = PathBuf::from(args.next().ok_or("--photo PNG")?),
             "--hz" => hz = args.next().ok_or("--hz N")?.parse()?,
             "--transitions" => transitions = true,
+            "--sends" => sends = Some(PathBuf::from(args.next().ok_or("--sends SCRIPT")?)),
             _ => return Err(format!("unknown argument {a}").into()),
         }
+    }
+    if let Some(script) = sends {
+        return print_sends(&std::fs::read_to_string(script)?);
     }
     std::fs::create_dir_all(&out)?;
 
@@ -952,7 +960,7 @@ const CHANGES: [Change; 7] = [
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
-        lasts: 0.6,
+        lasts: 0.48,
     },
     Change {
         file: "takeover-fsd",
@@ -963,7 +971,7 @@ const CHANGES: [Change; 7] = [
         role: StickRole::Driving,
         push: [0.55, 0.55],
         twist: 0.0,
-        lasts: 0.6,
+        lasts: 0.48,
     },
     Change {
         file: "auto-to-teleop",
@@ -974,7 +982,7 @@ const CHANGES: [Change; 7] = [
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
-        lasts: 0.6,
+        lasts: 0.48,
     },
     Change {
         file: "hold-to-human",
@@ -985,7 +993,7 @@ const CHANGES: [Change; 7] = [
         role: StickRole::Driving,
         push: [0.0, 0.0],
         twist: 0.0,
-        lasts: 0.6,
+        lasts: 0.48,
     },
     Change {
         file: "takeover-twist",
@@ -996,7 +1004,7 @@ const CHANGES: [Change; 7] = [
         role: StickRole::Rotation,
         push: [0.0, 0.0],
         twist: -0.6,
-        lasts: 0.6,
+        lasts: 0.48,
     },
     Change {
         file: "link-restored",
@@ -1053,43 +1061,108 @@ fn change_input(c: &Change, t: f64) -> StickInput {
     }
 }
 
+/// The engine and the backend the app runs, ticked every 4 ms.
+struct Stick {
+    engine: StickLedEngine,
+    backend: LedSetFrames,
+}
+
+impl Stick {
+    fn new(role: StickRole) -> Self {
+        Self {
+            engine: StickLedEngine::new(role),
+            backend: LedSetFrames::default(),
+        }
+    }
+
+    /// The frame that goes out on this tick, if one does.
+    fn tick(&mut self, input: &StickInput) -> Option<StickLeds> {
+        let animated = self.engine.tick(input);
+        let still = self.engine.still();
+        let settling = self.engine.settling();
+        let enabled = input.drive.is_some_and(DriveState::is_enabled)
+            && self.engine.phase() != StickPhase::Waiting;
+        let reports = self.backend.tick(&LedScene {
+            now_s: input.now_s,
+            enabled,
+            drive: input.drive,
+            animated: &animated,
+            still: &still,
+            settling,
+        });
+        (!reports.is_empty()).then(|| match Pacing::of(enabled, input.drive, settling) {
+            Pacing::Animate { .. } => animated,
+            Pacing::Settling { .. } | Pacing::Still => still,
+        })
+    }
+}
+
+const TICK_S: f64 = 0.004;
+
 fn stick_frames(c: &Change, times: &[f64]) -> Vec<StickLeds> {
-    let mut engine = StickLedEngine::new(c.role);
-    let mut backend = LedSetFrames::default();
+    let mut stick = Stick::new(c.role);
     let mut shown: StickLeds = [Default::default(); LED_COUNT];
     let mut out = Vec::new();
     let mut tick = 0u64;
     for &want in times {
-        loop {
-            let t = tick as f64 * 0.004;
-            if t > want + 1e-9 {
-                break;
-            }
-            let input = change_input(c, t);
-            let animated = engine.tick(&input);
-            let still = engine.still();
-            let settling = engine.settling();
-            let enabled = input.drive.is_some_and(DriveState::is_enabled)
-                && engine.phase() != StickPhase::Waiting;
-            let reports = backend.tick(&LedScene {
-                now_s: t,
-                enabled,
-                drive: input.drive,
-                animated: &animated,
-                still: &still,
-                settling,
-            });
-            if !reports.is_empty() {
-                shown = match Pacing::of(enabled, input.drive, settling) {
-                    Pacing::Animate { .. } => animated,
-                    Pacing::Settling { .. } | Pacing::Still => still,
-                };
+        while tick as f64 * TICK_S <= want + 1e-9 {
+            if let Some(sent) = stick.tick(&change_input(c, tick as f64 * TICK_S)) {
+                shown = sent;
             }
             tick += 1;
         }
         out.push(shown);
     }
     out
+}
+
+fn print_sends(script: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut keys = Vec::new();
+    let mut end = 0.0;
+    for line in script.lines().filter(|l| !l.trim().is_empty()) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at: f64 = words[0].parse()?;
+        match words[1..] {
+            ["end"] => end = at,
+            [link @ ("up" | "down"), state] => {
+                let link = if link == "up" {
+                    Link::Live
+                } else {
+                    Link::NoLink
+                };
+                let drive = DriveState::ALL
+                    .into_iter()
+                    .find(|d| format!("{d:?}") == state);
+                if drive.is_none() && state != "None" {
+                    return Err(format!("unknown drive state {state}").into());
+                }
+                keys.push((at, link, drive));
+            }
+            _ => return Err(format!("bad line: {line}").into()),
+        }
+    }
+    let mut stick = Stick::new(StickRole::Driving);
+    for tick in 0..(end / TICK_S).round() as u64 {
+        let now_s = tick as f64 * TICK_S;
+        let &(_, link, drive) = keys
+            .iter()
+            .rev()
+            .find(|k| now_s >= k.0 - 1e-9)
+            .ok_or("the script starts at 0")?;
+        let sent = stick.tick(&StickInput {
+            now_s,
+            link,
+            drive,
+            is_red: Some(false),
+            motion: None,
+            controls: StickControls::default(),
+        });
+        if let Some(leds) = sent {
+            let levels = leds.map(|c| device_rgb(c).map(|l| l.to_string()).join(" "));
+            println!("{now_s:.3} {}", levels.join(" "));
+        }
+    }
+    Ok(())
 }
 
 fn panel_pixmap(base: &[[f32; 3]], glow: &Glow, encoder: &Encoder, leds: &StickLeds) -> Pixmap {
@@ -1184,7 +1257,7 @@ fn render_transitions(
             .iter()
             .copied()
             .chain(
-                (c.lasts > 0.6)
+                (c.lasts > 0.5)
                     .then_some([0.9, 1.2, 1.5, 1.8])
                     .into_iter()
                     .flatten(),
