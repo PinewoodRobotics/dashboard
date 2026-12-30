@@ -12,7 +12,8 @@ use dash_core::playback::Alliance;
 use gpui_kit::*;
 
 use super::fuel::{self, FuelMap};
-use super::{PANEL, picture};
+use super::picture::{self, FieldPicture};
+use super::PANEL;
 use crate::anim;
 use crate::mock::MockData;
 use crate::theme::{ACCENT, WHITE, alpha, hex};
@@ -197,8 +198,8 @@ pub struct FieldView {
     ours: Alliance,
     bottom: Alliance,
     /// The picture with `bottom` at the bottom.
-    pub picture: Option<Arc<RenderImage>>,
-    painted: Option<Arc<RenderImage>>,
+    pub picture: Option<FieldPicture>,
+    painted: Option<FieldPicture>,
     painted_fuel: Option<Arc<RenderImage>>,
     loading: Option<Task<()>>,
 }
@@ -294,18 +295,26 @@ impl FieldView {
         if picture::size_of(&picture) != size {
             self.load(self.bottom, size, cx);
         }
-        let _ = window.paint_image(panel, panel, Corners::default(), picture.clone(), 0, false);
-        if let Some(old) = self.painted.replace(picture.clone()).filter(|old| old.id != picture.id) {
-            let _ = window.drop_image(old);
+        let _ = window.paint_image(panel, panel, Corners::default(), picture.field.clone(), 0, false);
+        if let Some(old) = self.painted.replace(picture.clone()).filter(|old| old.field.id != picture.field.id) {
+            for image in old.tall.into_iter().map(|piece| piece.image).chain([old.field]) {
+                let _ = window.drop_image(image);
+            }
         }
     }
 
-    fn paint_fuel(&mut self, fuel: Option<Arc<RenderImage>>, pen: Pen, window: &mut Window) {
+    fn paint_fuel(&mut self, fuel: Option<Arc<RenderImage>>, pen: Pen, panel: Bounds<Pixels>, window: &mut Window) {
         if let Some(picture) = &fuel {
+            let tall = self.painted.iter().flat_map(|picture| &picture.tall);
             let carpet = ContentMask { bounds: pen.within(fuel::carpet(self.bottom)) };
             let area = pen.within(fuel::area(self.bottom));
             window.with_content_mask(Some(carpet), |window| {
                 let _ = window.paint_image(area, area, Corners::default(), picture.clone(), 0, false);
+                for piece in tall {
+                    let at = |p: Point<f32>| panel.origin + point(panel.size.width * p.x, panel.size.height * p.y);
+                    let area = Bounds::from_corners(at(piece.area.origin), at(piece.area.bottom_right()));
+                    let _ = window.paint_image(area, area, Corners::default(), piece.image.clone(), 0, false);
+                }
             });
         }
         if self.painted_fuel != fuel
@@ -370,7 +379,7 @@ impl Render for FieldView {
             view.update(cx, |view, cx| {
                 debug_assert_eq!(view.bottom, shown.bottom);
                 view.paint_picture(panel, window, cx);
-                view.paint_fuel(shown.fuel.clone(), pen, window);
+                view.paint_fuel(shown.fuel.clone(), pen, panel, window);
             });
             paint(&shown, pen, panel, window, cx);
         };
@@ -600,9 +609,9 @@ fn paint(shown: &Shown, pen: Pen, panel: Bounds<Pixels>, window: &mut Window, cx
 
 /// Checks the colors beside both depots, whose places a mirrored picture would swap for carpet.
 #[cfg(test)]
-pub fn assert_picture(picture: &RenderImage, bottom: Alliance) {
+pub fn assert_picture(picture: &FieldPicture, bottom: Alliance) {
     let (width, height) = picture::size_of(picture);
-    let pixels = picture.as_bytes(0).unwrap();
+    let pixels = picture.field.as_bytes(0).unwrap();
     let at = |x_m, y_m| {
         let p = on_panel(bottom, x_m, y_m);
         let col = (p.x / PANEL.width * width as f32) as usize;

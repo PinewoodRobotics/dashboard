@@ -46,7 +46,8 @@ started again; if it or the models are missing, only the log says so and the res
   rest of a double tap (`DOUBLE_TAP`). A tap that starts or stops nothing says why on the button
   for 2.2 s. In a fixture the mock robot answers. The alliance is the last one the robot reported
   in `/dash/state`, kept through a lost link; until there is one the red wall is at the bottom. The
-  two field pictures are made by `tools/field-top/bake.py`. Balls the robot's cameras saw
+  two field pictures are made by `tools/field-top/bake.py`, and the mask of the hubs,
+  towers and trenches, which stand above the glow, by `tools/field-top/tall.py`. Balls the robot's cameras saw
   (`/dash/game/fuel`, only from robots whose `caps` have `FUEL`, bit 7) glow yellow under the path
   and the robots, stronger where there are more; dark means none or not seen lately
   (`crates/app/src/touch/home/fuel.rs`).
