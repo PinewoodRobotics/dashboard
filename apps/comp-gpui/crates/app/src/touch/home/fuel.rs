@@ -16,11 +16,20 @@ use crate::anim;
 
 /// The game ball of the 3D field, in BGR.
 const YELLOW: [u8; 3] = [0x43, 0xcb, 0xfa];
+/// The carpet of the field's picture, in BGR.
+const CARPET: [u8; 3] = [0x21, 0x1a, 0x18];
 /// However many balls there are, the field stays visible through them.
 const MOST: f32 = 0.92;
 const MANY: f32 = 0.6;
 /// The GPU blends in sRGB, where a glow falls off too soon. Below 1 lifts its faint parts.
 const LIFT: f32 = 0.7;
+
+/// Yellow over blue is grey. So across the blue bump the glow hides what is under it this much
+/// faster than it brightens, and looks as it does on the carpet.
+const HIDES: f32 = 5.0;
+const BLUE_BUMP_X_M: [f32; 2] = [3.9, 5.3];
+/// The GPU blends between pixels, which would show a sudden change as a line.
+const HIDES_FROM_M: f32 = 0.5;
 
 const PER_CELL: usize = 4;
 /// One more pixel on each side, so that at the carpet's edges the GPU blends nothing else in.
@@ -97,6 +106,21 @@ fn opacity(balls: f32) -> f32 {
     if balls > 0.0 { MOST * (balls / (balls + MANY)).powf(LIFT) } else { 0.0 }
 }
 
+/// 1 where the yellow is only laid over the field.
+fn hides(x_m: f32) -> f32 {
+    let [from, to] = BLUE_BUMP_X_M;
+    let away = (from - x_m).max(x_m - to).max(0.0);
+    HIDES + (1.0 - HIDES) * (away / HIDES_FROM_M).min(1.0)
+}
+
+/// In BGRA. Over the carpet it looks the same for any `hides`.
+fn glow(opacity: f32, hides: f32) -> [u8; 4] {
+    let hidden = 1.0 - (1.0 - opacity).powf(hides);
+    let yellow = if hidden > 0.0 { opacity / hidden } else { 1.0 / hides };
+    let mixed = |i: usize| f32::from(CARPET[i]) * (1.0 - yellow) + f32::from(YELLOW[i]) * yellow;
+    [mixed(0), mixed(1), mixed(2), 255.0 * hidden].map(|v| v.round() as u8)
+}
+
 /// For each pixel, the four cells around it and how much of each: a cubic B-spline, which shows
 /// neither the cells nor whether a ball lies in the middle of one or between several.
 fn blends(cells: usize) -> Vec<([usize; 4], [f32; 4])> {
@@ -119,16 +143,15 @@ fn blends(cells: usize) -> Vec<([usize; 4], [f32; 4])> {
 fn picture(balls: &[f32], bottom: Alliance) -> RgbaImage {
     let across = blends(FUEL_ROWS);
     let mut pixels = Vec::with_capacity(TALL * WIDE);
-    for (cols, share) in blends(FUEL_COLS) {
+    for (i, (cols, share)) in blends(FUEL_COLS).into_iter().enumerate() {
+        let hides = hides((i as f32 - 0.5) * PIXEL_M as f32);
         let line: [f32; FUEL_ROWS] = std::array::from_fn(|row| {
             let cell = |k: usize| balls[row * FUEL_COLS + cols[k]] * share[k];
             cell(0) + cell(1) + cell(2) + cell(3)
         });
         pixels.extend(across.iter().map(|(rows, share)| {
             let cell = |k: usize| line[rows[k]] * share[k];
-            let balls = cell(0) + cell(1) + cell(2) + cell(3);
-            let [b, g, r] = YELLOW;
-            [b, g, r, (255.0 * opacity(balls)).round() as u8]
+            glow(opacity(cell(0) + cell(1) + cell(2) + cell(3)), hides)
         }));
     }
     if !bottom.is_red() {
@@ -229,13 +252,34 @@ mod tests {
             let alpha = picture.as_bytes(0).unwrap().iter().skip(3).step_by(4).max().copied().unwrap();
             f32::from(alpha) / 255.0
         };
-        let inside = strongest(&[(20, 10, 20)]);
-        let between = strongest(&[(20, 10, 5), (21, 10, 5), (20, 11, 5), (21, 11, 5)]);
+        let inside = strongest(&[(30, 10, 20)]);
+        let between = strongest(&[(30, 10, 5), (31, 10, 5), (30, 11, 5), (31, 11, 5)]);
         assert!((0.3..0.5).contains(&inside) && (0.3..0.5).contains(&between), "{inside} {between}");
-        let pile: Vec<_> = (0..25).map(|i| (20 + i % 5, 10 + i / 5, 90)).collect();
+        let pile: Vec<_> = (0..25).map(|i| (30 + i % 5, 10 + i / 5, 90)).collect();
         assert!((0.65..MOST).contains(&strongest(&pile)));
         let most: Vec<_> = pile.iter().map(|&(col, row, _)| (col, row, 255)).collect();
         assert!(strongest(&most) < MOST);
+    }
+
+    #[test]
+    fn the_glow_is_yellow_on_the_blue_bump_and_the_same_as_ever_on_the_carpet() {
+        let over = |field: [u8; 3], opacity: f32, hides: f32| {
+            let [b, g, r, a] = glow(opacity, hides).map(f32::from);
+            let a = a / 255.0;
+            let [fb, fg, fr] = field.map(f32::from);
+            [b * a + fb * (1.0 - a), g * a + fg * (1.0 - a), r * a + fr * (1.0 - a)]
+        };
+        let bump = [0xd7, 0x48, 0x33];
+        for opacity in [0.0, 0.1, 0.35, 0.6, 0.9] {
+            let (thin, thick) = (over(CARPET, opacity, 1.0), over(CARPET, opacity, HIDES));
+            assert!(thin.iter().zip(&thick).all(|(a, b)| (a - b).abs() < 1.5), "{opacity}: {thin:?} {thick:?}");
+            if opacity > 0.3 {
+                let [b, g, r] = over(bump, opacity, HIDES);
+                assert!(r > 1.4 * b && g > 1.2 * b, "{opacity}: {b} {g} {r}");
+            }
+        }
+        assert_eq!([3.9, 4.6, 5.3].map(hides), [HIDES; 3]);
+        assert_eq!([0.0, 3.3, 5.9, 11.9, 16.5].map(hides), [1.0; 5]);
     }
 
     #[test]
@@ -246,8 +290,8 @@ mod tests {
         assert!(fuel.step(None, bottom).is_none() && !fuel.easing());
         assert!(fuel.step(Some(&map(&[])), bottom).is_none() && !fuel.easing(), "nothing seen is nothing drawn");
 
-        let seen = map(&[(20, 10, 100)]);
-        let at = on_panel(bottom, 5.125, 2.625);
+        let seen = map(&[(30, 10, 100)]);
+        let at = on_panel(bottom, 7.625, 2.625);
         let run = |fuel: &mut FuelMap, map: Option<&Arc<DashFuel>>| -> Vec<u8> {
             let step = |_| {
                 let picture = fuel.step(map, bottom);
