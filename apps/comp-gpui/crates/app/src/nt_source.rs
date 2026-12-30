@@ -222,7 +222,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use dash_core::dash::{DashFuel, DriveState, FuelSource};
+    use dash_core::dash::wire::DashRobot;
+    use dash_core::dash::{DashFuel, DriveState, FuelSource, PathShown};
     use dash_core::nt::client::{ClientEvent, TopicValue};
     use dash_core::nt::runner::{Command, Event};
     use dash_core::nt::{Diagnostics, NtValue, State};
@@ -480,6 +481,7 @@ mod tests {
         let gone = |topic: &str| Event::Client(ClientEvent::Unannounced { name: topic.into(), id: 1 });
         let path = |x| (wire::PATH, "struct:DashPathPoint[]", NtValue::Raw(wire::encode_path(&[[x, 1.0]])));
         let mut l = Live::new();
+        l.src.clock = Clock::manual(60_000_000);
         l.set_state(State::Ready);
         l.values(&[(wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, wire::CAP_FUEL]))]);
         l.events.send(vec![values(&[ball_map(7), path(1.0)]), gone(wire::FUEL), gone(wire::PATH)]).unwrap();
@@ -488,6 +490,58 @@ mod tests {
         assert_eq!(l.data.dash.path().unwrap().value, [[3.0, 1.0]]);
         l.deliver(vec![values(&[ball_map(11)]), gone(wire::FUEL)]);
         assert!(l.data.dash.fuel().is_none());
+    }
+
+    #[test]
+    fn a_value_whose_topic_went_before_the_hello_is_not_shown() {
+        for gone in [false, true] {
+            let mut l = Live::new();
+            l.data.clock = dash_core::dash::Clock::frozen(10_000_000);
+            l.set_state(State::Ready);
+            let seen = DashRobot { id: 1, x_cm: 500, y_cm: 300, ..Default::default() };
+            l.events
+                .send(vec![values(&[
+                    (wire::PATH, "struct:DashPathPoint[]", NtValue::Raw(wire::encode_path(&[[1.0, 1.0], [2.0, 1.0]]))),
+                    (wire::ROBOTS, "struct:DashRobot[]", NtValue::Raw(wire::encode_robots(&[seen]))),
+                    ball_map(7),
+                ])])
+                .unwrap();
+            if gone {
+                let left = [wire::PATH, wire::ROBOTS, wire::FUEL];
+                let left = left.map(|topic| Event::Client(ClientEvent::Unannounced { name: topic.into(), id: 1 }));
+                l.events.send(left.into()).unwrap();
+            }
+            let caps = wire::CAP_FSD | wire::CAP_ROBOTS | wire::CAP_FUEL;
+            l.values(&[
+                (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, caps])),
+                (wire::STATE, "struct:DashState", NtValue::Raw(vec![5, 2])),
+                (wire::MOTION, "struct:DashMotion", NtValue::Raw(vec![0; 25])),
+            ]);
+            assert_eq!(l.data.drive.state, Some(DriveState::Fsd));
+            let dash = &l.data.dash;
+            let shown = (dash.path_shown() != PathShown::Nothing, dash.robots().robots.len(), dash.fuel().is_some());
+            assert_eq!(shown, if gone { (false, 0, false) } else { (true, 1, true) });
+        }
+    }
+
+    #[test]
+    fn a_ball_map_that_runs_out_is_one_change() {
+        let mut l = Live::new();
+        l.data.clock = dash_core::dash::Clock::frozen(10_000_000);
+        l.set_state(State::Ready);
+        l.values(&[
+            (wire::HELLO, "int[]", NtValue::IntArray(vec![1, 3, 2027, 0, 9, wire::CAP_FUEL])),
+            ball_map(7),
+        ]);
+        l.data.clock.advance_s(0.49);
+        assert!(!l.src.tick(&mut l.data));
+        l.data.clock.advance_s(0.02);
+        assert!(l.src.tick(&mut l.data));
+        assert!(l.data.dash.fuel().is_none() && !l.data.settled());
+        for _ in 0..10 {
+            l.data.clock.advance_s(0.016);
+            assert!(!l.src.tick(&mut l.data));
+        }
     }
 
     #[test]

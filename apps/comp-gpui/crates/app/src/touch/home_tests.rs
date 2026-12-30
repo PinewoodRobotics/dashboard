@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use dash_core::dash::wire::DashMotion;
-use dash_core::dash::{DriveState, Sample};
+use dash_core::dash::{DriveState, Link, Sample};
 use dash_core::nt::runner::Command;
 use dash_core::playback::Alliance;
 use gpui_kit::*;
@@ -421,6 +421,42 @@ fn an_old_or_unsupported_ball_map_fades_out() {
         frames(&mut rig, 30);
         assert_eq!(display_frame(&mut rig), 0, "{why}");
     }
+}
+
+#[std::prelude::v1::test]
+fn a_ball_map_that_runs_out_beside_a_silent_robot_fades_and_the_screen_rests() {
+    let mut rig = home(Scenario::Teleop);
+    rig.change(|d| {
+        let map = d.dash.fuel().unwrap().clone();
+        d.clock.advance_s(0.6);
+        d.put(Sample::Fuel(map));
+        assert_eq!(d.dash.link(), Link::Stale);
+    });
+    rest(&mut rig);
+    assert!(ball_map(&mut rig).is_some());
+    let pass = |rig: &mut Rig, s: f64| {
+        rig.data.update(&mut rig.cx, |d, cx| {
+            d.clock.advance_s(s);
+            if d.refresh_drive() {
+                cx.notify();
+            }
+        });
+        rig.cx.run_until_parked();
+    };
+    let before = rig.draws();
+    pass(&mut rig, 0.49);
+    assert_eq!((display_frame(&mut rig), rig.draws()), (0, before));
+    pass(&mut rig, 0.02);
+    assert!(ball_map(&mut rig).is_some(), "not at once");
+    frames(&mut rig, 60);
+    assert!(ball_map(&mut rig).is_none());
+    let faded = rig.draws();
+    assert!(faded > before);
+    for _ in 0..10 {
+        pass(&mut rig, 0.016);
+        assert_eq!(display_frame(&mut rig), 0);
+    }
+    assert_eq!(rig.draws(), faded);
 }
 
 #[std::prelude::v1::test]

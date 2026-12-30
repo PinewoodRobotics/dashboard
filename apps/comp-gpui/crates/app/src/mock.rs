@@ -347,6 +347,7 @@ pub struct MockData {
     /// Who drives the robot and where it is, from `dash` as of the last refresh.
     pub drive: RobotView,
     link: Link,
+    has_fuel: bool,
     pub robot: MockRobot,
     fuel: Option<MockFuel>,
     pub connection: ConnectionSettings,
@@ -431,6 +432,7 @@ impl MockData {
             dash: DashModel::new(),
             drive: RobotView::default(),
             link: Link::NoLink,
+            has_fuel: false,
             robot: MockRobot::new(),
             fuel: None,
             connection: ConnectionSettings::default(),
@@ -590,12 +592,13 @@ impl MockData {
         self.dash.connected()
     }
 
-    /// Steps the model to now and takes who drives from it. Returns whether that or the link changed.
+    /// Steps the model to now and takes who drives from it. Returns whether that, the
+    /// link or whether there is a ball map changed.
     pub fn refresh_drive(&mut self) -> bool {
         self.dash.step(self.now_us());
-        let now = (self.dash.robot(), self.dash.link());
-        let before = (self.drive, self.link);
-        (self.drive, self.link) = now;
+        let now = (self.dash.robot(), self.dash.link(), self.dash.fuel().is_some());
+        let before = (self.drive, self.link, self.has_fuel);
+        (self.drive, self.link, self.has_fuel) = now;
         now != before
     }
 

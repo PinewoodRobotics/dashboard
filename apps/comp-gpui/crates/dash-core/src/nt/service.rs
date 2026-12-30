@@ -77,7 +77,7 @@ impl NtService {
             cache: HashMap::new(),
             state: State::Idle,
             ready: false,
-            diagnostics: Diagnostics::default(),
+            diagnostics: Diagnostics { rtt_us: -1, ..Default::default() },
             newest_cmd_us: None,
             read_only: false,
         }
@@ -432,6 +432,14 @@ mod tests {
         let ahead = 9_000_000 - 1_000_500;
         let off = h.nt.server_us_at(at).unwrap() - (Clock::real().us_at(at) + ahead);
         assert!(off.abs() <= 5, "{off} us off");
+    }
+
+    #[test]
+    fn no_time_sync_is_claimed_before_the_client_reports_one() {
+        let mut h = H::new();
+        assert_eq!((h.nt.offset_us(), h.nt.server_us_at(Instant::now())), (None, None));
+        h.connect();
+        assert!(h.nt.offset_us().is_some());
     }
 
     #[test]
