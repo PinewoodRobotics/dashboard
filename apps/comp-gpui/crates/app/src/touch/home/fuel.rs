@@ -1,6 +1,7 @@
 //! Where the robot's cameras saw balls, as a yellow glow on the carpet: one small picture that the
 //! GPU enlarges, drawn again only while the map changes.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,20 +17,21 @@ use crate::anim;
 
 /// The game ball of the 3D field, in BGR.
 const YELLOW: [u8; 3] = [0x43, 0xcb, 0xfa];
-/// The carpet of the field's picture, in BGR.
-const CARPET: [u8; 3] = [0x21, 0x1a, 0x18];
 /// However many balls there are, the field stays visible through them.
 const MOST: f32 = 0.92;
 const MANY: f32 = 0.6;
 /// The GPU blends in sRGB, where a glow falls off too soon. Below 1 lifts its faint parts.
 const LIFT: f32 = 0.7;
-
-/// Yellow over blue is grey. So across the blue bump the glow hides what is under it this much
-/// faster than it brightens, and looks as it does on the carpet.
+/// Yellow over blue is grey. So on the blue bump the glow is a purer yellow and brighter, and what
+/// is under it goes over to the carpet's color sooner than the yellow comes in.
+const YELLOW_ON_BLUE: [u8; 3] = [0x1e, 0xcd, 0xff];
+const CARPET: [u8; 3] = [0x21, 0x1a, 0x18];
+const BRIGHTENS: f32 = 1.8;
 const HIDES: f32 = 5.0;
-const BLUE_BUMP_X_M: [f32; 2] = [3.9, 5.3];
-/// The GPU blends between pixels, which would show a sudden change as a line.
-const HIDES_FROM_M: f32 = 0.5;
+const BLUE_BUMP_X_M: Range<f64> = 4.02..5.22;
+const BLUE_BUMP_Y_M: Range<f64> = 1.31..6.77;
+/// The GPU blends color and alpha apart, so where both change at once there would be a bright line.
+const BLUE_FADES_M: f64 = 0.4;
 
 const PER_CELL: usize = 4;
 /// One more pixel on each side, so that at the carpet's edges the GPU blends nothing else in.
@@ -106,18 +108,25 @@ fn opacity(balls: f32) -> f32 {
     if balls > 0.0 { MOST * (balls / (balls + MANY)).powf(LIFT) } else { 0.0 }
 }
 
-/// 1 where the yellow is only laid over the field.
-fn hides(x_m: f32) -> f32 {
-    let [from, to] = BLUE_BUMP_X_M;
-    let away = (from - x_m).max(x_m - to).max(0.0);
-    HIDES + (1.0 - HIDES) * (away / HIDES_FROM_M).min(1.0)
+/// 1 on the blue bump, 0 from [`BLUE_FADES_M`] away.
+fn blueness(x_m: f64, y_m: f64) -> f32 {
+    let away = |at: f64, bump: Range<f64>| (bump.start - at).max(at - bump.end).max(0.0);
+    let away = away(x_m, BLUE_BUMP_X_M).max(away(y_m, BLUE_BUMP_Y_M));
+    (1.0 - away / BLUE_FADES_M).max(0.0) as f32
 }
 
-/// In BGRA. Over the carpet it looks the same for any `hides`.
-fn glow(opacity: f32, hides: f32) -> [u8; 4] {
+/// In BGRA. Over the carpet it looks the same for any `blueness` below 1.
+fn glow(opacity: f32, blueness: f32) -> [u8; 4] {
+    if blueness == 0.0 {
+        let [b, g, r] = YELLOW;
+        return [b, g, r, (255.0 * opacity).round() as u8];
+    }
+    let (color, brightens) = if blueness == 1.0 { (YELLOW_ON_BLUE, BRIGHTENS) } else { (YELLOW, 1.0) };
+    let hides = 1.0 + (HIDES - 1.0) * blueness;
+    let bright = 1.0 - (1.0 - opacity).powf(brightens);
     let hidden = 1.0 - (1.0 - opacity).powf(hides);
-    let yellow = if hidden > 0.0 { opacity / hidden } else { 1.0 / hides };
-    let mixed = |i: usize| f32::from(CARPET[i]) * (1.0 - yellow) + f32::from(YELLOW[i]) * yellow;
+    let yellow = if hidden > 0.0 { bright / hidden } else { brightens / hides };
+    let mixed = |i: usize| f32::from(CARPET[i]) * (1.0 - yellow) + f32::from(color[i]) * yellow;
     [mixed(0), mixed(1), mixed(2), 255.0 * hidden].map(|v| v.round() as u8)
 }
 
@@ -142,16 +151,16 @@ fn blends(cells: usize) -> Vec<([usize; 4], [f32; 4])> {
 /// As it lies on the panel: x runs down it with the red wall at the bottom.
 fn picture(balls: &[f32], bottom: Alliance) -> RgbaImage {
     let across = blends(FUEL_ROWS);
+    let middle = |pixel: usize| (pixel as f64 - 0.5) * PIXEL_M;
     let mut pixels = Vec::with_capacity(TALL * WIDE);
     for (i, (cols, share)) in blends(FUEL_COLS).into_iter().enumerate() {
-        let hides = hides((i as f32 - 0.5) * PIXEL_M as f32);
         let line: [f32; FUEL_ROWS] = std::array::from_fn(|row| {
             let cell = |k: usize| balls[row * FUEL_COLS + cols[k]] * share[k];
             cell(0) + cell(1) + cell(2) + cell(3)
         });
-        pixels.extend(across.iter().map(|(rows, share)| {
+        pixels.extend(across.iter().enumerate().map(|(j, (rows, share))| {
             let cell = |k: usize| line[rows[k]] * share[k];
-            glow(opacity(cell(0) + cell(1) + cell(2) + cell(3)), hides)
+            glow(opacity(cell(0) + cell(1) + cell(2) + cell(3)), blueness(middle(i), middle(j)))
         }));
     }
     if !bottom.is_red() {
@@ -262,24 +271,31 @@ mod tests {
     }
 
     #[test]
-    fn the_glow_is_yellow_on_the_blue_bump_and_the_same_as_ever_on_the_carpet() {
-        let over = |field: [u8; 3], opacity: f32, hides: f32| {
-            let [b, g, r, a] = glow(opacity, hides).map(f32::from);
-            let a = a / 255.0;
-            let [fb, fg, fr] = field.map(f32::from);
-            [b * a + fb * (1.0 - a), g * a + fg * (1.0 - a), r * a + fr * (1.0 - a)]
+    fn the_glow_is_yellow_on_the_blue_bump_too() {
+        let over = |field: [u8; 3], opacity: f32, blueness: f32| {
+            let [b, g, r, a] = glow(opacity, blueness).map(f32::from);
+            let seen = |glow: f32, field: u8| glow * a / 255.0 + f32::from(field) * (1.0 - a / 255.0);
+            [seen(b, field[0]), seen(g, field[1]), seen(r, field[2])]
         };
         let bump = [0xd7, 0x48, 0x33];
-        for opacity in [0.0, 0.1, 0.35, 0.6, 0.9] {
-            let (thin, thick) = (over(CARPET, opacity, 1.0), over(CARPET, opacity, HIDES));
-            assert!(thin.iter().zip(&thick).all(|(a, b)| (a - b).abs() < 1.5), "{opacity}: {thin:?} {thick:?}");
-            if opacity > 0.3 {
-                let [b, g, r] = over(bump, opacity, HIDES);
-                assert!(r > 1.4 * b && g > 1.2 * b, "{opacity}: {b} {g} {r}");
-            }
+        for opacity in [0.3, 0.45, 0.6, 0.9] {
+            let [b, g, r] = over(bump, opacity, 1.0);
+            assert!(r > 1.8 * b && g > 1.4 * b, "{opacity}: {b} {g} {r}");
         }
-        assert_eq!([3.9, 4.6, 5.3].map(hides), [HIDES; 3]);
-        assert_eq!([0.0, 3.3, 5.9, 11.9, 16.5].map(hides), [1.0; 5]);
+        assert!(glow(0.01, 1.0)[3] < 15, "it begins softly");
+        for opacity in [0.0, 0.1, 0.35, 0.6, 0.9] {
+            let (far, near) = (over(CARPET, opacity, 0.0), over(CARPET, opacity, 0.9));
+            assert!(far.iter().zip(&near).all(|(a, b)| (a - b).abs() < 1.5), "{opacity}: {far:?} {near:?}");
+        }
+        for (x_m, y_m) in [(4.1, 1.4), (5.2, 6.7), (4.6, 3.0)] {
+            assert_eq!(blueness(x_m, y_m), 1.0, "{x_m} {y_m}");
+        }
+        for (x_m, y_m) in [(3.95, 3.0), (5.3, 3.0), (4.6, 1.25), (4.6, 6.85)] {
+            assert!((0.5..1.0).contains(&blueness(x_m, y_m)), "{x_m} {y_m}");
+        }
+        for (x_m, y_m) in [(3.6, 3.0), (5.7, 3.0), (4.6, 0.8), (4.6, 7.3), (11.9, 3.0)] {
+            assert_eq!(blueness(x_m, y_m), 0.0, "{x_m} {y_m}");
+        }
     }
 
     #[test]
