@@ -1,5 +1,5 @@
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::renderer::look::{CARPET_Y, bump_height, fogged, from_srgb};
+import package::renderer::look::{CARPET_Y, bump_height, dithered, fogged, from_srgb};
 
 struct FuelMap {
     opacity: f32,
@@ -68,5 +68,5 @@ fn fragment(in: Fragment) -> @location(0) vec4<f32> {
     // the blue bump pink and the carpet khaki.
     let covered = 1.0 - (1.0 - glow) * (1.0 - glow);
     let color = from_srgb(YELLOW) * glow / max(covered, 1e-5);
-    return vec4(fogged(color, in.world), covered * map.opacity);
+    return vec4(dithered(fogged(color, in.world), in.clip.xy), covered * map.opacity);
 }
