@@ -675,9 +675,7 @@ mod tests {
         let schema_id = log
             .w
             .start("NT:/.schema/struct:DashFuel", "structschema", "", 0);
-        let fuel_id = log
-            .w
-            .start("NT:/dash/game/fuel", "struct:DashFuel", "", 0);
+        let fuel_id = log.w.start("NT:/dash/game/fuel", "struct:DashFuel", "", 0);
         log.w.record(schema_id, SIM0, schema.as_bytes());
         log.w.record(
             log.ids[1],
@@ -699,7 +697,10 @@ mod tests {
             assert_eq!(m.faults().count(), 0);
             m.fuel().map(|f| f.balls_20th[5])
         };
-        assert_eq!((shown(0), shown(1_100), shown(4_199)), (Some(0), Some(5), Some(20)));
+        assert_eq!(
+            (shown(0), shown(1_100), shown(4_199)),
+            (Some(0), Some(5), Some(20))
+        );
         assert_eq!((shown(8_300), shown(8_301)), (Some(39), None));
         let mut played = r.model_at(SIM0);
         for k in 0..100 {

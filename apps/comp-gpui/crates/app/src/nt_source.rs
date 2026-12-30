@@ -318,6 +318,22 @@ mod tests {
     }
 
     #[test]
+    fn a_real_connection_never_shows_the_fixtures_ball_map() {
+        let (tx, _cmds) = mpsc::channel();
+        let (_events, ev_rx) = mpsc::channel();
+        let mut data = MockData::new(crate::mock::Scenario::Teleop);
+        assert!(data.dash.fuel().is_some());
+        let _src = NtSource::start(&mut data, NtService::new(tx, ev_rx), None, None);
+        data.dash.set_connected(true);
+        let hello = NtValue::IntArray(vec![1, 3, 2027, 0, 9, wire::CAP_FUEL]);
+        let now = data.now_us();
+        data.dash.ingest(wire::HELLO, "int[]", &hello, now);
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!data.run_mock_robot());
+        assert!(data.dash.fuel().is_none());
+    }
+
+    #[test]
     fn subscribes_to_the_dash_topics_only() {
         let l = Live::new();
         let subscribed: Vec<String> = l

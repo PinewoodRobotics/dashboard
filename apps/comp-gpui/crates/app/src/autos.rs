@@ -438,8 +438,9 @@ impl AutoService {
             let auto_before = d.dash.auto_selected().map(str::to_owned);
             let acks_before = d.dash.acks().count();
             let drive_before = d.dash.drive_state();
-            d.run_mock_robot();
-            if d.dash.auto_selected().map(str::to_owned) != auto_before
+            let new_fuel = d.run_mock_robot();
+            if new_fuel
+                || d.dash.auto_selected().map(str::to_owned) != auto_before
                 || d.dash.acks().count() != acks_before
                 || d.dash.drive_state() != drive_before
             {

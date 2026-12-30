@@ -1929,7 +1929,11 @@ mod tests {
         let mut r = Robot::connected(wire::CAP_FUEL);
         assert_eq!(r.fuel_shown(), None);
         r.fuel(30, 1);
-        assert_eq!(r.fuel_shown(), Some(30), "without any motion or drive state");
+        assert_eq!(
+            r.fuel_shown(),
+            Some(30),
+            "without any motion or drive state"
+        );
         for drive in 0..=9 {
             r.drive(drive);
             assert_eq!(r.fuel_shown(), Some(30), "drive {drive}");
@@ -2013,7 +2017,10 @@ mod tests {
         r.later(400);
         r.fuel(9, 1);
         r.later(400);
-        assert!(Arc::ptr_eq(&first, r.m.fuel().unwrap()), "and is fresh again");
+        assert!(
+            Arc::ptr_eq(&first, r.m.fuel().unwrap()),
+            "and is fresh again"
+        );
         assert!(Arc::ptr_eq(&first, r.m.clone().fuel().unwrap()));
         r.fuel(10, 1);
         assert!(!Arc::ptr_eq(&first, r.m.fuel().unwrap()));

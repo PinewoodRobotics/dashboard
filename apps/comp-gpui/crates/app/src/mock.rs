@@ -3,12 +3,15 @@
 //! user-facing settings back.
 
 use std::collections::VecDeque;
+use std::f32::consts::TAU;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dash_core::dash::command::CmdSink;
 use dash_core::dash::wire::{
-    self, Ack, AckResult, CAP_FSD, CAP_FSD_CANCEL, CAP_FSD_CMD, CAP_FSD_ENGAGE, Cmd, DashClock,
-    DashFsd, DashMotion, DashState, Drive, EndReason, FsdStatus, Hello, Period,
+    self, Ack, AckResult, CAP_FSD, CAP_FSD_CANCEL, CAP_FSD_CMD, CAP_FSD_ENGAGE, CAP_FUEL, Cmd,
+    DashClock, DashFsd, DashFuel, DashMotion, DashState, Drive, EndReason, FUEL_CELL_M, FUEL_CELLS, FUEL_COLS,
+    FUEL_PER_BALL, FUEL_ROWS, FsdStatus, FuelSource, Hello, Period,
 };
 use dash_core::dash::{Clock, DashModel, DriveState, Link, RobotView, Sample};
 use dash_core::nt;
@@ -21,6 +24,7 @@ use crate::replay::ReplayState;
 const SETTLED_AFTER: Duration = Duration::from_secs(3);
 const ANSWER_AFTER: Duration = Duration::from_millis(250);
 const REMEMBERED_NONCES: usize = 16;
+const FUEL_EVERY: Duration = Duration::from_millis(200);
 
 /// What the NT client reports, as a ready connection to the default robot.
 fn seed_diagnostics() -> nt::Diagnostics {
@@ -248,6 +252,94 @@ impl CmdSink for MockRobot {
     }
 }
 
+/// Invented balls and an invented camera at [`SEED_POSE`] that turns to look all around, for the
+/// fixtures only.
+#[derive(Clone, Debug)]
+struct MockFuel {
+    t: f32,
+    sent: Instant,
+    estimate: Vec<f32>,
+    age_s: Vec<f32>,
+}
+
+impl MockFuel {
+    const LAP_S: f32 = 9.0;
+    const HALF_VIEW: f32 = 0.6;
+    const RANGE_M: f32 = 7.5;
+    const FADE_S: f32 = 3.0;
+
+    fn new() -> Self {
+        let mut fuel = Self {
+            t: 0.0,
+            sent: Instant::now(),
+            estimate: vec![0.0; FUEL_CELLS],
+            age_s: vec![f32::INFINITY; FUEL_CELLS],
+        };
+        for _ in 0..51 {
+            fuel.look();
+        }
+        fuel
+    }
+
+    fn balls(t: f32) -> impl Iterator<Item = [f32; 2]> {
+        let heap = |n: usize, radius: f32, x: f32, y: f32| {
+            (0..n).map(move |i| {
+                let r = radius * (i as f32 / n as f32).powf(0.75);
+                let (sin, cos) = (i as f32 * 2.4).sin_cos();
+                [x + r * cos, y + r * sin]
+            })
+        };
+        let loose = (0..40).map(move |i| {
+            let i = i as f32;
+            let (x, y) = ((i * 0.618).fract() * 16.0 + 0.2, (i * 0.755).fract() * 7.6 + 0.2);
+            [x + 0.3 * (0.4 * t + i).sin(), y + 0.3 * (0.3 * t + 2.0 * i).cos()]
+        });
+        heap(160, 1.4, 8.3 + 0.8 * (0.25 * t).sin(), 4.0 + 1.2 * (0.2 * t).cos())
+            .chain(heap(35, 0.7, 2.0, 6.2 + 0.5 * (0.3 * t).sin()))
+            .chain(loose)
+    }
+
+    fn look(&mut self) {
+        let dt = FUEL_EVERY.as_secs_f32();
+        self.t += dt;
+        let cell_m = FUEL_CELL_M as f32;
+        let mut there = vec![0.0; FUEL_CELLS];
+        for [x, y] in Self::balls(self.t) {
+            let (x, y) = (x / cell_m - 0.5, y / cell_m - 0.5);
+            let (col, row) = (x.floor(), y.floor());
+            for (c, along) in [(col, 1.0 - (x - col)), (col + 1.0, x - col)] {
+                for (r, across) in [(row, 1.0 - (y - row)), (row + 1.0, y - row)] {
+                    if (0.0..FUEL_COLS as f32).contains(&c) && (0.0..FUEL_ROWS as f32).contains(&r) {
+                        there[r as usize * FUEL_COLS + c as usize] += along * across;
+                    }
+                }
+            }
+        }
+        let (us_x, us_y, _) = SEED_POSE;
+        let facing = self.t * TAU / Self::LAP_S;
+        for (i, there) in there.into_iter().enumerate() {
+            let dx = ((i % FUEL_COLS) as f32 + 0.5) * cell_m - us_x;
+            let dy = ((i / FUEL_COLS) as f32 + 0.5) * cell_m - us_y;
+            let off = (dy.atan2(dx) - facing + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
+            if off.abs() < Self::HALF_VIEW && dx.hypot(dy) < Self::RANGE_M {
+                (self.estimate[i], self.age_s[i]) = (there, 0.0);
+            } else {
+                self.age_s[i] += dt;
+            }
+        }
+    }
+
+    fn map(&self) -> DashFuel {
+        let mut map = DashFuel::unseen(FuelSource::SimulatedCameras);
+        for (i, (balls, age_s)) in self.estimate.iter().zip(&self.age_s).enumerate() {
+            let fade = (-age_s / Self::FADE_S).exp();
+            map.balls_20th[i] = (balls * fade * FUEL_PER_BALL).round() as u8;
+            map.conf[i] = (255.0 * fade).round() as u8;
+        }
+        map
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MockData {
     pub clock: Clock,
@@ -256,6 +348,7 @@ pub struct MockData {
     pub drive: RobotView,
     link: Link,
     pub robot: MockRobot,
+    fuel: Option<MockFuel>,
     pub connection: ConnectionSettings,
     pub visual: VisualSettings,
     /// The NT client's diagnostics (Settings tab); seeded in mock mode.
@@ -339,6 +432,7 @@ impl MockData {
             drive: RobotView::default(),
             link: Link::NoLink,
             robot: MockRobot::new(),
+            fuel: None,
             connection: ConnectionSettings::default(),
             visual: VisualSettings::default(),
             nt: seed_diagnostics(),
@@ -415,6 +509,10 @@ impl MockData {
             self.refresh_drive();
             return;
         }
+        if matches!(scenario, Scenario::Teleop | Scenario::Fsd) {
+            self.robot.caps |= CAP_FUEL;
+            self.fuel = Some(MockFuel::new());
+        }
         if scenario != Scenario::NoContract {
             let now = self.now_us();
             self.robot.publish(&mut self.dash, now);
@@ -463,6 +561,9 @@ impl MockData {
                 .collect();
             self.put(Sample::Path(path));
         }
+        if let Some(map) = self.fuel.as_ref().map(MockFuel::map) {
+            self.put(Sample::Fuel(Arc::new(map)));
+        }
         match scenario {
             Scenario::NtDisconnected => {
                 self.dash.set_connected(false);
@@ -498,12 +599,22 @@ impl MockData {
         now != before
     }
 
-    pub fn run_mock_robot(&mut self) {
-        if self.nt_link.is_none() && self.replay.is_none() && self.dash.connected() {
-            let now = self.now_us();
-            self.dash.step(now);
-            self.robot.run(&mut self.dash, now);
+    /// Returns whether it sent a new ball map.
+    pub fn run_mock_robot(&mut self) -> bool {
+        if self.nt_link.is_some() || self.replay.is_some() || !self.dash.connected() {
+            return false;
         }
+        let now = self.now_us();
+        self.dash.step(now);
+        self.robot.run(&mut self.dash, now);
+        let Some(fuel) = self.fuel.as_mut().filter(|f| f.sent.elapsed() >= FUEL_EVERY) else {
+            return false;
+        };
+        fuel.sent = Instant::now();
+        fuel.look();
+        let map = Arc::new(fuel.map());
+        self.dash.apply(Sample::Fuel(map), now);
+        true
     }
 }
 
@@ -537,6 +648,27 @@ mod tests {
         }
         assert!(matches!(MockData::new(Scenario::Teleop).dash.path_shown(), PathShown::Rolling(_)));
         assert!(!MockData::new(Scenario::NoContract).dash.notices().is_empty());
+    }
+
+    #[test]
+    fn the_teleop_fixture_has_a_ball_map_that_moves() {
+        let mut data = MockData::new(Scenario::Teleop);
+        let first = data.dash.fuel().unwrap().clone();
+        let count = |f: &dyn Fn(u8, u8) -> bool| {
+            first.balls_20th.iter().zip(&first.conf).filter(|&(&b, &c)| f(b, c)).count()
+        };
+        assert!(count(&|b, _| b >= 30) > 10, "dense");
+        assert!(count(&|b, _| (1..20).contains(&b)) > 30, "sparse");
+        assert!(count(&|b, c| b > 0 && c < 200) > 30, "fading");
+        assert!(count(&|_, c| c == 0) > 300, "never seen");
+        assert!(count(&|b, c| b == 0 && c == 255) > 30, "seen empty");
+        assert!(!data.run_mock_robot(), "not before its time");
+        std::thread::sleep(FUEL_EVERY);
+        assert!(data.run_mock_robot());
+        assert_ne!(**data.dash.fuel().unwrap(), *first);
+        data.relink(false);
+        assert!(data.dash.fuel().is_none());
+        assert!(MockData::new(Scenario::NoData).dash.fuel().is_none());
     }
 
     #[test]
