@@ -24,6 +24,8 @@ pub struct FieldPicture {
 pub struct Piece {
     /// In shares of the whole picture.
     pub area: Bounds<f32>,
+    /// One more pixel of the picture on each side, so that the GPU blends nothing else in.
+    pub image_area: Bounds<f32>,
     pub image: Arc<RenderImage>,
 }
 
@@ -112,10 +114,17 @@ fn cut(picture: &RgbaImage) -> Vec<Piece> {
         let cols = rows.iter().flatten().copied().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         if let Some((left, right)) = cols {
             let (wide, tall) = (right - left + 1, rows.len() as u32);
-            let share = |x: u32, y: u32| (x as f32 / width as f32, y as f32 / height as f32);
-            let ((x, y), (w, h)) = (share(left, top), share(wide, tall));
-            let image = image::imageops::crop_imm(picture, left, top, wide, tall).to_image();
-            pieces.push(Piece { area: Bounds::new(point(x, y), size(w, h)), image: render_image(image) });
+            let share = |x: f32, y: f32| (x / width as f32, y / height as f32);
+            let area = |border: f32| {
+                let (x, y) = share(left as f32 - border, top as f32 - border);
+                let (w, h) = share(wide as f32 + 2.0 * border, tall as f32 + 2.0 * border);
+                Bounds::new(point(x, y), size(w, h))
+            };
+            let image = RgbaImage::from_fn(wide + 2, tall + 2, |x, y| {
+                let inside = |at: u32, end: u32| at.saturating_sub(1).min(end - 1);
+                *picture.get_pixel(inside(left + x, width), inside(top + y, height))
+            });
+            pieces.push(Piece { area: area(0.0), image_area: area(1.0), image: render_image(image) });
         }
         top += rows.len() as u32;
     }
@@ -174,6 +183,8 @@ pub fn load(bottom: Alliance, size: (u32, u32)) -> Option<FieldPicture> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Point;
+
     use super::*;
 
     #[test]
@@ -185,6 +196,32 @@ mod tests {
         for (x, y, pixel) in scaled(&full, (8, 6)).enumerate_pixels() {
             let [r, g, b, a] = full.get_pixel(x, y).0;
             assert_eq!(pixel.0, [b, g, r, a]);
+        }
+    }
+
+    #[test]
+    fn a_piece_is_see_through_all_around_and_lies_where_it_was_cut() {
+        for bottom in Alliance::BOTH {
+            let full = decode(bottom).unwrap();
+            for (across, down) in [(640, 1238), (579, 1121), FULL] {
+                let picture = scaled(&full, (across, down));
+                let pieces = cut(&picture);
+                assert_eq!(pieces.len(), 4);
+                for piece in pieces {
+                    let pixel = |p: Point<f32>| [p.x * across as f32, p.y * down as f32].map(|v| v.round() as u32);
+                    let [[left, top], [right, end]] = [piece.area.origin, piece.area.bottom_right()].map(pixel);
+                    assert_eq!(pixel(piece.image_area.origin), [left - 1, top - 1]);
+                    assert_eq!(pixel(piece.image_area.bottom_right()), [right + 1, end + 1]);
+                    let (wide, tall) = (right - left + 2, end - top + 2);
+                    assert_eq!(piece.image.size(0).map(|v| i32::from(v) as u32), size(wide, tall));
+                    for (i, pixel) in piece.image.as_bytes(0).unwrap().chunks_exact(4).enumerate() {
+                        let (x, y) = (i as u32 % wide, i as u32 / wide);
+                        assert_eq!(pixel, picture.get_pixel(left + x - 1, top + y - 1).0);
+                        let border = x == 0 || y == 0 || x == wide - 1 || y == tall - 1;
+                        assert!(!border || pixel[3] == 0, "{bottom:?} {across} {x} {y}");
+                    }
+                }
+            }
         }
     }
 

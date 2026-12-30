@@ -312,8 +312,9 @@ impl FieldView {
                 let _ = window.paint_image(area, area, Corners::default(), picture.clone(), 0, false);
                 for piece in tall {
                     let at = |p: Point<f32>| panel.origin + point(panel.size.width * p.x, panel.size.height * p.y);
-                    let area = Bounds::from_corners(at(piece.area.origin), at(piece.area.bottom_right()));
-                    let _ = window.paint_image(area, area, Corners::default(), piece.image.clone(), 0, false);
+                    let [area, image_area] = [piece.area, piece.image_area]
+                        .map(|area| Bounds::from_corners(at(area.origin), at(area.bottom_right())));
+                    let _ = window.paint_image(area, image_area, Corners::default(), piece.image.clone(), 0, false);
                 }
             });
         }

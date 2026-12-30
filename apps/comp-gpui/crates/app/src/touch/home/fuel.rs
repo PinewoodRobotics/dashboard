@@ -327,7 +327,8 @@ mod tests {
             }
         }
         for piece in &field.tall {
-            let (left, top) = ((piece.area.origin.x * 640.0).round(), (piece.area.origin.y * 1238.0).round());
+            let at = piece.image_area.origin;
+            let (left, top) = ((at.x * 640.0).round(), (at.y * 1238.0).round());
             for (x, y, pixel) in pixels(&piece.image).enumerate_pixels() {
                 over(after.get_pixel_mut(left as u32 + x, top as u32 + y), pixel.0);
             }
