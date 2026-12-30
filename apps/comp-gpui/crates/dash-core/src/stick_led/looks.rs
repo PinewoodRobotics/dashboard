@@ -4,8 +4,8 @@ use std::f32::consts::{PI, TAU};
 use super::color::Rgb;
 use super::engine::StickLeds;
 use super::geometry::{
-    self, GRIP_LOOP, LED_COUNT, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm, gap_mm,
-    grip_loop_offset, position_mm, ring_angle, x_mm,
+    self, GRIP_LOOP, LED_COUNT, LEFT_BUTTONS, RIGHT_BUTTONS, RING, distance_from_base_mm,
+    grip_loop_offset, ring_angle, x_mm,
 };
 use super::tuning as k;
 
@@ -236,163 +236,56 @@ pub fn estop(age: f64) -> StickLeds {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Front {
-    /// Out from the base ring to the top of the grip.
-    Out,
-    /// From the top of the grip in to the base ring.
-    In,
-    /// From the driver's left to their right.
-    Across,
+/// `to` replacing `from` over `dur_s`, from the top of the grip in to the base ring.
+pub fn drain_in(age: f64, dur_s: f64, edge_mm: f32, from: &StickLeds, to: &StickLeds) -> StickLeds {
+    if age <= 0.0 {
+        return *from;
+    }
+    let far = geometry::farthest_mm();
+    let mm_per_s = (far + edge_mm) / dur_s as f32;
+    array::from_fn(|i| {
+        let coord = far - distance_from_base_mm(i);
+        from[i].mix(to[i], smooth((age as f32 * mm_per_s - coord) / edge_mm))
+    })
 }
 
-impl Front {
-    fn mm(self, led: usize) -> f32 {
-        match self {
-            Front::Out => distance_from_base_mm(led),
-            Front::In => geometry::farthest_mm() - distance_from_base_mm(led),
-            Front::Across => x_mm(led) - geometry::x_range_mm().0,
-        }
+/// When a circle growing from the base point nearest the driver passes each LED, as a share of
+/// its travel. The grip's loop starts before the ring's is done, so both read as one motion.
+fn circle_reaches(led: usize) -> f32 {
+    let column = |leds: [usize; 4]| leds.iter().rev().position(|&i| i == led);
+    if let Some(n) = column(LEFT_BUTTONS).or(column(RIGHT_BUTTONS)) {
+        return k::CIRCLE_KEYS[n];
     }
-
-    fn span_mm(self) -> f32 {
-        match self {
-            Front::Out | Front::In => geometry::farthest_mm(),
-            Front::Across => {
-                let (lo, hi) = geometry::x_range_mm();
-                hi - lo
-            }
-        }
-    }
-}
-
-/// One look replacing another along a moving front, optionally with white running ahead of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wipe {
-    pub front: Front,
-    pub mm_per_s: f32,
-    pub edge_mm: f32,
-    pub white: bool,
-}
-
-impl Wipe {
-    pub fn spread() -> Wipe {
-        Wipe {
-            front: Front::Out,
-            mm_per_s: k::SPREAD_MM_PER_S,
-            edge_mm: k::SPREAD_EDGE_MM,
-            white: false,
-        }
-    }
-
-    pub fn grow() -> Wipe {
-        Wipe {
-            white: true,
-            ..Wipe::spread()
-        }
-    }
-
-    /// A wipe whose front crosses everything in `dur_s`.
-    pub fn timed(front: Front, dur_s: f64, edge_mm: f32) -> Wipe {
-        Wipe {
-            front,
-            mm_per_s: (front.span_mm() + edge_mm) / dur_s as f32,
-            edge_mm,
-            white: false,
-        }
-    }
-
-    fn sweep_s(self) -> f64 {
-        f64::from((self.front.span_mm() + self.edge_mm) / self.mm_per_s)
-    }
-
-    fn color_start(self) -> f64 {
-        if self.white { k::GROW_COLOR_LAG_S } else { 0.0 }
-    }
-
-    pub fn duration(self) -> f64 {
-        self.color_start() + self.sweep_s()
-    }
-
-    fn reached(self, elapsed: f64, led: usize) -> f32 {
-        if elapsed <= 0.0 {
-            return 0.0;
-        }
-        smooth((elapsed as f32 * self.mm_per_s - self.front.mm(led)) / self.edge_mm)
-    }
-
-    pub fn apply(self, age: f64, from: &StickLeds, to: &StickLeds) -> StickLeds {
-        array::from_fn(|i| {
-            let mut c = from[i];
-            if self.white {
-                c = c.mix(Rgb::WHITE, self.reached(age, i));
-            }
-            c.mix(to[i], self.reached(age - self.color_start(), i))
-        })
-    }
-
-    pub fn progress(self, age: f64) -> f32 {
-        smooth(((age - self.color_start()) / self.sweep_s()) as f32)
+    let round = geometry::round_from_driver(led);
+    if RING.contains(&led) {
+        k::CIRCLE_RING_SPAN * round
+    } else {
+        k::CIRCLE_GRIP_START + (1.0 - k::CIRCLE_GRIP_START) * round
     }
 }
 
-/// One look replacing another as a wave across the base from a point on the ring, then up the
-/// grip, over [`k::WAVE_S`]. The nearest LEDs change on the first frame; ahead of the front the
-/// old look goes dark first.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wave {
-    origin: [f32; 3],
-    mm_per_s: f32,
-}
-
-impl Wave {
-    /// `dir` as [`ring_angle`] measures it.
-    pub fn from_ring(dir: f32) -> Wave {
-        let r = geometry::ring_radius_mm();
-        let origin = [r * dir.cos(), r * dir.sin(), 0.0];
-        let wave = Wave {
-            origin,
-            mm_per_s: 0.0,
-        };
-        let reach = (0..LED_COUNT).map(|i| wave.mm(i)).fold(0.0, f32::max);
-        Wave {
-            origin,
-            mm_per_s: (reach + k::WAVE_EDGE_MM - k::WAVE_HEAD_START_MM) / k::WAVE_S as f32,
-        }
-    }
-
-    pub fn duration(self) -> f64 {
-        k::WAVE_S
-    }
-
-    /// The grip climbs by height alone, so its loop fills evenly however the base was crossed.
-    fn mm(self, led: usize) -> f32 {
-        let at = position_mm(led);
-        if GRIP_LOOP.contains(&led) {
-            self.origin[0].hypot(self.origin[1]).hypot(at[2])
-        } else {
-            gap_mm(self.origin, at)
-        }
-    }
-
-    fn past_mm(self, age: f64, led: usize) -> f32 {
-        k::WAVE_HEAD_START_MM + age.max(0.0) as f32 * self.mm_per_s - self.mm(led)
-    }
-
-    pub fn apply(self, age: f64, from: &StickLeds, to: &StickLeds) -> StickLeds {
-        let fade = k::WAVE_FADE_DEPTH * smooth((age / k::WAVE_FADE_S) as f32);
-        array::from_fn(|i| {
-            let past = self.past_mm(age, i);
-            let dark = smooth((past + k::WAVE_DARK_MM) / k::WAVE_DARK_MM).max(fade);
-            from[i]
-                .mix(Rgb::BLACK, dark)
-                .mix(to[i], smooth(past / k::WAVE_EDGE_MM))
-        })
-    }
-
-    pub fn progress(self, age: f64) -> f32 {
-        smooth((age / k::WAVE_S) as f32)
-    }
+/// `inside` within the circle and `outside` beyond it, with white and then a dark gap riding on
+/// its edge. `t` runs from 0, just started, to 1, `inside` everywhere.
+pub fn circle(
+    t: f32,
+    inside: &StickLeds,
+    outside: &StickLeds,
+    white: &[f32; LED_COUNT],
+) -> StickLeds {
+    let reaches: [f32; LED_COUNT] = array::from_fn(circle_reaches);
+    let near = reaches.iter().copied().fold(f32::MAX, f32::min) + k::CIRCLE_HEAD_START;
+    let far = reaches.iter().copied().fold(f32::MIN, f32::max) + k::CIRCLE_DEPTH;
+    let edge = near + (far - near) * t.clamp(0.0, 1.0);
+    array::from_fn(|i| {
+        let past = edge - reaches[i];
+        let dark = smooth((past + k::CIRCLE_DARK) / k::CIRCLE_DARK);
+        let glow = lobe(past - k::CIRCLE_WHITE_AT, k::CIRCLE_WHITE).powf(k::CIRCLE_WHITE_CURVE);
+        let fill = smooth((past - k::CIRCLE_DEPTH + k::CIRCLE_FILL) / k::CIRCLE_FILL);
+        outside[i]
+            .mix(Rgb::BLACK, dark)
+            .mix(Rgb::WHITE, glow * white[i])
+            .mix(inside[i], fill)
+    })
 }
 
 fn cycle(age: f64, period: f64) -> f32 {
