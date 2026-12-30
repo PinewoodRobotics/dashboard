@@ -49,6 +49,7 @@ pub fn subscription_groups() -> Vec<SubscriptionGroup> {
             &[
                 wire::HELLO,
                 wire::ROBOTS,
+                wire::FUEL,
                 wire::AUTO_OPTIONS,
                 wire::AUTO_SELECTED,
             ],
@@ -79,6 +80,7 @@ mod tests {
             wire::PATH,
             wire::PATH_META,
             wire::ROBOTS,
+            wire::FUEL,
             wire::FSD,
             wire::FSD_REFUSAL,
             wire::AUTO_OPTIONS,
@@ -95,7 +97,7 @@ mod tests {
         assert_eq!(groups[2].topics, [wire::PATH, wire::PATH_META]);
         assert!(
             !groups[3].options.all,
-            "robots keep only the newest per window"
+            "robots and fuel keep only the newest per window"
         );
         assert!(groups[4].options.prefix);
         assert!(

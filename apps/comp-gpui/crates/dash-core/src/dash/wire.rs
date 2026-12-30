@@ -1,8 +1,8 @@
-//! The `dash/1.2` wire format: topic names, NT types, struct layouts and their decoders, the
+//! The `dash/1.3` wire format: topic names, NT types, struct layouts and their decoders, the
 //! hello array and the command and ack arrays (`.specs/robot-telemetry.md`, sections 4, 10, 11).
 
 pub const CORE_MAJOR: i64 = 1;
-pub const CORE_MINOR: i64 = 2;
+pub const CORE_MINOR: i64 = 3;
 
 pub const PREFIX: &str = "/dash/";
 pub const HELLO: &str = "/dash/hello";
@@ -12,6 +12,7 @@ pub const MOTION: &str = "/dash/motion";
 pub const PATH: &str = "/dash/path";
 pub const PATH_META: &str = "/dash/path/meta";
 pub const ROBOTS: &str = "/dash/robots";
+pub const FUEL: &str = "/dash/game/fuel";
 pub const FSD: &str = "/dash/fsd";
 pub const FSD_REFUSAL: &str = "/dash/fsd/refusal";
 pub const AUTO_OPTIONS: &str = "/dash/auto/options";
@@ -35,6 +36,7 @@ pub const CAP_PATH_META: i64 = 8;
 pub const CAP_REFUSALS: i64 = 16;
 pub const CAP_FSD_ENGAGE: i64 = 32;
 pub const CAP_FSD_CANCEL: i64 = 64;
+pub const CAP_FUEL: i64 = 128;
 pub const NO_CLOCK: u16 = 65535;
 pub const MAX_ROBOTS: usize = 8;
 pub const NO_HEADING_MRAD: i16 = -32768;
@@ -43,6 +45,16 @@ pub const OFFENSE_MAX: i8 = 100;
 const NO_VELOCITY: i8 = -128;
 const NO_ROBOT_HEADING: i8 = -128;
 const SATURATED: u8 = 255;
+
+pub const FUEL_COLS: usize = 67;
+pub const FUEL_ROWS: usize = 33;
+pub const FUEL_CELLS: usize = FUEL_COLS * FUEL_ROWS;
+pub const FUEL_CELL_MM: u16 = 250;
+pub const FUEL_CELL_M: f64 = FUEL_CELL_MM as f64 / 1000.0;
+/// `balls_20th` counts in this many parts of a ball.
+pub const FUEL_PER_BALL: f32 = 20.0;
+const FUEL_HEADER: usize = 5;
+const FUEL_BYTES: usize = FUEL_HEADER + 2 * FUEL_CELLS;
 
 /// The struct topics: topic, NT type string, payload size (a multiple of it for an array), and the
 /// schema the robot publishes at `/.schema/struct:<Name>`.
@@ -54,7 +66,7 @@ pub struct StructTopic {
     pub schema: &'static str,
 }
 
-pub const STRUCTS: [StructTopic; 8] = [
+pub const STRUCTS: [StructTopic; 9] = [
     StructTopic {
         topic: STATE,
         type_str: "struct:DashState",
@@ -120,6 +132,14 @@ pub const STRUCTS: [StructTopic; 8] = [
         size: 3,
         schema: "uint8 seq;uint8 reason;uint8 source",
     },
+    StructTopic {
+        topic: FUEL,
+        type_str: "struct:DashFuel",
+        name: "DashFuel",
+        size: FUEL_BYTES,
+        schema: "uint8 source;uint8 cols;uint8 rows;uint16 cell_mm;uint8 balls_20th[2211];\
+                 uint8 conf[2211]",
+    },
 ];
 
 pub fn struct_topic(topic: &str) -> Option<&'static StructTopic> {
@@ -172,6 +192,7 @@ impl Hello {
             refusals: bit(CAP_REFUSALS) && bit(CAP_FSD),
             fsd_engage: bit(CAP_FSD_ENGAGE) && bit(CAP_FSD_CMD) && bit(CAP_FSD),
             fsd_cancel: bit(CAP_FSD_CANCEL) && bit(CAP_FSD_CMD) && bit(CAP_FSD),
+            fuel: bit(CAP_FUEL),
             fsd_cmd_without_fsd: bit(CAP_FSD_CMD) && !bit(CAP_FSD),
             refusals_without_fsd: bit(CAP_REFUSALS) && !bit(CAP_FSD),
         }
@@ -196,6 +217,8 @@ pub struct Caps {
     pub fsd_engage: bool,
     /// Bit 6: the robot accepts `fsd.cancel`. False when `fsd_cmd` is.
     pub fsd_cancel: bool,
+    /// Bit 7: the robot publishes `/dash/game/fuel`. Independent of FSD.
+    pub fuel: bool,
     /// Bit 2 without bit 0: a contract fault.
     pub fsd_cmd_without_fsd: bool,
     /// Bit 4 without bit 0: a contract fault.
@@ -1137,6 +1160,89 @@ impl DashFsdRefusal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuelSource {
+    SimulatedCameras,
+    RealCameras,
+    /// The map is hidden.
+    Unknown(u8),
+}
+
+impl FuelSource {
+    pub fn from_wire(b: u8) -> Self {
+        match b {
+            1 => FuelSource::SimulatedCameras,
+            2 => FuelSource::RealCameras,
+            n => FuelSource::Unknown(n),
+        }
+    }
+
+    pub fn to_wire(self) -> u8 {
+        match self {
+            FuelSource::SimulatedCameras => 1,
+            FuelSource::RealCameras => 2,
+            FuelSource::Unknown(n) => n,
+        }
+    }
+}
+
+/// Where the robot's cameras saw balls. Cell `row * FUEL_COLS + col` covers `FUEL_CELL_M` squares
+/// from the blue corner, x with `col` and y with `row`, and is never flipped by alliance. The grid
+/// is slightly larger than the carpet, so drawing clips it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DashFuel {
+    pub source: FuelSource,
+    /// Twentieths of a ball, 255 for 12.75 or more. The robot has already faded it by age, so
+    /// `conf` must not dim it again.
+    pub balls_20th: [u8; FUEL_CELLS],
+    /// `255 * exp(-age / 3 s)` since a camera last saw the cell. At 0 the cell is unknown, not
+    /// empty.
+    pub conf: [u8; FUEL_CELLS],
+}
+
+impl DashFuel {
+    pub fn unseen(source: FuelSource) -> Self {
+        Self {
+            source,
+            balls_20th: [0; FUEL_CELLS],
+            conf: [0; FUEL_CELLS],
+        }
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() != FUEL_BYTES {
+            return None;
+        }
+        let (header, cells) = b.split_at(FUEL_HEADER);
+        let (balls, conf) = cells.split_at(FUEL_CELLS);
+        let cell_mm = u16::from_le_bytes([header[3], header[4]]);
+        if (usize::from(header[1]), usize::from(header[2]), cell_mm)
+            != (FUEL_COLS, FUEL_ROWS, FUEL_CELL_MM)
+        {
+            return None;
+        }
+        Some(Self {
+            source: FuelSource::from_wire(header[0]),
+            balls_20th: balls.try_into().ok()?,
+            conf: conf.try_into().ok()?,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(FUEL_BYTES);
+        out.extend([self.source.to_wire(), FUEL_COLS as u8, FUEL_ROWS as u8]);
+        out.extend(FUEL_CELL_MM.to_le_bytes());
+        out.extend(self.balls_20th);
+        out.extend(self.conf);
+        out
+    }
+
+    /// Faded by age. 0 for an empty cell and for an unknown one: both are drawn transparent.
+    pub fn balls(&self, col: usize, row: usize) -> f32 {
+        f32::from(self.balls_20th[row * FUEL_COLS + col]) / FUEL_PER_BALL
+    }
+}
+
 /// `[boot_id, nonce, name, arg...]`, numbers in decimal.
 pub fn encode_cmd(boot_id: i64, nonce: i64, name: &str, args: &[String]) -> Vec<String> {
     let mut out = vec![boot_id.to_string(), nonce.to_string(), name.to_owned()];
@@ -1174,6 +1280,82 @@ mod tests {
         s.split_whitespace()
             .map(|b| u8::from_str_radix(b, 16).unwrap())
             .collect()
+    }
+
+    /// Every cell not in `cells` (col, row, balls_20th, conf) is 0.
+    fn assert_fuel_golden(bytes: &[u8], source: FuelSource, cells: &[(usize, usize, u8, u8)]) {
+        let mut want = DashFuel::unseen(source);
+        for &(col, row, balls, conf) in cells {
+            want.balls_20th[row * 67 + col] = balls;
+            want.conf[row * 67 + col] = conf;
+        }
+        assert!(DashFuel::decode(bytes).as_ref() == Some(&want));
+        assert!(want.encode() == bytes);
+    }
+
+    fn fuel_bytes() -> Vec<u8> {
+        let mut b = vec![0; 4427];
+        b[..5].copy_from_slice(&hex("01 43 21 FA 00"));
+        b
+    }
+
+    #[test]
+    fn fuel_bytes_are_where_the_spec_puts_them() {
+        let mut b = fuel_bytes();
+        for (at, v) in [(5, 7), (6, 20), (72, 40), (2215, 255)] {
+            b[at] = v;
+        }
+        for (at, v) in [(2216, 255), (2217, 128), (2283, 94), (4425, 9), (4426, 1)] {
+            b[at] = v;
+        }
+        let cells = [
+            (0, 0, 7, 255),
+            (1, 0, 20, 128),
+            (0, 1, 40, 94),
+            (65, 32, 0, 9),
+            (66, 32, 255, 1),
+        ];
+        assert_fuel_golden(&b, FuelSource::SimulatedCameras, &cells);
+        let fuel = DashFuel::decode(&b).unwrap();
+        assert_eq!((fuel.balls(1, 0), fuel.balls(0, 1)), (1.0, 2.0));
+        assert_eq!((fuel.balls(66, 32), fuel.balls(3, 3)), (12.75, 0.0));
+        b[0] = 2;
+        assert_fuel_golden(&b, FuelSource::RealCameras, &cells);
+        for n in [0, 3, 255] {
+            b[0] = n;
+            assert_fuel_golden(&b, FuelSource::Unknown(n), &cells);
+        }
+    }
+
+    #[test]
+    fn fuel_of_another_size_is_refused() {
+        let good = fuel_bytes();
+        assert!(DashFuel::decode(&good).is_some());
+        let longer = [&good[..], &[0]].concat();
+        for b in [&[][..], &good[..5], &good[..4426], &longer] {
+            assert!(DashFuel::decode(b).is_none(), "{} bytes", b.len());
+        }
+        for (at, v) in [(1, 66), (2, 34), (3, 251), (4, 1)] {
+            let mut b = good.clone();
+            b[at] = v;
+            assert!(DashFuel::decode(&b).is_none(), "byte {at}");
+        }
+        let mut swapped = good.clone();
+        swapped.swap(1, 2);
+        assert!(DashFuel::decode(&swapped).is_none());
+    }
+
+    #[test]
+    fn the_fuel_capability_stands_alone() {
+        let caps = |caps| Hello::decode(&[1, 3, 2027, 0, 7, caps]).unwrap().caps();
+        assert_eq!(
+            caps(128),
+            Caps {
+                fuel: true,
+                ..Default::default()
+            }
+        );
+        assert!(!caps(127).fuel);
     }
 
     #[test]
@@ -1314,6 +1496,7 @@ mod tests {
             "uint8 id;enum {UNKNOWN=0,RED=1,BLUE=2} uint8 alliance;int16 x_cm;int16 y_cm;int8 vx_dmps;int8 vy_dmps;int8 heading_2deg;uint8 sigma_5cm;uint8 conf_pct;uint8 age_ds",
             "enum {NONE=0,DRIVING=1,ARRIVED=2,UNREACHABLE=3} uint8 status:4;enum {NONE=0,ERRAND=1,GOTO_THEN_STOP=2} uint8 trip:4;int8 offense;int16 x_cm;int16 y_cm;int16 heading_mrad;enum {NONE=0,DRIVER_TAKEOVER=1,GAVE_UP=2,NO_ROUTE=3,INPUT_LOST=4,REACHED=5,DISABLED=6,SAFETY_GAVE_UP=7,CLEARED=8} uint8 ended",
             "uint8 seq;uint8 reason;uint8 source",
+            "uint8 source;uint8 cols;uint8 rows;uint16 cell_mm;uint8 balls_20th[2211];uint8 conf[2211]",
         ];
         for (s, exact) in STRUCTS.iter().zip(exact) {
             assert_eq!(
@@ -1322,7 +1505,7 @@ mod tests {
                 s.name
             );
         }
-        assert_eq!(STRUCTS.len(), 8);
+        assert_eq!(STRUCTS.len(), exact.len());
         assert_eq!(
             struct_topic(FSD_REFUSAL).map(|s| (s.type_str, s.size)),
             Some(("struct:DashFsdRefusal", 3))

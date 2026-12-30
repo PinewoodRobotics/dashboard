@@ -352,7 +352,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::dash::wire::{DashClock, DashMotion, Period, encode_path};
+    use crate::dash::wire::{DashClock, DashFuel, DashMotion, FuelSource, Period, encode_path};
     use crate::dash::{Link, PathShown};
     use crate::wpilog::{Writer, encode_int_array, encode_string_array};
 
@@ -669,6 +669,52 @@ mod tests {
     const SIM0: i64 = 1_000_000_000;
 
     #[test]
+    fn the_ball_map_replays_and_snapshots_share_it() {
+        let mut log = Small::new();
+        let schema = wire::struct_topic(wire::FUEL).unwrap().schema;
+        let schema_id = log
+            .w
+            .start("NT:/.schema/struct:DashFuel", "structschema", "", 0);
+        let fuel_id = log
+            .w
+            .start("NT:/dash/game/fuel", "struct:DashFuel", "", 0);
+        log.w.record(schema_id, SIM0, schema.as_bytes());
+        log.w.record(
+            log.ids[1],
+            SIM0,
+            &encode_int_array(&[1, 3, 2027, 0, 7, wire::CAP_FUEL]),
+        );
+        let mut fuel = DashFuel::unseen(FuelSource::SimulatedCameras);
+        for k in 0..500 {
+            let at = SIM0 + k * 20_000;
+            log.motion(at);
+            if k % 10 == 0 && k < 400 {
+                fuel.balls_20th[5] = (k / 10) as u8;
+                log.w.record(fuel_id, at, &fuel.encode());
+            }
+        }
+        let r = log.replay().unwrap();
+        let shown = |ms: i64| {
+            let m = r.model_at(SIM0 + ms * 1000);
+            assert_eq!(m.faults().count(), 0);
+            m.fuel().map(|f| f.balls_20th[5])
+        };
+        assert_eq!((shown(0), shown(1_100), shown(4_199)), (Some(0), Some(5), Some(20)));
+        assert_eq!((shown(8_300), shown(8_301)), (Some(39), None));
+        let mut played = r.model_at(SIM0);
+        for k in 0..100 {
+            let (from, to) = (SIM0 + k * 100_000, SIM0 + (k + 1) * 100_000);
+            r.advance(&mut played, from, to);
+            assert!(same(&played, &r.model_at(to)));
+        }
+        let (at, _, snapshot) = &r.keyframes[2];
+        assert!(Arc::ptr_eq(
+            snapshot.fuel().unwrap(),
+            r.model_at(*at).fuel().unwrap()
+        ));
+    }
+
+    #[test]
     fn retained_values_on_another_clock_are_there_from_the_start() {
         for (stamp, run) in [(T0, SIM0), (5, T0), (i64::MAX - 1, SIM0), (-2, T0)] {
             let mut log = Small::new();
@@ -812,7 +858,13 @@ mod tests {
             DashState::decode(&b).unwrap().drive,
             Drive::Known(DriveState::Parked)
         );
-        let added_after_1_0 = [wire::PATH_META, wire::ROBOTS, wire::FSD, wire::FSD_REFUSAL];
+        let added_after_1_0 = [
+            wire::PATH_META,
+            wire::ROBOTS,
+            wire::FUEL,
+            wire::FSD,
+            wire::FSD_REFUSAL,
+        ];
         for s in wire::STRUCTS
             .iter()
             .filter(|s| !added_after_1_0.contains(&s.topic))
