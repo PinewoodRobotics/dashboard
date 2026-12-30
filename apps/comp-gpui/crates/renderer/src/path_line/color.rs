@@ -5,6 +5,7 @@ use protocol::{DriveMode, DriveState, FieldPose};
 
 use super::{INVISIBLE, Pass, PathMaterial};
 use crate::field::FieldMaterial;
+use crate::fuel_map::FuelMaterial;
 use crate::heads_up::HeadsUp;
 use crate::others::OthersMaterial;
 use crate::stage::StageKind;
@@ -43,6 +44,7 @@ impl Drive {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<FieldMaterial>>()
             .init_resource::<Assets<OthersMaterial>>()
+            .init_resource::<Assets<FuelMaterial>>()
             .init_resource::<Assets<PathMaterial>>();
         let heads_up = HeadsUp::new(false, app.world_mut());
         let mut drive = Self { app, heads_up };
