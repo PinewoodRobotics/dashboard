@@ -53,7 +53,7 @@ impl Live {
                 .ingest_at(&v.name, &v.type_str, &v.value, at, v.server_ts);
         }
         for t in &pumped.unpublished {
-            self.model.unpublish(t);
+            self.model.unpublish(&t.topic);
         }
     }
 

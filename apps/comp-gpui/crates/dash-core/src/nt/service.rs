@@ -26,13 +26,20 @@ pub struct Entry {
     pub updates: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unpublished {
+    pub topic: String,
+    /// How many of the `values` came before it: later ones are from a new publisher.
+    pub values_before: usize,
+}
+
 /// What one `pump` brought in. Apply `connection` first: the rest, in arrival order, is only
 /// from the newest connection.
 #[derive(Debug, Default)]
 pub struct Pumped {
     pub values: Vec<TopicValue>,
     /// Topics the server unannounced: their publisher went away.
-    pub unpublished: Vec<String>,
+    pub unpublished: Vec<Unpublished>,
     /// Every time READY was entered (true) or left (false).
     pub connection: Vec<bool>,
     /// The synced server time at which the current connection last subscribed.
@@ -159,7 +166,10 @@ impl NtService {
                         out.subscribed_server_us = Some(server_us)
                     }
                     Event::Client(ClientEvent::Unannounced { name, .. }) => {
-                        out.unpublished.push(name)
+                        out.unpublished.push(Unpublished {
+                            topic: name,
+                            values_before: out.values.len(),
+                        })
                     }
                     Event::Client(_) => {}
                 }
@@ -346,7 +356,8 @@ mod tests {
             self.ev_tx.send(self.driver.step()).unwrap();
             let p = self.nt.pump(self.clock.now_us());
             self.seen.extend(p.values);
-            self.unpublished.extend(p.unpublished);
+            self.unpublished
+                .extend(p.unpublished.into_iter().map(|u| u.topic));
             self.connection.extend(p.connection);
         }
 
