@@ -409,7 +409,7 @@ fn an_old_or_unsupported_ball_map_fades_out() {
         d.connect_robot(true);
     };
     let lost = |d: &mut MockData| d.dash.set_connected(false);
-    let gone: [(&str, &dyn Fn(&mut MockData)); 3] = [("old", &old), ("unsupported", &unsupported), ("lost", &lost)];
+    let gone: [(&str, fn(&mut MockData)); 3] = [("old", old), ("unsupported", unsupported), ("lost", lost)];
     for (why, go) in gone {
         let mut rig = home(Scenario::Teleop);
         frames(&mut rig, 60);
