@@ -152,6 +152,21 @@ impl ProducerLink {
     }
 }
 
+#[cfg(test)]
+impl ProducerLink {
+    /// What a newly started process would read. Replaces the one before.
+    pub fn connect(&self) -> BufReader<TcpStream> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let process = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        self.set(Some(BufWriter::new(listener.accept().unwrap().0)));
+        BufReader::new(process)
+    }
+
+    pub fn disconnect(&self) {
+        self.set(None);
+    }
+}
+
 /// Keeps one renderer child alive: spawns it, forwards its messages, and respawns it whenever it
 /// exits or its connection drops. Dropping the supervisor kills the child.
 pub struct RendererSupervisor {
@@ -178,6 +193,15 @@ impl RendererSupervisor {
                 supervise(config, link, child, shutdown, tx)
             })?;
         Ok((supervisor, rx))
+    }
+
+    #[cfg(test)]
+    pub fn without_a_process() -> Self {
+        Self {
+            link: ProducerLink::default(),
+            child: Arc::default(),
+            shutdown: Arc::default(),
+        }
     }
 
     pub fn link(&self) -> ProducerLink {

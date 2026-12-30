@@ -149,6 +149,10 @@ impl Bridge3d {
         }
     }
 
+    pub fn fuel(&self) -> &[u8] {
+        &self.fuel
+    }
+
     fn send_fuel(&self) {
         self.supervisor.link().send(&ToProducer::Fuel {
             balls_20th: self.fuel.clone(),
@@ -235,5 +239,55 @@ impl Bridge3d {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::BufRead;
+
+    use gpui::TestAppContext;
+    use protocol::ToProducer;
+
+    use super::{Bridge3d, Launched};
+    use crate::renderer::{RendererEvent, RendererSupervisor};
+
+    fn newest_map(mut process: impl BufRead) -> Option<Vec<u8>> {
+        let mut newest = None;
+        while let Some(message) = protocol::read_message(&mut process).unwrap() {
+            if let ToProducer::Fuel { balls_20th } = message {
+                newest = Some(balls_20th);
+            }
+        }
+        newest
+    }
+
+    #[test]
+    fn a_renderer_that_starts_again_is_sent_the_ball_map_again() {
+        let mut cx = TestAppContext::single();
+        let supervisor = RendererSupervisor::without_a_process();
+        let link = supervisor.link();
+        let (send, events) = async_channel::unbounded();
+        let bridge = cx.update(|cx| Bridge3d::adopt(Launched { supervisor, events }, cx));
+        let start = |cx: &mut TestAppContext, pid| {
+            let process = link.connect();
+            send.send_blocking(RendererEvent::Connected { pid })
+                .unwrap();
+            cx.run_until_parked();
+            process
+        };
+
+        let first = start(&mut cx, 1);
+        let map = vec![7; 2211];
+        cx.update(|cx| bridge.update(cx, |bridge, _| bridge.set_fuel(&map)));
+        link.disconnect();
+        assert_eq!(newest_map(first).as_ref(), Some(&map));
+
+        let status = "killed".to_string();
+        send.send_blocking(RendererEvent::Exited { pid: 1, status })
+            .unwrap();
+        let second = start(&mut cx, 2);
+        link.disconnect();
+        assert_eq!(newest_map(second), Some(map));
     }
 }
