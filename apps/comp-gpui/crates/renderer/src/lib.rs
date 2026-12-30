@@ -13,6 +13,7 @@ mod field;
 mod field_holes;
 mod field_parts;
 mod field_places;
+mod fuel_map;
 mod ground;
 mod heads_up;
 mod link;

@@ -5,7 +5,7 @@
 //!
 //! cargo run --release -p renderer --example hiding_clips -- OUT_DIR [--size 1920x1080]
 //!     [--only hub,pan,trench,wall] [--stills S,S,..] [--no-video] [--renderer PATH]
-//!     [renderer flags such as --robot PATH --field PATH]
+//!     [--fuel: a map of made-up balls] [renderer flags such as --robot PATH --field PATH]
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/common/mod.rs"]
@@ -19,6 +19,8 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use common::FakeHost;
+    use drive_sim::DriveSim;
+    use drive_sim::fuel::Fuel;
     use protocol::{
         DriveMode, DriveState, FieldPose, Pointer, PointerKind, PointerPhase, Scene, ToProducer,
         buttons,
@@ -95,6 +97,7 @@ fn main() {
     let mut flags: Vec<String> = ["--max-ahead", "1", "--step-hz", "60"]
         .map(String::from)
         .to_vec();
+    let mut fuel = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("a value after the option");
         match arg.as_str() {
@@ -102,6 +105,7 @@ fn main() {
             "--only" => only = Some(value()),
             "--stills" => stills = value().split(',').map(|s| s.parse().unwrap()).collect(),
             "--no-video" => video = false,
+            "--fuel" => fuel = Some(Fuel::new(&DriveSim::new(false))),
             "--renderer" => renderer = value().into(),
             _ => flags.push(arg),
         }
@@ -156,6 +160,11 @@ fn main() {
             })
         };
         host.send(&drive(0.0));
+        if let Some(balls) = fuel.as_ref().and_then(|fuel| fuel.balls_20th(None, 7.0)) {
+            host.send(&ToProducer::Fuel {
+                balls_20th: balls.to_vec(),
+            });
+        }
         let size = (width.parse().unwrap(), height.parse().unwrap());
         host.open(1, Scene::HeadsUp, size, 1000);
         let ring = host.ring(1, Duration::from_secs(30));

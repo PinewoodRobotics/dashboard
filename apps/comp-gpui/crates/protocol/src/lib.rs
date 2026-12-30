@@ -128,6 +128,11 @@ pub enum ToProducer {
     },
     /// Replaces the other robots on the field.
     Robots(Robots),
+    /// Replaces the map of the balls on the field: how many are in each cell of the grid of
+    /// `/dash/game/fuel` (dash 1.3), in twentieths. Empty for no map.
+    Fuel {
+        balls_20th: Vec<u8>,
+    },
 }
 
 /// The layout of [`Robots`]. A producer draws no robots from a version it does not know.
@@ -348,6 +353,18 @@ mod tests {
             unreachable!()
         };
         assert_eq!(robots, sent);
+    }
+
+    #[test]
+    fn a_ball_map_round_trips() {
+        let sent = vec![0, 90, 255];
+        let mut bytes = Vec::new();
+        let message = ToProducer::Fuel {
+            balls_20th: sent.clone(),
+        };
+        write_message(&mut bytes, &message).unwrap();
+        let back: ToProducer = read_message(&mut bytes.as_slice()).unwrap().unwrap();
+        assert!(matches!(back, ToProducer::Fuel { balls_20th } if balls_20th == sent));
     }
 
     #[test]

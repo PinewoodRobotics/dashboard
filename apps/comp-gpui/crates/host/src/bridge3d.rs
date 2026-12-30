@@ -21,6 +21,7 @@ pub struct Bridge3d {
     drive: DriveState,
     planned_path: (Vec<[f32; 2]>, bool),
     robots: Robots,
+    fuel: Vec<u8>,
 }
 
 /// A renderer that is on its way up while there is no GPUI app yet to own its [`Bridge3d`].
@@ -67,6 +68,7 @@ impl Bridge3d {
                 drive: DriveState::UNKNOWN,
                 planned_path: (Vec::new(), false),
                 robots: Robots::none(),
+                fuel: Vec::new(),
             }
         })
     }
@@ -139,6 +141,20 @@ impl Bridge3d {
             .send(&ToProducer::Robots(self.robots.clone()));
     }
 
+    /// The map of the balls, empty for none. See [`ToProducer::Fuel`].
+    pub fn set_fuel(&mut self, balls_20th: &[u8]) {
+        if self.fuel != balls_20th {
+            self.fuel = balls_20th.to_vec();
+            self.send_fuel();
+        }
+    }
+
+    fn send_fuel(&self) {
+        self.supervisor.link().send(&ToProducer::Fuel {
+            balls_20th: self.fuel.clone(),
+        });
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid.or_else(|| self.supervisor.pid())
     }
@@ -178,6 +194,7 @@ impl Bridge3d {
                 self.status.clear();
                 self.send_planned_path();
                 self.send_robots();
+                self.send_fuel();
                 self.supervisor.link().send(&ToProducer::Drive(self.drive));
                 self.views.retain(|_, view| view.upgrade().is_some());
                 for view in self.views.values() {

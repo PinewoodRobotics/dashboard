@@ -1,5 +1,5 @@
 //! The 3D view's renderer process for this app, and what it is told: who drives, where the robot
-//! is, the path ahead and the other robots. The views themselves are `host::view3d::View3d`s in
+//! is, the path ahead, the other robots and the balls. The views themselves are `host::view3d::View3d`s in
 //! the HUD.
 
 use std::sync::OnceLock;
@@ -156,6 +156,7 @@ pub fn install(
                 stirred.tick(ROBOTS_EVERY, resting, cx).await;
                 let sent = this.update(cx, |this, cx| {
                     this.send_robots(cx);
+                    this.send_fuel(cx);
                     this.data.read(cx).settled()
                 });
                 match sent {
@@ -302,6 +303,13 @@ impl Robot3d {
         });
         self.path = path;
         self.send_robots(cx);
+        self.send_fuel(cx);
+    }
+
+    fn send_fuel(&mut self, cx: &mut Context<Self>) {
+        let map = self.data.read(cx).dash.fuel().cloned();
+        let balls = map.as_ref().map_or(&[][..], |map| &map.balls_20th);
+        self.bridge.update(cx, |bridge, _| bridge.set_fuel(balls));
     }
 
     fn send_robots(&mut self, cx: &mut Context<Self>) {
