@@ -22,7 +22,11 @@ overrides:
   node-gyp: 13.2.0
   # GHSA-x3pc-7mcg-p4r2 (moderate heap exhaustion). 11.0.16 is the last age-eligible patch.
   minimatch@11: 11.0.16
-  # Pin below latest: 1.96.0 (2026-12-23) and ws 8.23.4 (2026-12-18) fail the 7-day age rule.
+  # Pin below latest: lucide-react 1.96.0 (2026-12-23) fails the 7-day age rule.
   lucide-react: 1.94.0
-  ws: 8.23.3
+  # GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525 (high DoS). Same-major patches.
+  ws@5: 5.2.10
+  ws@6: 6.2.9
+  ws@7: 7.5.16
+  ws: 8.23.4
   cross-spawn: ^7.1.2
